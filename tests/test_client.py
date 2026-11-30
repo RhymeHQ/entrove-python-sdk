@@ -6,7 +6,7 @@ from typing import Any
 
 import httpx2
 import pytest
-from conftest import API_KEY, BASE_URL, batch_body, respond
+from conftest import API_KEY, BASE_URL, batch_body, respond, workflow_body
 
 from rhyme import (
     Activity,
@@ -337,65 +337,6 @@ def _intent_search_body(strategy: str = "hybrid") -> dict[str, Any]:
     }
 
 
-def _workflow_body() -> dict[str, Any]:
-    return {
-        "requestId": "req_w",
-        "intent": {"id": "gift-card-not-received", "name": "Gift card not received"},
-        "workflow": {
-            "key": "gift-card-not-received",
-            "version": 3,
-            "versionId": "v3",
-            "name": "Gift card not received",
-            "status": "published",
-        },
-        "prompt": "# Gift card not received",
-        "promptFormat": "markdown",
-        "promptVersion": "v1",
-        "mappingVersion": "m1",
-        "tools": ["get_order"],
-        "graph": {
-            "entryStep": "find-order",
-            "rules": [{"text": "Be kind", "strength": "must"}],
-            "slots": [
-                {"key": "order_status", "type": "enum", "values": ["pending", "delivered"], "description": "Status"}
-            ],
-            "steps": [
-                {
-                    "key": "find-order",
-                    "position": 1,
-                    "description": "Look up the order",
-                    "executor": "agent",
-                    "mode": "agent",
-                    "stage": "Triage",
-                    "systems": [{"name": "Orders", "access": "read"}],
-                    "rules": [{"text": "Check the email matches", "strength": "should"}],
-                    "tools": ["get_order"],
-                    "handover": None,
-                    "next": [
-                        {"to": "reply", "kind": "conditional", "condition": "delivered"},
-                        {"to": "escalate", "kind": "otherwise"},
-                        {"to": "reply", "kind": "parallel", "condition": None},
-                    ],
-                },
-                {
-                    "key": "escalate",
-                    "position": 2,
-                    "description": "Reissue the card",
-                    "executor": "human",
-                    "mode": None,
-                    "stage": None,
-                    "systems": [],
-                    "rules": [],
-                    "tools": [],
-                    "handover": "human_step",
-                    "next": [],
-                },
-            ],
-        },
-        "warnings": [{"code": "tool_missing", "field": "graph.steps[2]", "message": "No refund tool"}],
-    }
-
-
 def _tool(name: str = "get_order", parameters: dict[str, Any] | None = None) -> ToolDefinition:
     return ToolDefinition(
         name=name,
@@ -465,7 +406,7 @@ def test_search_intents_uses_the_client_timeout(make_client):
 
 
 def test_get_workflow(make_client):
-    client, transport = make_client(respond(200, _workflow_body()))
+    client, transport = make_client(respond(200, workflow_body()))
     wf = client.get_workflow(
         "gift-card-not-received",
         tools=[_tool(), {"name": "send_reply", "description": "Reply", "parameters": {"type": "object"}}],
@@ -508,14 +449,14 @@ def test_get_workflow(make_client):
 
 
 def test_get_workflow_sends_version_and_encodes_the_id(make_client):
-    client, transport = make_client(respond(200, _workflow_body()))
+    client, transport = make_client(respond(200, workflow_body()))
     client.get_workflow("billing/refund request", version=2)
     assert str(transport.calls[0].url) == f"{BASE_URL}/intents/billing%2Frefund%20request/workflow"
     assert transport.body() == {"tools": [], "version": 2}
 
 
 def test_get_workflow_timeout(make_client):
-    client, transport = make_client(respond(200, _workflow_body()), respond(200, _workflow_body()))
+    client, transport = make_client(respond(200, workflow_body()), respond(200, workflow_body()))
     client.get_workflow("i")
     client.get_workflow("i", timeout=30.0)
     assert transport.calls[0].extensions["timeout"]["read"] == 90.0
@@ -523,7 +464,7 @@ def test_get_workflow_timeout(make_client):
 
 
 def test_workflow_ref_links_the_activity_to_the_version():
-    ref = WorkflowPrompt.model_validate(_workflow_body()).workflow_ref()
+    ref = WorkflowPrompt.model_validate(workflow_body()).workflow_ref()
     assert ref == WorkflowRef(key="gift-card-not-received", version=3)
     assert _activity(workflow=ref).to_api()["workflow"] == {"key": "gift-card-not-received", "version": 3}
 
@@ -569,7 +510,7 @@ def test_get_workflow_retries_tool_mapping_unavailable_with_the_same_body(make_c
         respond(
             503, {"error": "Mapping unavailable", "code": "tool_mapping_unavailable"}, headers={"Retry-After": "5"}
         ),
-        respond(200, _workflow_body()),
+        respond(200, workflow_body()),
     )
     tools = (t for t in [_tool(), _tool("send_reply")])
     assert client.get_workflow("i", tools=tools).tools == ["get_order"]

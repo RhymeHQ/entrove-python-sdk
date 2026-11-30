@@ -45,6 +45,17 @@ class RhymeClient(Protocol):
 
     def post_all(self, activities: Iterable[ActivityInput], *, max_items: int = MAX_BATCH) -> PostAllResult: ...
 
+    def search_intents(self, summary: str, *, limit: int | None = None) -> IntentSearchResult: ...
+
+    def get_workflow(
+        self,
+        intent_id: str,
+        *,
+        tools: Iterable[ToolInput] = (),
+        version: int | None = None,
+        timeout: float = WORKFLOW_TIMEOUT,
+    ) -> WorkflowPrompt: ...
+
 
 class Rhyme(BaseClient):
     """Client for the Rhyme Agent API (`GET /me`, `POST /activities`, intents and workflows)."""

@@ -9,7 +9,7 @@ from typing import Any
 import httpx2
 import pytest
 
-from rhyme import AsyncRhyme, Rhyme
+from rhyme import AsyncRhyme, Intent, Rhyme, WorkflowPrompt
 
 BASE_URL = "https://api.example.test/api/agent/v1"
 API_KEY = "rhyme_ak1_00000000_secret"
@@ -79,6 +79,74 @@ def batch_body(*results: str) -> dict[str, Any]:
             for i, r in enumerate(results)
         ],
     }
+
+
+def intent(intent_id: str = "gift-card-not-received") -> Intent:
+    return Intent(id=intent_id, name=intent_id.replace("-", " ").capitalize())
+
+
+def workflow_body() -> dict[str, Any]:
+    return {
+        "requestId": "req_w",
+        "intent": {"id": "gift-card-not-received", "name": "Gift card not received"},
+        "workflow": {
+            "key": "gift-card-not-received",
+            "version": 3,
+            "versionId": "v3",
+            "name": "Gift card not received",
+            "status": "published",
+        },
+        "prompt": "# Gift card not received",
+        "promptFormat": "markdown",
+        "promptVersion": "v1",
+        "mappingVersion": "m1",
+        "tools": ["get_order"],
+        "graph": {
+            "entryStep": "find-order",
+            "rules": [{"text": "Be kind", "strength": "must"}],
+            "slots": [
+                {"key": "order_status", "type": "enum", "values": ["pending", "delivered"], "description": "Status"}
+            ],
+            "steps": [
+                {
+                    "key": "find-order",
+                    "position": 1,
+                    "description": "Look up the order",
+                    "executor": "agent",
+                    "mode": "agent",
+                    "stage": "Triage",
+                    "systems": [{"name": "Orders", "access": "read"}],
+                    "rules": [{"text": "Check the email matches", "strength": "should"}],
+                    "tools": ["get_order"],
+                    "handover": None,
+                    "next": [
+                        {"to": "reply", "kind": "conditional", "condition": "delivered"},
+                        {"to": "escalate", "kind": "otherwise"},
+                        {"to": "reply", "kind": "parallel", "condition": None},
+                    ],
+                },
+                {
+                    "key": "escalate",
+                    "position": 2,
+                    "description": "Reissue the card",
+                    "executor": "human",
+                    "mode": None,
+                    "stage": None,
+                    "systems": [],
+                    "rules": [],
+                    "tools": [],
+                    "handover": "human_step",
+                    "next": [],
+                },
+            ],
+        },
+        "warnings": [{"code": "tool_missing", "field": "graph.steps[2]", "message": "No refund tool"}],
+    }
+
+
+def workflow_prompt() -> WorkflowPrompt:
+    """The scripted workflow for the fakes: find the order, then hand over to a human at `escalate`."""
+    return WorkflowPrompt.model_validate(workflow_body())
 
 
 @pytest.fixture
