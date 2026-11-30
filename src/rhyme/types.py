@@ -5,20 +5,27 @@ from __future__ import annotations
 from dataclasses import dataclass, field
 from datetime import date, datetime
 from enum import StrEnum
-from typing import TYPE_CHECKING, Any, Literal, Self
+from typing import TYPE_CHECKING, Annotated, Any, Literal, Self
 
 from pydantic import AwareDatetime, BaseModel, ConfigDict, Field, field_validator, model_validator
 from pydantic.alias_generators import to_camel
+from pydantic_core import to_json
 
 if TYPE_CHECKING:
     from ._base_client import ActivityInput
 
 MAX_BATCH = 100
+MAX_TOOLS = 128
+MAX_INTENT_RESULTS = 100
+MAX_SUMMARY_LENGTH = 2000
+MAX_TOOL_DESCRIPTION_LENGTH = 2000
+MAX_TOOL_PARAMETERS_BYTES = 16 * 1024
 # The server stores integers as Postgres `integer`.
 INT32_MAX = 2**31 - 1
 
 MetadataScalar = str | int | float | bool | None
 MetadataValue = MetadataScalar | list[MetadataScalar]
+ToolName = Annotated[str, Field(pattern=r"^[A-Za-z0-9_][A-Za-z0-9._:/-]{0,99}$")]
 
 
 class _Request(BaseModel):
@@ -146,7 +153,7 @@ class ModelUsage(_Request):
 
 
 class ToolCall(_Request):
-    name: str = Field(pattern=r"^[A-Za-z0-9_][A-Za-z0-9._:/-]{0,99}$")
+    name: ToolName
     ok: bool | None = None
     duration_ms: int | None = Field(default=None, ge=0, le=INT32_MAX)
 
@@ -184,6 +191,21 @@ class Activity(_Request):
     _reject_null = _not_null(
         "mode", "action", "occurred_at", "request", "workflow", "step", "intent", "references", "metadata"
     )
+
+
+class ToolDefinition(_Request):
+    """A tool the agent offers to `get_workflow`; `parameters` is its JSON Schema object."""
+
+    name: ToolName
+    description: str = Field(max_length=MAX_TOOL_DESCRIPTION_LENGTH)
+    parameters: dict[str, Any]
+
+    @field_validator("parameters")
+    @classmethod
+    def _parameters_size(cls, value: dict[str, Any]) -> dict[str, Any]:
+        if len(to_json(value)) > MAX_TOOL_PARAMETERS_BYTES:
+            raise ValueError(f"must be at most {MAX_TOOL_PARAMETERS_BYTES} bytes as JSON")
+        return value
 
 
 class ItemWarning(_Response):
@@ -292,3 +314,106 @@ class Me(_Response):
     limits: MeLimits
     usage: MeUsage
     server_time: datetime
+
+
+class WorkflowVersion(_Response):
+    key: str
+    version: int
+    version_id: str
+    status: str
+    name: str | None = None
+
+
+class Intent(_Response):
+    id: str
+    name: str
+    description: str = ""
+    workflow: WorkflowVersion | None = None
+    score: float | None = None
+
+
+class IntentSearchResult(_Response):
+    """The intents to choose from: all of the agent's when `strategy` is `"all"`, else the best matches."""
+
+    request_id: str
+    strategy: str
+    total_intents: int
+    translated: bool = False
+    intents: list[Intent]
+
+
+class IntentRef(_Response):
+    id: str
+    name: str
+
+
+class WorkflowRule(_Response):
+    text: str
+    strength: str
+
+
+class WorkflowSystem(_Response):
+    name: str
+    access: str
+
+
+class WorkflowEdge(_Response):
+    to: str
+    kind: str
+    condition: str | None = None
+
+
+class WorkflowStep(_Response):
+    key: str
+    position: int
+    description: str
+    executor: str | None = None
+    mode: str | None = None
+    stage: str | None = None
+    systems: list[WorkflowSystem]
+    rules: list[WorkflowRule]
+    tools: list[str]
+    handover: str | None = None
+    next: list[WorkflowEdge]
+
+
+class WorkflowSlot(_Response):
+    key: str
+    type: str
+    values: list[str] | None = None
+    description: str = ""
+
+
+class WorkflowGraph(_Response):
+    entry_step: str
+    rules: list[WorkflowRule]
+    slots: list[WorkflowSlot] = Field(default_factory=list)
+    steps: list[WorkflowStep]
+
+    def step(self, key: str) -> WorkflowStep | None:
+        """The step with this `key`, if any."""
+        return next((s for s in self.steps if s.key == key), None)
+
+    @property
+    def handovers(self) -> list[WorkflowStep]:
+        """The steps where the agent must stop and escalate (`handover` is set)."""
+        return [s for s in self.steps if s.handover is not None]
+
+
+class WorkflowPrompt(_Response):
+    """An intent's published workflow, as a Markdown `prompt` and a `graph`, and the `tools` the agent may use."""
+
+    request_id: str
+    intent: IntentRef
+    workflow: WorkflowVersion
+    prompt: str
+    prompt_format: str
+    prompt_version: str
+    mapping_version: str
+    tools: list[str]
+    graph: WorkflowGraph
+    warnings: list[ItemWarning]
+
+    def workflow_ref(self) -> WorkflowRef:
+        """The `WorkflowRef` for this turn's `Activity`, linking it to the exact version that ran."""
+        return WorkflowRef(key=self.workflow.key, version=self.workflow.version)

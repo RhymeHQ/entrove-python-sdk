@@ -1,7 +1,7 @@
 """Python client for the Rhyme Agent API."""
 
 from ._async_client import AsyncRhyme, AsyncRhymeClient
-from ._base_client import DEFAULT_MAX_RETRIES, DEFAULT_TIMEOUT
+from ._base_client import DEFAULT_MAX_RETRIES, DEFAULT_TIMEOUT, WORKFLOW_TIMEOUT
 from ._client import Rhyme, RhymeClient
 from ._exceptions import (
     APIConnectionError,
@@ -9,6 +9,7 @@ from ._exceptions import (
     APITimeoutError,
     AuthenticationError,
     BadRequestError,
+    ConflictError,
     InternalServerError,
     NotFoundError,
     PayloadTooLargeError,
@@ -20,6 +21,8 @@ from ._exceptions import (
 )
 from .types import (
     MAX_BATCH,
+    MAX_INTENT_RESULTS,
+    MAX_TOOLS,
     Activity,
     ActivityBatchResult,
     ActivityMode,
@@ -28,6 +31,9 @@ from .types import (
     ActivityStatus,
     BatchCounts,
     DroppedActivity,
+    Intent,
+    IntentRef,
+    IntentSearchResult,
     ItemError,
     ItemWarning,
     Me,
@@ -37,13 +43,25 @@ from .types import (
     ResolvedLinks,
     StepRef,
     ToolCall,
+    ToolDefinition,
+    WorkflowEdge,
+    WorkflowGraph,
+    WorkflowPrompt,
     WorkflowRef,
+    WorkflowRule,
+    WorkflowSlot,
+    WorkflowStep,
+    WorkflowSystem,
+    WorkflowVersion,
 )
 
 __all__ = [
     "DEFAULT_MAX_RETRIES",
     "DEFAULT_TIMEOUT",
     "MAX_BATCH",
+    "MAX_INTENT_RESULTS",
+    "MAX_TOOLS",
+    "WORKFLOW_TIMEOUT",
     "APIConnectionError",
     "APIStatusError",
     "APITimeoutError",
@@ -58,7 +76,11 @@ __all__ = [
     "AuthenticationError",
     "BadRequestError",
     "BatchCounts",
+    "ConflictError",
     "DroppedActivity",
+    "Intent",
+    "IntentRef",
+    "IntentSearchResult",
     "InternalServerError",
     "ItemError",
     "ItemWarning",
@@ -77,6 +99,15 @@ __all__ = [
     "RhymeError",
     "StepRef",
     "ToolCall",
+    "ToolDefinition",
     "UnsupportedMediaTypeError",
+    "WorkflowEdge",
+    "WorkflowGraph",
+    "WorkflowPrompt",
     "WorkflowRef",
+    "WorkflowRule",
+    "WorkflowSlot",
+    "WorkflowStep",
+    "WorkflowSystem",
+    "WorkflowVersion",
 ]

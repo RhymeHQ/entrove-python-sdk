@@ -9,17 +9,29 @@ import httpx2
 from ._base_client import (
     DEFAULT_MAX_RETRIES,
     DEFAULT_TIMEOUT,
+    WORKFLOW_TIMEOUT,
     ActivityInput,
     BaseClient,
+    ToolInput,
     activity_payloads,
+    intent_search_body,
     json_body,
     only_result,
     parse_body,
     status_error,
     transport_error,
+    workflow_request,
 )
 from ._post_all import post_all
-from .types import MAX_BATCH, ActivityBatchResult, ActivityResult, Me, PostAllResult
+from .types import (
+    MAX_BATCH,
+    ActivityBatchResult,
+    ActivityResult,
+    IntentSearchResult,
+    Me,
+    PostAllResult,
+    WorkflowPrompt,
+)
 
 
 class RhymeClient(Protocol):
@@ -35,7 +47,7 @@ class RhymeClient(Protocol):
 
 
 class Rhyme(BaseClient):
-    """Client for the Rhyme Agent API (`GET /me`, `POST /activities`)."""
+    """Client for the Rhyme Agent API (`GET /me`, `POST /activities`, intents and workflows)."""
 
     def __init__(
         self,
@@ -84,12 +96,30 @@ class Rhyme(BaseClient):
         """
         return post_all(self.post_activities, activities, max_items)
 
-    def _request(self, method: str, path: str, body: Any = None) -> Any:
+    def search_intents(self, summary: str, *, limit: int | None = None) -> IntentSearchResult:
+        """The intents to choose from for a request summary with no personal details (`workflows:read`)."""
+        body = intent_search_body(summary, limit)
+        return parse_body(IntentSearchResult, self._request("POST", "/intents/search", body), "POST", "/intents/search")
+
+    def get_workflow(
+        self,
+        intent_id: str,
+        *,
+        tools: Iterable[ToolInput] = (),
+        version: int | None = None,
+        timeout: float = WORKFLOW_TIMEOUT,
+    ) -> WorkflowPrompt:
+        """The workflow prompt, graph and tools (`workflows:read`); the first call per version and tool list is slow."""
+        path, body = workflow_request(intent_id, tools, version)
+        return parse_body(WorkflowPrompt, self._request("POST", path, body, timeout=timeout), "POST", path)
+
+    def _request(self, method: str, path: str, body: Any = None, *, timeout: float | None = None) -> Any:
+        timeout = self.timeout if timeout is None else timeout
         attempt = 0
         while True:
             try:
                 resp = self._http.request(
-                    method, f"{self.base_url}{path}", json=body, headers=self._headers, timeout=self.timeout
+                    method, f"{self.base_url}{path}", json=body, headers=self._headers, timeout=timeout
                 )
             except httpx2.RequestError as e:
                 err = transport_error(method, path, e)
