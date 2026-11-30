@@ -1,6 +1,9 @@
 from __future__ import annotations
 
+import asyncio
+
 import pytest
+from conftest import intent, workflow_prompt
 
 from rhyme import (
     Activity,
@@ -8,10 +11,13 @@ from rhyme import (
     ActivityRequest,
     ActivityResult,
     BatchCounts,
+    IntentSearchResult,
     InternalServerError,
     ItemError,
+    NotFoundError,
+    ToolDefinition,
 )
-from rhyme.testing import FakeRhyme
+from rhyme.testing import AsyncFakeRhyme, FakeRhyme
 
 
 def test_fake_records_payloads_as_the_client_sends_them():
@@ -70,3 +76,117 @@ def test_fake_me():
     fake = FakeRhyme()
     assert "activities:write" in fake.me().key.scopes
     assert fake.me_calls == 1
+
+
+def test_fake_search_intents_returns_every_intent():
+    intents = [intent("gift-card-not-received"), intent("refund-request")]
+    fake = FakeRhyme(intents=intents)
+    result = fake.search_intents("  Customer wants a refund ", limit=5)
+    assert result.strategy == "all"
+    assert result.total_intents == 2
+    assert result.intents == intents
+    assert result.request_id.startswith("req_fake_")
+    assert fake.search_intents("Where is my card").intents == intents
+    assert fake.intent_searches == [{"summary": "Customer wants a refund", "limit": 5}, {"summary": "Where is my card"}]
+
+
+def test_fake_search_intents_with_no_intents():
+    result = FakeRhyme().search_intents("Customer wants a refund")
+    assert result.intents == [] and result.total_intents == 0
+
+
+def test_fake_search_intents_returns_a_scripted_result_once():
+    fake = FakeRhyme(intents=[intent()])
+    scripted = IntentSearchResult(
+        request_id="req_x",
+        strategy="hybrid",
+        total_intents=140,
+        translated=True,
+        intents=[intent("refund-request").model_copy(update={"score": 0.03})],
+    )
+    fake.intent_search_result = scripted
+    assert fake.search_intents("Kunde möchte eine Rückerstattung") is scripted
+    assert fake.search_intents("Customer wants a refund").strategy == "all"
+    assert len(fake.intent_searches) == 2
+
+
+def test_fake_get_workflow_records_the_request_and_returns_the_scripted_prompt():
+    wf = workflow_prompt()
+    fake = FakeRhyme(workflows={"gift-card-not-received": wf})
+    tools = [
+        ToolDefinition(name="get_order", description="Look up an order", parameters={"type": "object"}),
+        {"name": "send_reply", "description": "Reply", "parameters": {}},
+    ]
+    assert fake.get_workflow("gift-card-not-received", tools=tools) is wf
+    assert fake.get_workflow("gift-card-not-received", version=2, timeout=5.0) is wf
+    assert fake.workflow_requests == [
+        {
+            "intentId": "gift-card-not-received",
+            "tools": [
+                {"name": "get_order", "description": "Look up an order", "parameters": {"type": "object"}},
+                {"name": "send_reply", "description": "Reply", "parameters": {}},
+            ],
+        },
+        {"intentId": "gift-card-not-received", "tools": [], "version": 2},
+    ]
+    assert [s.key for s in wf.graph.handovers] == ["escalate"]
+
+
+def test_fake_get_workflow_for_an_unknown_intent_raises_not_found():
+    fake = FakeRhyme(workflows={"gift-card-not-received": workflow_prompt()})
+    with pytest.raises(NotFoundError) as exc:
+        fake.get_workflow("refund-request")
+    assert exc.value.status_code == 404
+    assert exc.value.code == "intent_not_found"
+    assert fake.workflow_requests == [{"intentId": "refund-request", "tools": []}]
+
+
+@pytest.mark.parametrize(
+    "call",
+    [lambda f: f.search_intents("Customer wants a refund"), lambda f: f.get_workflow("gift-card-not-received")],
+    ids=["search_intents", "get_workflow"],
+)
+def test_fake_raises_a_scripted_error_once_on_intent_and_workflow_calls(call):
+    fake = FakeRhyme(intents=[intent()], workflows={"gift-card-not-received": workflow_prompt()})
+    fake.error = InternalServerError("boom", status_code=500)
+    with pytest.raises(InternalServerError):
+        call(fake)
+    assert fake.intent_searches == [] and fake.workflow_requests == []
+    call(fake)
+    assert len(fake.intent_searches) + len(fake.workflow_requests) == 1
+
+
+@pytest.mark.parametrize(
+    "call",
+    [
+        lambda f: f.search_intents("   "),
+        lambda f: f.search_intents("Customer wants a refund", limit=0),
+        lambda f: f.get_workflow(""),
+        lambda f: f.get_workflow("gift-card-not-received", version=0),
+        lambda f: f.get_workflow(
+            "gift-card-not-received", tools=[{"name": "get_order", "description": "", "parameters": {}}] * 2
+        ),
+        lambda f: f.get_workflow(
+            "gift-card-not-received", tools=[{"name": f"t{n}", "description": "", "parameters": {}} for n in range(129)]
+        ),
+    ],
+    ids=["blank-summary", "limit-0", "empty-id", "version-0", "duplicate-tools", "too-many-tools"],
+)
+def test_fake_checks_intent_and_workflow_arguments_like_the_client(call):
+    fake = FakeRhyme(workflows={"gift-card-not-received": workflow_prompt()})
+    with pytest.raises(ValueError):
+        call(fake)
+    assert fake.intent_searches == [] and fake.workflow_requests == []
+
+
+def test_async_fake_intents_and_workflows():
+    wf = workflow_prompt()
+    fake = AsyncFakeRhyme(intents=[intent()], workflows={"gift-card-not-received": wf})
+
+    async def run() -> None:
+        assert (await fake.search_intents("Customer wants a refund")).intents == [intent()]
+        assert await fake.get_workflow("gift-card-not-received") is wf
+
+    asyncio.run(run())
+    assert fake.intent_searches == [{"summary": "Customer wants a refund"}]
+    assert fake.workflow_requests == [{"intentId": "gift-card-not-received", "tools": []}]
