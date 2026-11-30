@@ -1,6 +1,6 @@
 # Rhyme Python SDK
 
-Python client for the Rhyme Agent API. An agent reports what it did, one activity per ticket turn, and Rhyme shows it on the agent's Live Activity page.
+Python client for the Rhyme Agent API. An agent asks Rhyme which workflow to follow for a ticket and reports what it did, one activity per ticket turn, which Rhyme shows on the agent's Live Activity page.
 
 ```sh
 pip install rhyme-sdk
@@ -122,6 +122,62 @@ client.post_all(activities, max_items=client.me().limits.max_items)
 
 `post_all` keeps nothing between calls. To collect activities as they happen and send them in batches, keep your own list (or queue) and pass it to `post_all` when it's full or on a timer.
 
+## Intents and workflows
+
+`search_intents` finds the intents that fit a request, and `get_workflow` returns an intent's published workflow as a prompt for your model. Both need a key with the `workflows:read` scope (`client.me().key.scopes` lists the key's scopes); without it they raise `PermissionDeniedError`.
+
+```python
+from pydantic import TypeAdapter
+
+from rhyme import Activity, ActivityRequest, StepRef, ToolDefinition
+
+
+def get_order(order_id: str) -> dict: ...
+
+
+tools = [
+    ToolDefinition(
+        name="get_order",
+        description="Look up an order by its id",
+        parameters=TypeAdapter(get_order).json_schema(),
+    )
+]
+
+result = client.search_intents("The customer bought a gift card and it never arrived")
+intent = classify(result.intents)  # your model picks the intent that fits the ticket
+
+wf = client.get_workflow(intent.id, tools=tools)
+step = run_agent(wf.prompt, [t for t in tools if t.name in wf.tools])  # the key of the step the turn ended on
+
+client.post_activity(
+    Activity(
+        external_id="zendesk:4822:1",
+        status="done",
+        request=ActivityRequest(source="zendesk", id="4822"),
+        intent=intent.id,
+        workflow=wf.workflow_ref(),
+        step=StepRef(key=step),
+    )
+)
+```
+
+- **The summary** is one or two sentences about the request, in any language: the server translates it to English to search (`result.translated`). Leave out personal details such as names, emails and order ids. You get up to 20 of the best matches, or up to `limit=` (at most 100). An agent with 20 or fewer intents gets all of them whatever the summary (`result.strategy == "all"`, with no `score`), so a small agent always sees every intent.
+- **The tools** are the ones the agent can call. `parameters` is the tool's JSON Schema from any source: the example uses Pydantic, so no agent framework is needed. Rhyme maps the tools onto the workflow's steps, and `wf.tools` names the ones it uses. That may be fewer than you offered: expose only those to the model. Each step in `wf.graph.steps` lists its `tools`, and a step with `handover` set (`wf.graph.handovers`) is where the agent must stop and escalate.
+- **The first `get_workflow`** for a new workflow version or tool list can take up to about a minute: the server maps the tools with an LLM, then caches the mapping. So it has its own `timeout=`, 90 seconds by default, instead of the client's. Like any 5xx, a 503 `tool_mapping_unavailable` is [retried](#errors-and-retries).
+- **The activity** names the exact workflow version that ran (`wf.workflow_ref()`) and, as `step`, the step the turn ended on, by a `key` from `wf.graph.steps`.
+- **Caching** is up to you: the SDK keeps none. `wf.workflow.version_id` identifies the version, so you may cache the prompt by intent and version id while your tools stay the same. Each intent from `search_intents` carries its published `workflow.version_id`, to tell when it changes.
+
+### Workflow errors
+
+`get_workflow` raises these; branch on `.code`:
+
+| `.code` | Exception | Meaning | What the agent should do |
+|---|---|---|---|
+| `intent_not_found` | `NotFoundError` (404) | The agent's intents changed | Search again |
+| `workflow_not_found` | `NotFoundError` (404) | The intent has no workflow yet | Hand over |
+| `workflow_not_published` | `ConflictError` (409) | The workflow isn't published | Hand over |
+| `workflow_version_not_found` | `NotFoundError` (404) | No such `version=` | Leave out `version=` to get the published version |
+
 ## Errors and retries
 
 API, network and configuration errors raise a subclass of `rhyme.RhymeError`. Invalid arguments, such as a malformed `Activity` or an empty batch, raise `ValueError` (pydantic's `ValidationError` is one).
@@ -131,16 +187,20 @@ API, network and configuration errors raise a subclass of `rhyme.RhymeError`. In
 | `BadRequestError` (400) | Invalid body, e.g. not 1 to 100 activities; see `.details` |
 | `AuthenticationError` (401) | Missing, unknown or revoked key |
 | `PermissionDeniedError` (403) | The key lacks the scope |
+| `NotFoundError` (404) | Unknown intent, workflow or version; see [Workflow errors](#workflow-errors) |
+| `ConflictError` (409) | `workflow_not_published` |
 | `PayloadTooLargeError` (413) | Body over 1 MB |
 | `RateLimitError` (429) | `.code` is `rate_limited` or `quota_exceeded`; `.retry_after` in seconds |
-| `InternalServerError` (5xx) | Server error |
+| `InternalServerError` (5xx) | Server error, including 503 `intent_search_unavailable` and `tool_mapping_unavailable` |
 | `APIConnectionError` / `APITimeoutError` | No response |
 
 Every `APIStatusError` carries `.status_code`, `.code` and `.request_id`. Quote the request id when reporting a problem.
 
-The client retries connection errors, timeouts, 5xx responses and `rate_limited` up to `max_retries` times (default 2). It honours `Retry-After` up to 60 seconds and backs off with jitter otherwise. It never retries `quota_exceeded` or other 4xx errors. Retrying is safe because activities upsert by `external_id`.
+The client retries connection errors, timeouts, 5xx responses and `rate_limited` up to `max_retries` times (default 2). It honours `Retry-After` up to 60 seconds and backs off with jitter otherwise. It never retries `quota_exceeded` or other 4xx errors. Retrying is safe: activities upsert by `external_id`, and `search_intents` and `get_workflow` change nothing.
 
 ```python
+from rhyme import Rhyme
+
 client = Rhyme(max_retries=5, timeout=30)
 ```
 
@@ -160,6 +220,22 @@ assert len(fake.batches) == 1  # one entry per post call
 ```
 
 Set `fake.error` to an exception to make the next call raise it, or `fake.result` to an `ActivityBatchResult` to make the next post return it (to test how your code handles rejected items, say). `fake.me_calls` counts `me()` calls. `rhyme.testing.AsyncFakeRhyme` does the same for `AsyncRhyme`.
+
+For an agent that runs workflows, pass `intents=` and `workflows=`. `search_intents` returns all the intents, as the API does for an agent with 20 or fewer (set `fake.intent_search_result` to make the next search return something else, such as a `hybrid` result). `get_workflow` returns the `WorkflowPrompt` scripted for that intent id, as given, without mapping tools, and raises `NotFoundError` (`intent_not_found`) for any other id. `fake.intent_searches` and `fake.workflow_requests` record each body sent:
+
+```python
+from rhyme import Intent, WorkflowPrompt
+from rhyme.testing import FakeRhyme
+
+gift_card = Intent(id="gift-card-not-received", name="Gift card not received")
+fake = FakeRhyme(
+    intents=[gift_card],
+    workflows={gift_card.id: WorkflowPrompt.model_validate_json(saved_json)},  # saved with wf.model_dump_json()
+)
+my_agent.run(rhyme=fake)
+assert fake.workflow_requests[-1]["intentId"] == gift_card.id
+assert [t["name"] for t in fake.workflow_requests[-1]["tools"]] == ["get_order"]  # in API field names
+```
 
 Type your own code against the `RhymeClient` protocol (or `AsyncRhymeClient`), so it accepts either the real client or the fake:
 
