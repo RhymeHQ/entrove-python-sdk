@@ -37,7 +37,9 @@ On `Rhyme` (`_client.py`) and `AsyncRhyme` (`_async_client.py`), with matching s
 ```python
 WORKFLOW_TIMEOUT = 90.0
 
+
 def search_intents(self, summary: str, *, limit: int | None = None) -> IntentSearchResult: ...
+
 
 def get_workflow(
     self,

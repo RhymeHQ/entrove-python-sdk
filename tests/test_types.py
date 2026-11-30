@@ -11,11 +11,18 @@ from rhyme import (
     ActivityRequest,
     ActivityResult,
     ActivityStatus,
+    Intent,
+    IntentSearchResult,
     ModelUsage,
     Reference,
     StepRef,
     ToolCall,
+    ToolDefinition,
+    WorkflowEdge,
+    WorkflowGraph,
     WorkflowRef,
+    WorkflowStep,
+    WorkflowVersion,
 )
 from rhyme.types import INT32_MAX
 
@@ -134,3 +141,61 @@ def test_integers_capped_at_int32():
         Activity(external_id="a", status="done", duration_ms=INT32_MAX + 1)
     with pytest.raises(ValidationError):
         ModelUsage(model="m", input_tokens=INT32_MAX + 1, output_tokens=0)
+
+
+def test_tool_definition_serializes_parameters_as_given():
+    schema = {"type": "object", "properties": {"order_id": {"type": "string"}}, "additionalProperties": False}
+    tool = ToolDefinition(name="orders.get:v2/x-1", description="Look up an order", parameters=schema)
+    assert tool.to_api() == {"name": "orders.get:v2/x-1", "description": "Look up an order", "parameters": schema}
+    assert ToolDefinition.model_validate(tool.to_api()) == tool
+
+
+@pytest.mark.parametrize(
+    "kwargs",
+    [
+        {"name": "has space"},
+        {"name": "-leading-dash"},
+        {"name": "x" * 101},
+        {"description": "x" * 2001},
+        {"parameters": ["not", "an", "object"]},
+        {"parameters": {"x": "y" * 16 * 1024}},
+        {"parameters": {"x": "é" * 8 * 1024}},  # 16 KB counts UTF-8 bytes, not characters
+        {"parameters": {"x": object()}},  # not JSON
+        {"descripton": "typo"},
+    ],
+)
+def test_tool_definition_validation(kwargs):
+    with pytest.raises(ValidationError):
+        ToolDefinition(**{"name": "get_order", "description": "", "parameters": {}, **kwargs})
+
+
+def test_tool_definition_parameters_up_to_16_kb():
+    ToolDefinition(name="t", description="x" * 2000, parameters={"x": "y" * (16 * 1024 - 8)})
+
+
+@pytest.mark.parametrize(
+    ("model", "data"),
+    [
+        (WorkflowVersion, {"key": "k", "version": 1, "versionId": "v", "status": "draft", "new": 1}),
+        (Intent, {"id": "i", "name": "I", "workflow": None, "score": None, "new": 1}),
+        (IntentSearchResult, {"requestId": "r", "strategy": "semantic", "totalIntents": 0, "intents": [], "new": 1}),
+        (WorkflowEdge, {"to": "s", "kind": "loop", "new": 1}),
+        (
+            WorkflowStep,
+            {
+                "key": "s",
+                "position": 1,
+                "description": "",
+                "executor": "robot",
+                "systems": [],
+                "rules": [],
+                "tools": [],
+                "next": [],
+                "new": 1,
+            },
+        ),
+        (WorkflowGraph, {"entryStep": "s", "rules": [], "steps": [], "new": 1}),
+    ],
+)
+def test_workflow_responses_tolerate_new_fields_and_values(model, data):
+    assert model.model_validate(data).model_extra == {"new": 1}

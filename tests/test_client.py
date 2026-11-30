@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import asyncio
 import logging
+from typing import Any
 
 import httpx2
 import pytest
@@ -17,10 +18,16 @@ from rhyme import (
     AsyncRhyme,
     AuthenticationError,
     BadRequestError,
+    ConflictError,
     InternalServerError,
+    NotFoundError,
+    PermissionDeniedError,
     RateLimitError,
     Rhyme,
     RhymeError,
+    ToolDefinition,
+    WorkflowPrompt,
+    WorkflowRef,
 )
 
 
@@ -304,3 +311,269 @@ def test_retry_is_logged(make_client, caplog):
         client.post_activity(_activity())
     [record] = caplog.records
     assert "Retrying POST /activities" in record.getMessage() and "req_r" in record.getMessage()
+
+
+SUMMARY = "Customer says their gift card never arrived"
+
+
+def _intent_search_body(strategy: str = "hybrid") -> dict[str, Any]:
+    hybrid = strategy == "hybrid"
+    return {
+        "requestId": "req_s",
+        "strategy": strategy,
+        "totalIntents": 140 if hybrid else 2,
+        "translated": False,
+        "intents": [
+            {
+                "id": "gift-card-not-received",
+                "name": "Gift card not received",
+                "description": "The card never arrived",
+                "workflow": {"key": "gift-card-not-received", "version": 3, "versionId": "v3", "status": "published"},
+                "score": 0.0325 if hybrid else None,
+                "somethingNew": True,
+            },
+            {"id": "refund-request", "name": "Refund request", "description": "", "workflow": None, "score": None},
+        ],
+    }
+
+
+def _workflow_body() -> dict[str, Any]:
+    return {
+        "requestId": "req_w",
+        "intent": {"id": "gift-card-not-received", "name": "Gift card not received"},
+        "workflow": {
+            "key": "gift-card-not-received",
+            "version": 3,
+            "versionId": "v3",
+            "name": "Gift card not received",
+            "status": "published",
+        },
+        "prompt": "# Gift card not received",
+        "promptFormat": "markdown",
+        "promptVersion": "v1",
+        "mappingVersion": "m1",
+        "tools": ["get_order"],
+        "graph": {
+            "entryStep": "find-order",
+            "rules": [{"text": "Be kind", "strength": "must"}],
+            "slots": [
+                {"key": "order_status", "type": "enum", "values": ["pending", "delivered"], "description": "Status"}
+            ],
+            "steps": [
+                {
+                    "key": "find-order",
+                    "position": 1,
+                    "description": "Look up the order",
+                    "executor": "agent",
+                    "mode": "agent",
+                    "stage": "Triage",
+                    "systems": [{"name": "Orders", "access": "read"}],
+                    "rules": [{"text": "Check the email matches", "strength": "should"}],
+                    "tools": ["get_order"],
+                    "handover": None,
+                    "next": [
+                        {"to": "reply", "kind": "conditional", "condition": "delivered"},
+                        {"to": "escalate", "kind": "otherwise"},
+                        {"to": "reply", "kind": "parallel", "condition": None},
+                    ],
+                },
+                {
+                    "key": "escalate",
+                    "position": 2,
+                    "description": "Reissue the card",
+                    "executor": "human",
+                    "mode": None,
+                    "stage": None,
+                    "systems": [],
+                    "rules": [],
+                    "tools": [],
+                    "handover": "human_step",
+                    "next": [],
+                },
+            ],
+        },
+        "warnings": [{"code": "tool_missing", "field": "graph.steps[2]", "message": "No refund tool"}],
+    }
+
+
+def _tool(name: str = "get_order", parameters: dict[str, Any] | None = None) -> ToolDefinition:
+    return ToolDefinition(
+        name=name,
+        description="Look up an order",
+        parameters=parameters or {"type": "object", "properties": {"id": {"type": "string"}}},
+    )
+
+
+@pytest.mark.parametrize("strategy", ["hybrid", "all"])
+def test_search_intents(make_client, strategy):
+    client, transport = make_client(respond(200, _intent_search_body(strategy)))
+    result = client.search_intents(f"  {SUMMARY}\n")
+
+    call = transport.calls[0]
+    assert call.method == "POST"
+    assert str(call.url) == f"{BASE_URL}/intents/search"
+    assert call.headers["Authorization"] == f"Bearer {API_KEY}"
+    assert call.headers["User-Agent"].startswith("rhyme-python/")
+    assert transport.body() == {"summary": SUMMARY}
+    assert result.request_id == "req_s"
+    assert result.strategy == strategy
+    assert result.translated is False
+    first, second = result.intents
+    assert first.workflow is not None and first.workflow.version_id == "v3"
+    assert first.score == (0.0325 if strategy == "hybrid" else None)
+    assert first.model_extra == {"somethingNew": True}
+    assert second.workflow is None and second.score is None and second.description == ""
+
+
+def test_search_intents_sends_limit_when_given(make_client):
+    client, transport = make_client(respond(200, _intent_search_body()))
+    client.search_intents(SUMMARY, limit=5)
+    assert transport.body() == {"summary": SUMMARY, "limit": 5}
+
+
+@pytest.mark.parametrize(
+    ("summary", "limit"),
+    [("", None), ("   ", None), ("x" * 2001, None), (SUMMARY, 0), (SUMMARY, 101)],
+)
+def test_search_intents_rejects_bad_arguments_without_a_request(make_client, summary, limit):
+    client, transport = make_client()
+    with pytest.raises(ValueError) as exc:
+        client.search_intents(summary, limit=limit)
+    assert transport.calls == []
+    if summary.strip():
+        assert summary not in str(exc.value)
+
+
+def test_search_intents_retries_when_unavailable(make_client, sleeps, caplog):
+    client, transport = make_client(
+        respond(
+            503, {"error": "Search unavailable", "code": "intent_search_unavailable"}, headers={"Retry-After": "2"}
+        ),
+        respond(200, _intent_search_body()),
+    )
+    with caplog.at_level(logging.DEBUG, logger="rhyme"):
+        assert client.search_intents(SUMMARY).total_intents == 140
+    assert sleeps == [2.0]
+    assert transport.body(0) == transport.body(1)
+    assert caplog.records and all(SUMMARY not in r.getMessage() for r in caplog.records)
+
+
+def test_search_intents_uses_the_client_timeout(make_client):
+    client, transport = make_client(respond(200, _intent_search_body()), timeout=3.0)
+    client.search_intents(SUMMARY)
+    assert transport.calls[0].extensions["timeout"]["read"] == 3.0
+
+
+def test_get_workflow(make_client):
+    client, transport = make_client(respond(200, _workflow_body()))
+    wf = client.get_workflow(
+        "gift-card-not-received",
+        tools=[_tool(), {"name": "send_reply", "description": "Reply", "parameters": {"type": "object"}}],
+    )
+
+    call = transport.calls[0]
+    assert call.method == "POST"
+    assert str(call.url) == f"{BASE_URL}/intents/gift-card-not-received/workflow"
+    assert call.headers["Authorization"] == f"Bearer {API_KEY}"
+    assert transport.body() == {
+        "tools": [
+            {
+                "name": "get_order",
+                "description": "Look up an order",
+                "parameters": {"type": "object", "properties": {"id": {"type": "string"}}},
+            },
+            {"name": "send_reply", "description": "Reply", "parameters": {"type": "object"}},
+        ]
+    }
+    assert wf.intent.id == "gift-card-not-received"
+    assert wf.workflow.name == "Gift card not received"
+    assert wf.prompt_format == "markdown"
+    assert wf.tools == ["get_order"]
+    assert wf.warnings[0].code == "tool_missing"
+
+    graph = wf.graph
+    assert graph.entry_step == "find-order"
+    assert graph.rules[0].strength == "must"
+    assert graph.slots[0].values == ["pending", "delivered"]
+    find = graph.step("find-order")
+    assert find is not None
+    assert find.systems[0].access == "read"
+    assert [(e.to, e.kind, e.condition) for e in find.next] == [
+        ("reply", "conditional", "delivered"),
+        ("escalate", "otherwise", None),
+        ("reply", "parallel", None),
+    ]
+    assert graph.step("missing") is None
+    assert [s.key for s in graph.handovers] == ["escalate"]
+
+
+def test_get_workflow_sends_version_and_encodes_the_id(make_client):
+    client, transport = make_client(respond(200, _workflow_body()))
+    client.get_workflow("billing/refund request", version=2)
+    assert str(transport.calls[0].url) == f"{BASE_URL}/intents/billing%2Frefund%20request/workflow"
+    assert transport.body() == {"tools": [], "version": 2}
+
+
+def test_get_workflow_timeout(make_client):
+    client, transport = make_client(respond(200, _workflow_body()), respond(200, _workflow_body()))
+    client.get_workflow("i")
+    client.get_workflow("i", timeout=30.0)
+    assert transport.calls[0].extensions["timeout"]["read"] == 90.0
+    assert transport.calls[1].extensions["timeout"]["read"] == 30.0
+
+
+def test_workflow_ref_links_the_activity_to_the_version():
+    ref = WorkflowPrompt.model_validate(_workflow_body()).workflow_ref()
+    assert ref == WorkflowRef(key="gift-card-not-received", version=3)
+    assert _activity(workflow=ref).to_api()["workflow"] == {"key": "gift-card-not-received", "version": 3}
+
+
+@pytest.mark.parametrize(
+    "call",
+    [
+        lambda c: c.get_workflow(""),
+        lambda c: c.get_workflow("i", tools=[_tool(f"t{n}") for n in range(129)]),
+        lambda c: c.get_workflow("i", tools=[_tool(), {"name": "get_order", "description": "", "parameters": {}}]),
+        lambda c: c.get_workflow("i", tools=[_tool("has space")]),
+        lambda c: c.get_workflow("i", tools=[_tool(parameters={"x": "y" * 16 * 1024})]),
+        lambda c: c.get_workflow("i", version=0),
+    ],
+    ids=["empty-id", "too-many-tools", "duplicate-names", "bad-name", "oversized-parameters", "version-0"],
+)
+def test_get_workflow_rejects_bad_arguments_without_a_request(make_client, call):
+    client, transport = make_client()
+    with pytest.raises(ValueError):
+        call(client)
+    assert transport.calls == []
+
+
+@pytest.mark.parametrize(
+    ("status", "code", "error"),
+    [
+        (403, "forbidden", PermissionDeniedError),
+        (404, "intent_not_found", NotFoundError),
+        (409, "workflow_not_published", ConflictError),
+    ],
+)
+def test_get_workflow_errors(make_client, sleeps, status, code, error):
+    client, transport = make_client(respond(status, {"error": "nope", "code": code, "requestId": "req_e"}))
+    with pytest.raises(error) as exc:
+        client.get_workflow("i")
+    assert exc.value.code == code
+    assert len(transport.calls) == 1
+    assert sleeps == []
+
+
+def test_get_workflow_retries_tool_mapping_unavailable_with_the_same_body(make_client, sleeps):
+    client, transport = make_client(
+        respond(
+            503, {"error": "Mapping unavailable", "code": "tool_mapping_unavailable"}, headers={"Retry-After": "5"}
+        ),
+        respond(200, _workflow_body()),
+    )
+    tools = (t for t in [_tool(), _tool("send_reply")])
+    assert client.get_workflow("i", tools=tools).tools == ["get_order"]
+    assert sleeps == [5.0]
+    assert len(transport.calls) == 2
+    assert transport.body(0) == transport.body(1)
+    assert [t["name"] for t in transport.body(1)["tools"]] == ["get_order", "send_reply"]

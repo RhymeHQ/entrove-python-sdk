@@ -6,10 +6,11 @@ import logging
 import math
 import os
 import random
+from collections import Counter
 from collections.abc import Iterable, Mapping
 from importlib.metadata import PackageNotFoundError, version
 from typing import Any
-from urllib.parse import urlparse
+from urllib.parse import quote, urlparse
 
 import httpx2
 from pydantic import BaseModel, ValidationError
@@ -22,16 +23,29 @@ from ._exceptions import (
     RhymeError,
     status_error_class,
 )
-from .types import MAX_BATCH, Activity, ActivityBatchResult, ActivityResult, ItemError
+from .types import (
+    MAX_BATCH,
+    MAX_INTENT_RESULTS,
+    MAX_SUMMARY_LENGTH,
+    MAX_TOOLS,
+    Activity,
+    ActivityBatchResult,
+    ActivityResult,
+    ItemError,
+    ToolDefinition,
+)
 
 logger = logging.getLogger("rhyme")
 
 DEFAULT_TIMEOUT = 10.0
+# On a cache miss the server maps the tools onto the workflow with an LLM call, which can take about a minute.
+WORKFLOW_TIMEOUT = 90.0
 DEFAULT_MAX_RETRIES = 2
 # Longer waits are surfaced to the caller instead of blocking (a `quota_exceeded` waits until 00:00 UTC).
 MAX_RETRY_WAIT = 60.0
 
 ActivityInput = Activity | Mapping[str, Any]
+ToolInput = ToolDefinition | Mapping[str, Any]
 
 try:
     _VERSION = version("rhyme-sdk")
@@ -53,6 +67,48 @@ def activity_payloads(activities: Iterable[ActivityInput]) -> list[dict[str, Any
     if not 1 <= len(items) <= MAX_BATCH:
         raise ValueError(f"post_activities takes 1 to {MAX_BATCH} activities, got {len(items)}")
     return items
+
+
+def intent_search_body(summary: str, limit: int | None) -> dict[str, Any]:
+    """The JSON body for `POST /intents/search`, stripping the summary and checking it and `limit`.
+
+    The summary is request content, so an error gives its length, never its text.
+    """
+    summary = summary.strip()
+    if not 1 <= len(summary) <= MAX_SUMMARY_LENGTH:
+        raise ValueError(f"summary must be 1 to {MAX_SUMMARY_LENGTH} characters once stripped, got {len(summary)}")
+    body: dict[str, Any] = {"summary": summary}
+    if limit is not None:
+        if not 1 <= limit <= MAX_INTENT_RESULTS:
+            raise ValueError(f"limit must be 1 to {MAX_INTENT_RESULTS}, got {limit}")
+        body["limit"] = limit
+    return body
+
+
+def tool_payloads(tools: Iterable[ToolInput]) -> list[dict[str, Any]]:
+    """The JSON tools for `get_workflow`, checking the 0–128 bound and unique names; mappings are sent as given.
+
+    Builds a list, so a generator is read once and every retry resends the same tools.
+    """
+    items = [t.to_api() if isinstance(t, ToolDefinition) else dict(t) for t in tools]
+    if len(items) > MAX_TOOLS:
+        raise ValueError(f"get_workflow takes 0 to {MAX_TOOLS} tools, got {len(items)}")
+    repeated = sorted(str(name) for name, n in Counter(t.get("name") for t in items).items() if n > 1)
+    if repeated:
+        raise ValueError(f"tool names must be unique; repeated: {', '.join(repeated)}")
+    return items
+
+
+def workflow_request(intent_id: str, tools: Iterable[ToolInput], version: int | None) -> tuple[str, dict[str, Any]]:
+    """The path and JSON body for `POST /intents/{intentId}/workflow`, checking the id, tools and version."""
+    if not intent_id:
+        raise ValueError("intent_id must not be empty")
+    body: dict[str, Any] = {"tools": tool_payloads(tools)}
+    if version is not None:
+        if version < 1:
+            raise ValueError(f"version must be at least 1, got {version}")
+        body["version"] = version
+    return f"/intents/{quote(intent_id, safe='')}/workflow", body
 
 
 def _is_local(host: str | None) -> bool:

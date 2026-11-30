@@ -66,6 +66,10 @@ class NotFoundError(APIStatusError):
     """404."""
 
 
+class ConflictError(APIStatusError):
+    """409: e.g. `workflow_not_published`; see `code`."""
+
+
 class PayloadTooLargeError(APIStatusError):
     """413: the body is over 1 MB; split the batch."""
 
@@ -108,6 +112,7 @@ _BY_STATUS: dict[int, type[APIStatusError]] = {
     401: AuthenticationError,
     403: PermissionDeniedError,
     404: NotFoundError,
+    409: ConflictError,
     413: PayloadTooLargeError,
     415: UnsupportedMediaTypeError,
     429: RateLimitError,
