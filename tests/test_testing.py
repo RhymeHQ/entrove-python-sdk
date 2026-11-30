@@ -190,3 +190,14 @@ def test_async_fake_intents_and_workflows():
     asyncio.run(run())
     assert fake.intent_searches == [{"summary": "Customer wants a refund"}]
     assert fake.workflow_requests == [{"intentId": "gift-card-not-received", "tools": []}]
+
+
+def test_fakes_work_as_context_managers_like_the_clients():
+    with FakeRhyme() as fake:
+        assert fake.me_calls == 0
+
+    async def run() -> None:
+        async with AsyncFakeRhyme() as afake:
+            assert (await afake.me()).key.scopes
+
+    asyncio.run(run())

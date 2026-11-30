@@ -157,6 +157,15 @@ class FakeRhyme(_Recorder):
     Script responses with `intents` and `workflows`, and the next call with `error`, `result` or `intent_search_result`.
     """
 
+    def __enter__(self) -> FakeRhyme:
+        return self
+
+    def __exit__(self, *exc: object) -> None:
+        self.close()
+
+    def close(self) -> None:
+        """Does nothing; here so the fake can stand in for `Rhyme` in a `with` block."""
+
     def me(self) -> Me:
         return self._me()
 
@@ -188,6 +197,15 @@ class AsyncFakeRhyme(_Recorder):
 
     Script responses with `intents` and `workflows`, and the next call with `error`, `result` or `intent_search_result`.
     """
+
+    async def __aenter__(self) -> AsyncFakeRhyme:
+        return self
+
+    async def __aexit__(self, *exc: object) -> None:
+        await self.aclose()
+
+    async def aclose(self) -> None:
+        """Does nothing; here so the fake can stand in for `AsyncRhyme` in an `async with` block."""
 
     async def me(self) -> Me:
         return self._me()

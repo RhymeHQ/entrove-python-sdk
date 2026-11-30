@@ -33,16 +33,6 @@ def blocks() -> list[Any]:
     return params
 
 
-class _AsyncFake(AsyncFakeRhyme):
-    """`AsyncFakeRhyme` that, like `AsyncRhyme`, works with `async with`."""
-
-    async def __aenter__(self) -> _AsyncFake:
-        return self
-
-    async def __aexit__(self, *exc: object) -> None:
-        pass
-
-
 def reader_names(client: FakeRhyme) -> dict[str, Any]:
     activity = Activity(external_id="zendesk:1:1", status="done", request=ActivityRequest(source="zendesk", id="1"))
 
@@ -69,7 +59,7 @@ def reader_names(client: FakeRhyme) -> dict[str, Any]:
 def test_readme_example(source: str, line: int, monkeypatch: pytest.MonkeyPatch):
     client = FakeRhyme(intents=[intent()], workflows={intent().id: workflow_prompt()})
     monkeypatch.setattr(rhyme, "Rhyme", lambda **_: client)
-    monkeypatch.setattr(rhyme, "AsyncRhyme", lambda **_: _AsyncFake())
+    monkeypatch.setattr(rhyme, "AsyncRhyme", lambda **_: AsyncFakeRhyme())
     # Leading newlines make tracebacks point at the README's own line numbers.
     code = compile("\n" * (line - 1) + source, README, "exec", flags=ast.PyCF_ALLOW_TOP_LEVEL_AWAIT)
     pending = eval(code, reader_names(client))  # a coroutine if the block awaits, else None
