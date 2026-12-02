@@ -1,6 +1,6 @@
 """Runs every ```python block in README.md against the fakes, so the examples stay correct.
 
-`rhyme.Rhyme` and `rhyme.AsyncRhyme` are swapped for factories that return a fake, so a block that constructs a client
+`entrove.Entrove` and `entrove.AsyncEntrove` are swapped for factories that return a fake, so a block that constructs a client
 gets one. Each block runs on its own, with the names the README leaves to the reader's own code (`client`, `activities`,
 `my_agent`, ...) defined in `reader_names`. A block with a top-level `await` runs on an event loop.
 """
@@ -17,9 +17,9 @@ from typing import Any
 import pytest
 from conftest import intent, workflow_prompt
 
-import rhyme
-from rhyme import Activity, ActivityRequest, RhymeClient, ToolDefinition
-from rhyme.testing import AsyncFakeRhyme, FakeRhyme
+import entrove
+from entrove import Activity, ActivityRequest, EntroveClient, ToolDefinition
+from entrove.testing import AsyncFakeEntrove, FakeEntrove
 
 README = Path(__file__).parent.parent / "README.md"
 
@@ -33,15 +33,15 @@ def blocks() -> list[Any]:
     return params
 
 
-def reader_names(client: FakeRhyme) -> dict[str, Any]:
+def reader_names(client: FakeEntrove) -> dict[str, Any]:
     activity = Activity(external_id="zendesk:1:1", status="done", request=ActivityRequest(source="zendesk", id="1"))
 
-    def run_my_agent(rhyme: RhymeClient) -> None:
-        intents = rhyme.search_intents("Gift card not received").intents
+    def run_my_agent(entrove: EntroveClient) -> None:
+        intents = entrove.search_intents("Gift card not received").intents
         if intents:
             tool = ToolDefinition(name="get_order", description="Look up an order", parameters={"type": "object"})
-            rhyme.get_workflow(intents[0].id, tools=[tool])
-        rhyme.post_activity(activity)
+            entrove.get_workflow(intents[0].id, tools=[tool])
+        entrove.post_activity(activity)
 
     return {
         "client": client,
@@ -57,9 +57,9 @@ def reader_names(client: FakeRhyme) -> dict[str, Any]:
 
 @pytest.mark.parametrize(("source", "line"), blocks())
 def test_readme_example(source: str, line: int, monkeypatch: pytest.MonkeyPatch):
-    client = FakeRhyme(intents=[intent()], workflows={intent().id: workflow_prompt()})
-    monkeypatch.setattr(rhyme, "Rhyme", lambda **_: client)
-    monkeypatch.setattr(rhyme, "AsyncRhyme", lambda **_: AsyncFakeRhyme())
+    client = FakeEntrove(intents=[intent()], workflows={intent().id: workflow_prompt()})
+    monkeypatch.setattr(entrove, "Entrove", lambda **_: client)
+    monkeypatch.setattr(entrove, "AsyncEntrove", lambda **_: AsyncFakeEntrove())
     # Leading newlines make tracebacks point at the README's own line numbers.
     code = compile("\n" * (line - 1) + source, README, "exec", flags=ast.PyCF_ALLOW_TOP_LEVEL_AWAIT)
     pending = eval(code, reader_names(client))  # a coroutine if the block awaits, else None

@@ -2,6 +2,12 @@ version = 1
 revision = 3
 requires-python = ">=3.12"
 
+[manifest]
+members = [
+    "entrove-sdk",
+    "rhyme-sdk",
+]
+
 [[package]]
 name = "annotated-types"
 version = "0.8.0"
@@ -49,6 +55,39 @@ source = { registry = "https://pypi.org/simple" }
 sdist = { url = "https://files.pythonhosted.org/packages/68/bc/d36966de7304047a1001a7559fbf266c464bb5d8cc85464536ef8c9bcc32/distlib-0.4.4.tar.gz", hash = "sha256:ca4175b4ac7f71223cc30ed7248c45d2b38c2439d8ee6e498ab67ed63cf3508d", size = 621304, upload-time = "2026-10-16T13:56:34.203Z" }
 wheels = [
     { url = "https://files.pythonhosted.org/packages/c1/2b/238f02a4927fa2e27aa995371d240a468b52e42eae44a678434aff736b38/distlib-0.4.4-py2.py3-none-any.whl", hash = "sha256:cf09d55b1e85a89576b036aeb71550bfd68320f3f21761ca329eadadad918638", size = 472099, upload-time = "2026-10-16T13:56:32.053Z" },
+]
+
+[[package]]
+name = "entrove-sdk"
+version = "0.2.0"
+source = { editable = "." }
+dependencies = [
+    { name = "httpx2" },
+    { name = "pydantic" },
+]
+
+[package.dev-dependencies]
+dev = [
+    { name = "pre-commit" },
+    { name = "pyright" },
+    { name = "pytest" },
+    { name = "rhyme-sdk" },
+    { name = "ruff" },
+]
+
+[package.metadata]
+requires-dist = [
+    { name = "httpx2", specifier = ">=2,<3" },
+    { name = "pydantic", specifier = ">=2.11,<3" },
+]
+
+[package.metadata.requires-dev]
+dev = [
+    { name = "pre-commit", specifier = ">=4" },
+    { name = "pyright", specifier = ">=1.1.414" },
+    { name = "pytest", specifier = ">=8" },
+    { name = "rhyme-sdk", editable = "packages/rhyme-sdk" },
+    { name = "ruff", specifier = ">=0.14" },
 ]
 
 [[package]]
@@ -410,33 +449,13 @@ wheels = [
 [[package]]
 name = "rhyme-sdk"
 version = "0.2.0"
-source = { editable = "." }
+source = { editable = "packages/rhyme-sdk" }
 dependencies = [
-    { name = "httpx2" },
-    { name = "pydantic" },
-]
-
-[package.dev-dependencies]
-dev = [
-    { name = "pre-commit" },
-    { name = "pyright" },
-    { name = "pytest" },
-    { name = "ruff" },
+    { name = "entrove-sdk" },
 ]
 
 [package.metadata]
-requires-dist = [
-    { name = "httpx2", specifier = ">=2,<3" },
-    { name = "pydantic", specifier = ">=2.11,<3" },
-]
-
-[package.metadata.requires-dev]
-dev = [
-    { name = "pre-commit", specifier = ">=4" },
-    { name = "pyright", specifier = ">=1.1.414" },
-    { name = "pytest", specifier = ">=8" },
-    { name = "ruff", specifier = ">=0.14" },
-]
+requires-dist = [{ name = "entrove-sdk", editable = "." }]
 
 [[package]]
 name = "ruff"

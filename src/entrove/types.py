@@ -1,4 +1,4 @@
-"""Request and response models for the Rhyme Agent API v1."""
+"""Request and response models for the Entrove Agent API v1."""
 
 from __future__ import annotations
 
@@ -64,7 +64,7 @@ class ActivityStatus(StrEnum):
 
 
 class ActivityMode(StrEnum):
-    """`shadow` is a dry run: the agent records what it would have done, and Rhyme keeps it out of Live Activity."""
+    """`shadow` is a dry run: the agent records what it would have done, and Entrove keeps it out of Live Activity."""
 
     LIVE = "live"
     SHADOW = "shadow"
@@ -198,7 +198,7 @@ class Activity(_Request):
 class ToolDefinition(_Request):
     """A tool the agent offers to `get_workflow`; `parameters` is its JSON Schema object.
 
-    Rhyme maps tools onto steps by their name and description, so a description helps. Left unset, `description`
+    Entrove maps tools onto steps by their name and description, so a description helps. Left unset, `description`
     and `parameters` are not sent, and the server takes them as `""` and `{}`.
     """
 

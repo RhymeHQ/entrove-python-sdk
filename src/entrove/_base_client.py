@@ -1,4 +1,4 @@
-"""Configuration, payloads, retry policy and error mapping shared by `Rhyme` and `AsyncRhyme`."""
+"""Configuration, payloads, retry policy and error mapping shared by `Entrove` and `AsyncEntrove`."""
 
 from __future__ import annotations
 
@@ -6,6 +6,7 @@ import logging
 import math
 import os
 import random
+import warnings
 from collections import Counter
 from collections.abc import Iterable, Mapping
 from importlib.metadata import PackageNotFoundError, version
@@ -19,8 +20,8 @@ from ._exceptions import (
     APIConnectionError,
     APIStatusError,
     APITimeoutError,
+    EntroveError,
     RateLimitError,
-    RhymeError,
     status_error_class,
 )
 from .types import (
@@ -35,7 +36,7 @@ from .types import (
     ToolDefinition,
 )
 
-logger = logging.getLogger("rhyme")
+logger = logging.getLogger("entrove")
 
 DEFAULT_TIMEOUT = 10.0
 # On a cache miss the server maps the tools onto the workflow with an LLM call, which can take about a minute.
@@ -48,7 +49,7 @@ ActivityInput = Activity | Mapping[str, Any]
 ToolInput = ToolDefinition | Mapping[str, Any]
 
 try:
-    _VERSION = version("rhyme-sdk")
+    _VERSION = version("entrove-sdk")
 except PackageNotFoundError:  # pragma: no cover - running from a source tree
     _VERSION = "0+unknown"
 
@@ -111,6 +112,17 @@ def workflow_request(intent_id: str, tools: Iterable[ToolInput], version: int | 
     return f"/intents/{quote(intent_id, safe='')}/workflow", body
 
 
+def _env(name: str) -> str:
+    """`ENTROVE_<name>`, else the pre-rename `RHYME_<name>` with a `DeprecationWarning`, else empty."""
+    value = os.environ.get(f"ENTROVE_{name}", "")
+    if value.strip():
+        return value
+    legacy = os.environ.get(f"RHYME_{name}", "")
+    if legacy.strip():
+        warnings.warn(f"RHYME_{name} is deprecated; set ENTROVE_{name} instead", DeprecationWarning, stacklevel=4)
+    return legacy
+
+
 def _is_local(host: str | None) -> bool:
     return host in {"localhost", "127.0.0.1", "::1"}
 
@@ -119,16 +131,16 @@ class BaseClient:
     """Configuration, headers and retry policy shared by the sync and async clients."""
 
     def __init__(self, *, api_key: str | None, base_url: str | None, timeout: float, max_retries: int) -> None:
-        api_key = (api_key or os.environ.get("RHYME_API_KEY", "")).strip()
+        api_key = (api_key or _env("API_KEY")).strip()
         if not api_key:
-            raise RhymeError("No API key: pass api_key= or set RHYME_API_KEY")
+            raise EntroveError("No API key: pass api_key= or set ENTROVE_API_KEY")
         # No default on purpose: where activity data is sent (and its region) is the caller's decision.
-        base_url = (base_url or os.environ.get("RHYME_BASE_URL", "")).strip()
+        base_url = (base_url or _env("BASE_URL")).strip()
         if not base_url:
-            raise RhymeError("No base URL: pass base_url= or set RHYME_BASE_URL, e.g. https://<host>/api/agent/v1")
+            raise EntroveError("No base URL: pass base_url= or set ENTROVE_BASE_URL, e.g. https://<host>/api/agent/v1")
         parsed = urlparse(base_url)
         if parsed.scheme != "https" and not (parsed.scheme == "http" and _is_local(parsed.hostname)):
-            raise RhymeError("base_url must use https (http is allowed only for localhost)")
+            raise EntroveError("base_url must use https (http is allowed only for localhost)")
 
         self.base_url = base_url.rstrip("/")
         self.timeout = timeout
@@ -136,13 +148,13 @@ class BaseClient:
         self._headers = {
             "Authorization": f"Bearer {api_key}",
             "Accept": "application/json",
-            "User-Agent": f"rhyme-python/{_VERSION}",
+            "User-Agent": f"entrove-python/{_VERSION}",
         }
 
     def __repr__(self) -> str:
         return f"{type(self).__name__}(base_url={self.base_url!r})"
 
-    def _retry_delay(self, err: RhymeError, attempt: int) -> float | None:
+    def _retry_delay(self, err: EntroveError, attempt: int) -> float | None:
         if attempt >= self.max_retries:
             return None
         if isinstance(err, APIStatusError):
@@ -154,15 +166,15 @@ class BaseClient:
                 return float(err.retry_after) if err.retry_after <= MAX_RETRY_WAIT else None
         return min(0.5 * 2**attempt, 8.0) * (0.5 + random.random() / 2)
 
-    def _log_retry(self, method: str, path: str, delay: float, attempt: int, err: RhymeError) -> None:
+    def _log_retry(self, method: str, path: str, delay: float, attempt: int, err: EntroveError) -> None:
         logger.info(
             "Retrying %s %s in %.1fs (retry %d of %d): %s", method, path, delay, attempt + 1, self.max_retries, err
         )
 
 
-def transport_error(method: str, path: str, e: httpx2.RequestError) -> RhymeError:
+def transport_error(method: str, path: str, e: httpx2.RequestError) -> EntroveError:
     if isinstance(e, httpx2.TimeoutException):
-        err: RhymeError = APITimeoutError(f"{method} {path} timed out")
+        err: EntroveError = APITimeoutError(f"{method} {path} timed out")
     else:
         err = APIConnectionError(f"{method} {path} failed: {e}")
     err.__cause__ = e
@@ -173,21 +185,21 @@ def json_body(method: str, path: str, resp: httpx2.Response) -> Any:
     try:
         return resp.json()
     except ValueError as e:
-        raise RhymeError(f"{method} {path} returned a non-JSON body") from e
+        raise EntroveError(f"{method} {path} returned a non-JSON body") from e
 
 
 def parse_body[M: BaseModel](model: type[M], data: Any, method: str, path: str) -> M:
-    """Validate a 2xx body, raising `RhymeError` (not pydantic's error) if it isn't the expected shape."""
+    """Validate a 2xx body, raising `EntroveError` (not pydantic's error) if it isn't the expected shape."""
     try:
         return model.model_validate(data)
     except ValidationError as e:
-        raise RhymeError(f"{method} {path} returned an unexpected body") from e
+        raise EntroveError(f"{method} {path} returned an unexpected body") from e
 
 
 def only_result(batch: ActivityBatchResult) -> ActivityResult:
     """The item result of a one-activity post."""
     if len(batch.results) != 1:
-        raise RhymeError(f"POST /activities returned {len(batch.results)} results for 1 activity")
+        raise EntroveError(f"POST /activities returned {len(batch.results)} results for 1 activity")
     return batch.results[0]
 
 

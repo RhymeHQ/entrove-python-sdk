@@ -9,18 +9,18 @@ import httpx2
 import pytest
 from conftest import API_KEY, BASE_URL, batch_body, respond
 
-from rhyme import (
+from entrove import (
     ActivityBatchResult,
     BadRequestError,
+    Entrove,
     InternalServerError,
     PayloadTooLargeError,
     PostAllError,
-    Rhyme,
 )
-from rhyme.testing import AsyncFakeRhyme, FakeRhyme
+from entrove.testing import AsyncFakeEntrove, FakeEntrove
 
 if TYPE_CHECKING:
-    from rhyme._base_client import ActivityInput
+    from entrove._base_client import ActivityInput
 
 
 def _item(i: int) -> dict:
@@ -32,7 +32,7 @@ def _ids(items: Iterable[ActivityInput]) -> list[str]:
 
 
 def test_chunks_into_batches_in_order():
-    fake = FakeRhyme()
+    fake = FakeEntrove()
     result = fake.post_all(_item(i) for i in range(250))
     assert [len(b) for b in fake.batches] == [100, 100, 50]
     assert _ids(fake.posted) == [f"a{i}" for i in range(250)]
@@ -41,7 +41,7 @@ def test_chunks_into_batches_in_order():
 
 
 def test_max_items():
-    fake = FakeRhyme()
+    fake = FakeEntrove()
     fake.post_all([_item(i) for i in range(5)], max_items=2)
     assert [len(b) for b in fake.batches] == [2, 2, 1]
     for bad in (0, 101):
@@ -50,12 +50,12 @@ def test_max_items():
 
 
 def test_empty_input_posts_nothing():
-    fake = FakeRhyme()
+    fake = FakeEntrove()
     result = fake.post_all([])
     assert fake.batches == [] and result.batch_results == [] and result.dropped == []
 
 
-class _LimitedFake(FakeRhyme):
+class _LimitedFake(FakeEntrove):
     """Refuses batches over `limit` items with a 413, and any batch holding `poison` with a 400."""
 
     def __init__(self, limit: int, poison: str | None = None):
@@ -93,13 +93,15 @@ def test_unserialisable_item_is_dropped():
         items = json.loads(request.content)["activities"]
         return respond(200, batch_body(*["created"] * len(items)))
 
-    client = Rhyme(api_key=API_KEY, base_url=BASE_URL, http_client=httpx2.Client(transport=httpx2.MockTransport(reply)))
+    client = Entrove(
+        api_key=API_KEY, base_url=BASE_URL, http_client=httpx2.Client(transport=httpx2.MockTransport(reply))
+    )
     result = client.post_all([_item(1), {**_item(2), "metadata": {"at": object()}}])
     assert len(result.dropped) == 1 and isinstance(result.dropped[0].error, TypeError)
     assert sum(b.counts.created for b in result.batch_results) == 1
 
 
-class _FailsOnCall(FakeRhyme):
+class _FailsOnCall(FakeEntrove):
     """Fails the `n`th post (from 1) with a 503."""
 
     def __init__(self, n: int):
@@ -142,7 +144,7 @@ def test_unsent_includes_queued_halves_and_keeps_dropped():
 
 def test_async_post_all():
     async def run() -> None:
-        fake = AsyncFakeRhyme()
+        fake = AsyncFakeEntrove()
         result = await fake.post_all([_item(i) for i in range(5)], max_items=2)
         assert [len(b) for b in fake.batches] == [2, 2, 1]
         assert sum(b.counts.created for b in result.batch_results) == 5

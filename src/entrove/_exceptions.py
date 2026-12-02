@@ -9,14 +9,14 @@ if TYPE_CHECKING:
     from .types import DroppedActivity
 
 
-class RhymeError(Exception):
+class EntroveError(Exception):
     """Base class for API, network and configuration errors.
 
     Invalid arguments raise `ValueError` instead (pydantic's `ValidationError` is one).
     """
 
 
-class APIConnectionError(RhymeError):
+class APIConnectionError(EntroveError):
     """The request never got a response (DNS, TLS, connection reset, ...)."""
 
 
@@ -24,7 +24,7 @@ class APITimeoutError(APIConnectionError):
     """The request timed out."""
 
 
-class APIStatusError(RhymeError):
+class APIStatusError(EntroveError):
     """The API answered with a 4xx or 5xx status."""
 
     def __init__(
@@ -86,7 +86,7 @@ class InternalServerError(APIStatusError):
     """5xx: safe to retry, since activities upsert by `externalId`."""
 
 
-class PostAllError(RhymeError):
+class PostAllError(EntroveError):
     """`post_all` stopped on an error splitting can't fix (network, 5xx, 429, auth); the error is `__cause__`.
 
     `batch_results` and `dropped` are as in `PostAllResult`, for what happened before it stopped. `unsent` holds every
