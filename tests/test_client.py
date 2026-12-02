@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import asyncio
 import logging
+import re
 from datetime import UTC, datetime
 from typing import Any
 
@@ -158,8 +159,8 @@ def test_get_activity_encodes_the_id_and_flattens_the_body(make_client):
     assert activity.updated_at.microsecond == 123000 and activity.updated_at.tzinfo is not None
 
 
-def test_claim_activity_sends_the_lease_and_parses_the_claim(make_client):
-    activity = {
+def _stored_activity_body() -> dict[str, Any]:
+    return {
         "id": "4f9c",
         "externalId": "zendesk:4822:1",
         "status": "pending",
@@ -167,20 +168,44 @@ def test_claim_activity_sends_the_lease_and_parses_the_claim(make_client):
         "occurredAt": "2026-11-02T04:43:08Z",
         "updatedAt": "2026-11-02T04:44:00Z",
     }
+
+
+def test_claim_activity_sends_the_lease_and_parses_the_claim(make_client):
+    activity = _stored_activity_body()
     client, transport = make_client(respond(200, {"requestId": "req_c", "result": "claimed", "activity": activity}))
     occurred = datetime(2026, 11, 2, 4, 43, 8, tzinfo=UTC)
-    claim = client.claim_activity("zendesk:4822:1", lease_seconds=300, mode="shadow", occurred_at=occurred)
+    claim = client.claim_activity(
+        "zendesk:4822:1", lease_seconds=300, mode="shadow", occurred_at=occurred, claim_token="worker-1:turn-7"
+    )
     call = transport.calls[0]
     assert (call.method, str(call.url)) == ("POST", f"{BASE_URL}/activities/zendesk%3A4822%3A1/claim")
-    assert transport.body() == {"leaseSeconds": 300, "mode": "shadow", "occurredAt": "2026-11-02T04:43:08Z"}
+    assert transport.body() == {
+        "leaseSeconds": 300,
+        "mode": "shadow",
+        "occurredAt": "2026-11-02T04:43:08Z",
+        "claimToken": "worker-1:turn-7",
+    }
     assert (claim.result, claim.activity.status, claim.activity.request_id) == ("claimed", "pending", "req_c")
 
 
-@pytest.mark.parametrize("lease_seconds", [0, 86_401])
-def test_claim_activity_rejects_a_bad_lease_without_a_request(make_client, lease_seconds):
+def test_claim_activity_generates_a_token_per_call_and_reuses_it_across_retries(make_client, sleeps):
+    body = {"requestId": "req_c", "result": "claimed", "activity": _stored_activity_body()}
+    client, transport = make_client(httpx2.ConnectError("reset"), respond(200, body), respond(200, body))
+    client.claim_activity("zendesk:4822:1", lease_seconds=300)
+    client.claim_activity("zendesk:4822:1", lease_seconds=300)
+    tokens = [transport.body(i)["claimToken"] for i in range(3)]
+    assert len(sleeps) == 1
+    assert tokens[0] == tokens[1] != tokens[2]
+    assert re.fullmatch(r"[0-9a-f]{32}", tokens[0])
+
+
+@pytest.mark.parametrize(
+    ("lease_seconds", "claim_token"), [(0, None), (86_401, None), (300, ""), (300, "has space"), (300, "x" * 101)]
+)
+def test_claim_activity_rejects_bad_arguments_without_a_request(make_client, lease_seconds, claim_token):
     client, transport = make_client()
     with pytest.raises(ValueError):
-        client.claim_activity("zendesk:4822:1", lease_seconds=lease_seconds)
+        client.claim_activity("zendesk:4822:1", lease_seconds=lease_seconds, claim_token=claim_token)
     assert transport.calls == []
 
 

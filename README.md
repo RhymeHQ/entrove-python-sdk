@@ -153,7 +153,16 @@ A turn is `claimed` when its activity is new, `failed`, or `pending` with an `up
 
 `claim()` is built on `claim_activity()`, the low-level call. It returns the same `ActivityClaim` (`result` and `activity`) and posts nothing else, so a turn you claim with it is yours to finish with `post_activity`.
 
-If a claim's response is lost and the client [retries](#errors-and-retries) it, the retry can come back `held` against your own claim. The turn then waits up to one lease before it can be claimed again, and never runs twice.
+Each claim carries a claim token, which Entrove stores with the lease but never returns. A claim with the token of the current lease is `claimed` again and renews it; a takeover replaces the token. Without `claim_token=`, each `claim_activity` call generates its own and reuses it across that call's [retries](#errors-and-retries), so a retry after a lost response is still `claimed`. To renew a lease during a long turn, claim again with the same token:
+
+```python
+import uuid
+
+token = uuid.uuid4().hex  # any 1-100 characters of A-Z, a-z, 0-9, ".", "_", ":" or "-"
+claim = client.claim_activity("zendesk:4822:1", lease_seconds=300, claim_token=token)
+...  # part of the turn
+client.claim_activity("zendesk:4822:1", lease_seconds=300, claim_token=token)  # renews: still "claimed"
+```
 
 ### Batching
 
@@ -275,7 +284,7 @@ API, network and configuration errors raise a subclass of `entrove.EntroveError`
 
 Every `APIStatusError` carries `.status_code`, `.code` and `.request_id`. Quote the request id when reporting a problem.
 
-The client retries connection errors, timeouts, 5xx responses and `rate_limited` up to `max_retries` times (default 2). It honours `Retry-After` up to 60 seconds and backs off with jitter otherwise. It never retries `quota_exceeded` or other 4xx errors. Retrying is safe: activities upsert by `external_id`, a retried claim can't run a turn twice, and `get_activity`, `search_intents` and `get_workflow` change nothing.
+The client retries connection errors, timeouts, 5xx responses and `rate_limited` up to `max_retries` times (default 2). It honours `Retry-After` up to 60 seconds and backs off with jitter otherwise. It never retries `quota_exceeded` or other 4xx errors. Retrying is safe: activities upsert by `external_id`, a retried claim reuses its claim token, and `get_activity`, `search_intents` and `get_workflow` change nothing.
 
 ```python
 from entrove import Entrove
@@ -316,7 +325,7 @@ assert fake.workflow_requests[-1]["intentId"] == gift_card.id
 assert [t["name"] for t in fake.workflow_requests[-1]["tools"]] == ["get_order"]  # in API field names
 ```
 
-`claim()` and `claim_activity()` follow the same lease rule against `fake.activities`, with `updated_at` from `fake.clock`. `fake.claims` records each claim sent, and `fake.posted` shows a claim's final, `pending` or `failed` posts. To test that your agent skips a turn another worker holds, post that worker's `pending` first; to test a takeover, post it with the clock set back:
+`claim()` and `claim_activity()` follow the same lease and claim-token rule against `fake.activities`, with `updated_at` from `fake.clock`, `fake.claims` records each claim sent, and `fake.posted` shows a claim's final, `pending` or `failed` posts. To test that your agent skips a turn another worker holds, post that worker's `pending` first; to test a takeover, post it with the clock set back:
 
 ```python
 from datetime import UTC, datetime, timedelta

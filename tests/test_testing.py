@@ -82,6 +82,48 @@ def test_fake_get_activity_raises_not_found_and_rejected_items_are_not_stored():
     assert exc.value.code == "activity_not_found"
 
 
+@pytest.mark.parametrize(
+    ("before", "age", "token", "result"),
+    [
+        (None, timedelta(0), "b", "claimed"),
+        ("pending", timedelta(seconds=299), "b", "held"),
+        ("claim", timedelta(seconds=300), "b", "claimed"),
+        ("failed", timedelta(0), "b", "claimed"),
+        ("no_action", timedelta(0), "b", "finished"),
+        ("claim", timedelta(seconds=299), "a", "claimed"),
+        ("claim", timedelta(seconds=299), "b", "held"),
+        ("claim", timedelta(0), "a", "claimed"),
+    ],
+    ids=[
+        "new",
+        "held",
+        "takeover-after-expiry",
+        "failed",
+        "finished",
+        "same-token-renews",
+        "other-token-held",
+        "retry-after-lost-response",
+    ],
+)
+def test_fake_claim_follows_the_lease_and_token_rule(before, age, token, result):
+    now = T0
+    fake = FakeEntrove(clock=lambda: now)
+    if before == "claim":
+        fake.claim_activity("t1", lease_seconds=300, claim_token="a")  # a lease held under token "a"
+    elif before is not None:
+        fake.post_activity({"externalId": "t1", "status": before})
+    now = T0 + age
+    claim = fake.claim_activity("t1", lease_seconds=300, mode="shadow", claim_token=token)
+    assert claim.result == result
+    assert fake.claims[-1] == {"externalId": "t1", "leaseSeconds": 300, "mode": "shadow", "claimToken": token}
+    stored_status = before if before in ("failed", "no_action") else "pending"
+    status, updated_at = ("pending", now) if result == "claimed" else (stored_status, T0)
+    assert (claim.activity.status, claim.activity.updated_at) == (status, updated_at)
+    assert fake.get_activity("t1").updated_at == updated_at
+    if result == "claimed":  # the lease is now under this token, so any other is held
+        assert fake.claim_activity("t1", lease_seconds=300, claim_token=f"not-{token}").result == "held"
+
+
 def _turn(handle, fake, block):
     """What an agent's `with` block does with its claim."""
     if not handle.ok:
@@ -106,7 +148,7 @@ def _turn(handle, fake, block):
     ],
     ids=["new", "held", "takeover-after-expiry", "failed", "finished", "failed-post-fails"],
 )
-def test_fake_claim_follows_the_lease_rule_and_marks_unfinished_turns_failed(before, age, result, block, posts):
+def test_fake_claim_marks_unfinished_turns_failed(before, age, result, block, posts):
     now = T0
     fake = FakeEntrove(clock=lambda: now)
     if before is not None:
@@ -118,9 +160,6 @@ def test_fake_claim_follows_the_lease_rule_and_marks_unfinished_turns_failed(bef
             _turn(handle, fake, block)
 
     assert (handle.result, handle.ok) == (result, result == "claimed")
-    status, updated_at = ("pending", now) if result == "claimed" else (before, T0)
-    assert (handle.activity.status, handle.activity.updated_at) == (status, updated_at)
-    assert fake.claims == [{"externalId": "t1", "leaseSeconds": 300, "mode": "shadow"}]
     assert [p["status"] for p in fake.posted[seen:]] == posts
     if posts == ["failed"]:
         assert fake.posted[-1] == {"externalId": "t1", "status": "failed", "mode": handle.activity.mode}  # stored mode
