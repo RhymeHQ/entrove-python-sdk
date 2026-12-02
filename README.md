@@ -75,6 +75,8 @@ for item in batch.rejected:
     print(item.index, item.error.code, item.error.field)
 ```
 
+A redacting client adds one code of its own, `redaction_refused`, for an activity it wouldn't send; see [Redacting PII before sending](#redacting-pii-before-sending).
+
 You can also pass plain dicts in API field names (`{"externalId": ..., "status": ...}`). They are sent as given, without validation.
 
 ### Shadow mode
@@ -126,7 +128,7 @@ A server without `input_text` ignores it with an `unknown_field` warning.
 
 ### Redacting PII before sending
 
-`entrove.redaction` redacts on the agent's side, before anything is sent. `RedactingEntrove` and `AsyncRedactingEntrove` take the same arguments and have the same methods as `Entrove` and `AsyncEntrove`, plus `redactor=`. Every post (`post_activity`, `post_activities` and `post_all`) sends a redacted copy of each activity, and `search_intents` sends a redacted summary, so the agent needs no redaction code of its own:
+`entrove.redaction` redacts on the agent's side, before anything is sent. `RedactingEntrove` and `AsyncRedactingEntrove` take the same arguments and have the same methods as `Entrove` and `AsyncEntrove`, plus `redactor=`, such as a `SpacyRedactor`. Every post (`post_activity`, `post_activities` and `post_all`) sends a redacted copy of each activity, and `search_intents` sends a redacted summary, so the agent needs no redaction code of its own:
 
 ```python
 from entrove.redaction import AsyncRedactingEntrove
@@ -135,11 +137,53 @@ async with AsyncRedactingEntrove() as client:  # in place of AsyncEntrove()
     result = await client.post_activity(activity)
 ```
 
-- **What's redacted:** the text fields (`requester`, `ask`, `summary`, `outcome`, `escalation_reason`, `output`, `input_text`), each reference's `ref`, every string in `metadata`, and the `search_intents` summary. Ids, enums, tool names, usage and URLs in `request` and `references` are sent as given. Your activity isn't changed: a redacted copy is sent.
-- **Patterns, always:** emails (domain included), phone numbers, card numbers (Luhn-checked, so order and ticket numbers survive), IBANs (checksum-checked), URLs and IPv4 addresses become `[email]`, `[phone]`, `[card]`, `[iban]`, `[url]` and `[ip]`. `redact_text` and `redact_activity` are there if you need them directly.
-- **Then a redactor, if you pass one,** for what patterns miss: names, street addresses, dates of birth and national ids. It is called once per batch with every non-empty text part, after the patterns, and text over the server's limit is cut to fit only after both, ending in `…`, never inside a placeholder. Without one, only patterns run, and the client says so once at `INFO` on the `entrove.redaction` logger.
-- **If the redactor fails,** activities are still posted, but without `requester`, `ask`, `output` and `input_text`; the other fields go pattern-redacted. That's logged at `WARNING` with the `external_id`s and the error class only. `search_intents` raises `RedactionUnavailable` (an `EntroveError`) instead of sending the summary. Neither ever includes the text.
-- **Entrove redacts what it receives too,** as the fail-safe. A `pii_redacted` warning on a result means it found something the client missed; the client logs it at `WARNING` on `entrove.redaction` with the `external_id`, field and kinds only. When Entrove's DLP is down it refuses writes with `503 redaction_unavailable`; the client retries as usual, and if the retries fail too, the error is raised and the batch is logged as dropped, with its ids and the error code only.
+- **What's redacted:** the text fields (`requester`, `ask`, `summary`, `outcome`, `escalation_reason`, `output`, `input_text`), each reference's `ref`, the query values and fragment of `request.url` and each reference's `url` (scheme, host and path are kept; a redacted value is percent-encoded, so `[email]` becomes `%5Bemail%5D`), every key and string in `metadata`, and the `search_intents` summary. Your activity isn't changed: a redacted copy is sent.
+- **Ids can't be masked without breaking them,** so if `externalId`, `request.id`, `intent`, a workflow or step key or id, or a tool name holds an email, phone, card or IBAN number, or a national id, that activity isn't sent. It comes back among the results as rejected, as if the server had refused it: `result="rejected"`, `error.code="redaction_refused"`, `error.field` naming the field (such as `request.id`), `retryable=False`. The rest of the batch is sent, and the results keep the batch's order, indexes and counts; a batch with nothing left to send makes no request (and has an empty `request_id`). It's logged at `WARNING` with the `external_id` and field only. A run of digits alone, such as ticket `12345` or `00012345`, is taken for an id, not a phone or card number. Enums, machine names (`source`, `action`), system and model names and usage are sent as given.
+- **Patterns, always:** emails (domain included), phone numbers, card numbers (Luhn-checked, so order and ticket numbers survive), IBANs (checksum-checked), URLs and IPv4 addresses become `[email]`, `[phone]`, `[card]`, `[iban]`, `[url]` and `[ip]`.
+- **Rules, always,** after the patterns, in English, German, French, Spanish and Italian. They need no model and no network, and they're conservative, so they miss what isn't written in a usual form:
+  - `[dob]`: a date (`12/03/1985`, `1985-03-12`, `12 March 1985`, `March 12, 1985`, `12 de marzo de 1985`) only within a few words after a birth keyword ("date of birth", "DOB", "born on", "birthday", "Geburtsdatum", "geboren am", "date de naissance", "né le", "fecha de nacimiento", "data di nascita"). Other dates, such as order and delivery dates, are kept.
+  - `[id]`: US SSNs, UK National Insurance numbers, French NIRs (key-checked, Corsica included), Italian codici fiscali and Spanish NIFs and NIEs (check characters verified), and passport numbers only after "passport", "Reisepass", "passeport", "pasaporte" or "passaporto". Other national ids aren't caught.
+  - `[address]`: a house number next to a street word (`221B Baker Street`, `12 rue de Rivoli`, `Hauptstraße 5`, `Calle Mayor 5`, `Via Roma 10`), with the postcode and town right after it; UK postcodes; US ZIP codes after a state code (`IL 62704`); and 4–5 digit postcodes after "postcode", "zip", "PLZ", "CP", "CAP" or "code postal". "Street Fighter", "via email" and "the main road" are kept: a street needs its number. Drive, Way, Close, Court and Place also need "at", "to" or "address" before them, or a postcode after. A street without a number, or a town on its own, isn't caught.
+  - `[code]`: PINs, one-time and verification codes, vouchers, gift card and redemption codes, and passwords right after their keyword ("code", "PIN", "OTP", "voucher", "gift card", "password", "Gutscheincode", "mot de passe", "código", "codice", ...): 4–32 letters and digits, which may be grouped (`ABCD-EFGH-JKLM`, `482 910`), with a digit in them or in capitals. Error, status, area, zip and promo codes are kept. `[code]` is the SDK's own placeholder: Entrove's rules never match a placeholder, so it passes through.
+- **Then a redactor, if you pass one,** for what rules miss, above all names. It is called once per batch with every non-empty text part, after the patterns and rules, and text over the server's limit is cut to fit only after both, ending in `…`, never inside a placeholder. Without one, only patterns and rules run, and the client says so once at `INFO` on the `entrove.redaction` logger. `redact_text` (patterns and rules) and `redact_activity` are there if you need them directly; a `Redacted` result's `kinds` names what was found, such as `{"email", "dob"}`.
+- **If the redactor fails,** activities are still posted, but without `requester`, `ask`, `output` and `input_text`; the other fields go redacted by patterns and rules. That's logged at `WARNING` with the `external_id`s and the error class only. `search_intents` raises `RedactionUnavailable` (an `EntroveError`) instead of sending the summary. Neither ever includes the text.
+- **Entrove redacts what it receives too,** as the fail-safe, for what the client missed, such as addresses, dates of birth and ids written in an unusual form. A `pii_redacted` warning on a result means it found something; the client logs it at `WARNING` on `entrove.redaction` with the `external_id`, field and kinds only. When Entrove's DLP is down it refuses writes with `503 redaction_unavailable`; the client retries as usual, and if the retries fail too, the error is raised and the batch is logged as dropped, with its ids and the error code only.
+
+#### Names with spaCy
+
+`SpacyRedactor` (and `AsyncSpacyRedactor` for the async client) masks person names with a spaCy NER model, locally, in your agent's process: no API key, no network, no cloud project. Install the extra, which adds spaCy (`>=3.8.10,<3.9`, for Python 3.12 to 3.14):
+
+```bash
+pip install 'entrove-sdk[ner]'
+```
+
+spaCy models aren't on PyPI; each is a wheel on spaCy's GitHub releases. We recommend the multilingual `xx_ent_wiki_sm`, which the SDK is tested with; for English-only text, `en_core_web_sm` is the alternative. Pin the wheel, so the model can't change under you. Both are version 3.8.0, for spaCy 3.8:
+
+```bash
+# uv: a direct reference in your dependencies, which uv locks like any package
+uv add 'xx_ent_wiki_sm @ https://github.com/explosion/spacy-models/releases/download/xx_ent_wiki_sm-3.8.0/xx_ent_wiki_sm-3.8.0-py3-none-any.whl'
+# pip
+pip install 'xx_ent_wiki_sm @ https://github.com/explosion/spacy-models/releases/download/xx_ent_wiki_sm-3.8.0/xx_ent_wiki_sm-3.8.0-py3-none-any.whl'
+# or let spaCy pick the version for your spaCy
+python -m spacy download xx_ent_wiki_sm
+```
+
+For English, use `en_core_web_sm @ https://github.com/explosion/spacy-models/releases/download/en_core_web_sm-3.8.0/en_core_web_sm-3.8.0-py3-none-any.whl` the same way.
+
+```python
+from entrove.redaction import AsyncRedactingEntrove, AsyncSpacyRedactor
+
+ner = AsyncSpacyRedactor("xx_ent_wiki_sm").load()  # at startup: raises RedactionUnavailable if the model is missing
+
+async with AsyncRedactingEntrove(redactor=ner) as client:
+    result = await client.post_activity(activity)  # "Hi Jane Doe, ..." is sent as "Hi [name], ..."
+```
+
+- **`model`:** a model's package name (or path), loaded with `spacy.load` on the first call, once; or a `Language` you have already loaded. Components NER doesn't need (tagger, parser, lemmatizer, ...) are skipped. All the texts of a batch go through one `nlp.pipe` call; `AsyncSpacyRedactor` runs it in a worker thread, so the event loop never blocks.
+- **Startup check:** `load()` loads the model now, and does nothing if it's loaded already. If the model isn't installed or won't load, it raises `RedactionUnavailable` with the model's name and how to install it, so you can exit at startup rather than post every activity without its free text. Without `load()`, the first post finds out, and the redactor failure path above applies. If spaCy itself isn't installed, constructing either class raises `ImportError` naming `entrove-sdk[ner]`.
+- **What's masked:** by default only person names: `PERSON` (English models) and `PER` (`xx_ent_wiki_sm`) become `[name]`, Entrove's own placeholder. A run of names, such as `[name] [name]`, becomes one `[name]`. Placeholders already in the text are kept: an entity that overlaps one is left alone.
+- **`labels`:** to mask more, map more entity labels to placeholder words, such as `labels={"PERSON": "name", "PER": "name", "LOC": "address"}`. Locations, organisations and dates aren't masked by default: their labels cover countries, companies and any date, and masking them would wreck the text.
+- **What it misses:** a small model misses some names, especially single first names, lowercase names and names in languages it wasn't trained on, and now and then tags a word that isn't a name. Entrove's own redaction remains the fail-safe.
 
 ### Batching
 
