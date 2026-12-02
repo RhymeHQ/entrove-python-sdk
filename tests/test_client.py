@@ -322,13 +322,12 @@ def _intent_search_body(strategy: str = "hybrid") -> dict[str, Any]:
         "requestId": "req_s",
         "strategy": strategy,
         "totalIntents": 140 if hybrid else 2,
-        "translated": False,
         "intents": [
             {
                 "id": "gift-card-not-received",
                 "name": "Gift card not received",
                 "description": "The card never arrived",
-                "workflow": {"key": "gift-card-not-received", "version": 3, "versionId": "v3", "status": "published"},
+                "workflow": {"key": "gift-card-not-received", "version": 3},
                 "score": 0.0325 if hybrid else None,
                 "somethingNew": True,
             },
@@ -358,9 +357,8 @@ def test_search_intents(make_client, strategy):
     assert transport.body() == {"summary": SUMMARY}
     assert result.request_id == "req_s"
     assert result.strategy == strategy
-    assert result.translated is False
     first, second = result.intents
-    assert first.workflow is not None and first.workflow.version_id == "v3"
+    assert first.workflow is not None and (first.workflow.key, first.workflow.version) == ("gift-card-not-received", 3)
     assert first.score == (0.0325 if strategy == "hybrid" else None)
     assert first.model_extra == {"somethingNew": True}
     assert second.workflow is None and second.score is None and second.description == ""
@@ -434,11 +432,12 @@ def test_get_workflow(make_client):
 
     graph = wf.graph
     assert graph.entry_step == "find-order"
-    assert graph.rules[0].strength == "must"
+    assert (graph.rules[0].type, graph.rules[0].applies_when) == ("guardrail", "always")
     assert graph.slots[0].values == ["pending", "delivered"]
     find = graph.step("find-order")
     assert find is not None
     assert find.systems[0].access == "read"
+    assert (find.rules[0].strength, find.rules[0].condition) == ("should", None)
     assert [(e.to, e.kind, e.condition) for e in find.next] == [
         ("reply", "conditional", "delivered"),
         ("escalate", "otherwise", None),
@@ -446,6 +445,7 @@ def test_get_workflow(make_client):
     ]
     assert graph.step("missing") is None
     assert [s.key for s in graph.handovers] == ["escalate"]
+    assert graph.handovers[0].handover_roles == ["Tier 2 support"]
 
 
 def test_get_workflow_sends_version_and_encodes_the_id(make_client):
@@ -453,6 +453,21 @@ def test_get_workflow_sends_version_and_encodes_the_id(make_client):
     client.get_workflow("billing/refund request", version=2)
     assert str(transport.calls[0].url) == f"{BASE_URL}/intents/billing%2Frefund%20request/workflow"
     assert transport.body() == {"tools": [], "version": 2}
+
+
+def test_get_workflow_serves_a_pinned_superseded_version(make_client):
+    body = workflow_body()
+    body["workflow"].update(version=2, versionId="v2", status="superseded")
+    client, _ = make_client(respond(200, body))
+    wf = client.get_workflow("gift-card-not-received", version=2)
+    assert wf.workflow.status == "superseded"
+    assert wf.workflow_ref() == WorkflowRef(key="gift-card-not-received", version=2)
+
+
+def test_get_workflow_sends_tools_without_description_or_parameters_as_given(make_client):
+    client, transport = make_client(respond(200, workflow_body()))
+    client.get_workflow("i", tools=[ToolDefinition(name="close_ticket")])
+    assert transport.body() == {"tools": [{"name": "close_ticket"}]}
 
 
 def test_get_workflow_timeout(make_client):

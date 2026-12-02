@@ -108,7 +108,11 @@ class AsyncRhyme(BaseClient):
         return await apost_all(self.post_activities, activities, max_items)
 
     async def search_intents(self, summary: str, *, limit: int | None = None) -> IntentSearchResult:
-        """The intents to choose from for a request summary with no personal details (`workflows:read`)."""
+        """The intents to choose from for a request summary (`workflows:read`).
+
+        Write the summary in the language of the agent's documents and workflows (English for now): it is searched as
+        given, never translated. Leave out personal details.
+        """
         body = intent_search_body(summary, limit)
         data = await self._request("POST", "/intents/search", body)
         return parse_body(IntentSearchResult, data, "POST", "/intents/search")

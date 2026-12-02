@@ -194,11 +194,15 @@ class Activity(_Request):
 
 
 class ToolDefinition(_Request):
-    """A tool the agent offers to `get_workflow`; `parameters` is its JSON Schema object."""
+    """A tool the agent offers to `get_workflow`; `parameters` is its JSON Schema object.
+
+    Rhyme maps tools onto steps by their name and description, so a description helps. Left unset, `description`
+    and `parameters` are not sent, and the server takes them as `""` and `{}`.
+    """
 
     name: ToolName
-    description: str = Field(max_length=MAX_TOOL_DESCRIPTION_LENGTH)
-    parameters: dict[str, Any]
+    description: str = Field(default="", max_length=MAX_TOOL_DESCRIPTION_LENGTH)
+    parameters: dict[str, Any] = Field(default_factory=dict)
 
     @field_validator("parameters")
     @classmethod
@@ -316,7 +320,19 @@ class Me(_Response):
     server_time: datetime
 
 
+class IntentWorkflow(_Response):
+    """The published workflow serving an intent: what `get_workflow` serves now, unless you pin a `version`."""
+
+    key: str
+    version: int
+
+
 class WorkflowVersion(_Response):
+    """The workflow version `get_workflow` served.
+
+    `status` is `"published"`, or `"superseded"` when an earlier version was pinned with `version=`.
+    """
+
     key: str
     version: int
     version_id: str
@@ -325,10 +341,12 @@ class WorkflowVersion(_Response):
 
 
 class Intent(_Response):
+    """An intent to classify a request into. `workflow` is None when no published workflow serves it: hand over."""
+
     id: str
     name: str
     description: str = ""
-    workflow: WorkflowVersion | None = None
+    workflow: IntentWorkflow | None = None
     score: float | None = None
 
 
@@ -338,7 +356,6 @@ class IntentSearchResult(_Response):
     request_id: str
     strategy: str
     total_intents: int
-    translated: bool = False
     intents: list[Intent]
 
 
@@ -347,9 +364,24 @@ class IntentRef(_Response):
     name: str
 
 
-class WorkflowRule(_Response):
+class AgentRule(_Response):
+    """One of the agent's rules, for every step.
+
+    `type` is `rule`, `exception`, `step`, `style` or `guardrail`; `applies_when` is `"always"` or the audience or
+    channel the rule is limited to.
+    """
+
+    text: str
+    type: str
+    applies_when: str | None = None
+
+
+class StepRule(_Response):
+    """A rule for one step. `strength` is `must`, `should` or `may`; `condition` limits when it applies."""
+
     text: str
     strength: str
+    condition: str | None = None
 
 
 class WorkflowSystem(_Response):
@@ -358,22 +390,32 @@ class WorkflowSystem(_Response):
 
 
 class WorkflowEdge(_Response):
+    """Where to go after a step. `kind` is `conditional` (with a `condition`), `otherwise`, `parallel` or `always`."""
+
     to: str
     kind: str
     condition: str | None = None
 
 
 class WorkflowStep(_Response):
+    """One step of the graph; `next` is empty on a step that finishes.
+
+    `handover` is set where the agent must stop and escalate: `"human_step"` (a person does it, `handover_roles` says
+    who) or `"tool_missing"` (no offered tool fits, `missing_action` says what it can't do).
+    """
+
     key: str
     position: int
-    description: str
+    description: str | None = None
     executor: str | None = None
     mode: str | None = None
     stage: str | None = None
     systems: list[WorkflowSystem]
-    rules: list[WorkflowRule]
+    rules: list[StepRule]
     tools: list[str]
     handover: str | None = None
+    handover_roles: list[str] = Field(default_factory=list)
+    missing_action: str | None = None
     next: list[WorkflowEdge]
 
 
@@ -385,8 +427,10 @@ class WorkflowSlot(_Response):
 
 
 class WorkflowGraph(_Response):
-    entry_step: str
-    rules: list[WorkflowRule]
+    """The same workflow as the prompt, rendered from the same data. `steps` are in graph order from `entry_step`."""
+
+    entry_step: str | None
+    rules: list[AgentRule]
     slots: list[WorkflowSlot] = Field(default_factory=list)
     steps: list[WorkflowStep]
 

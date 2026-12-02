@@ -101,7 +101,6 @@ def test_fake_search_intents_returns_a_scripted_result_once():
         request_id="req_x",
         strategy="hybrid",
         total_intents=140,
-        translated=True,
         intents=[intent("refund-request").model_copy(update={"score": 0.03})],
     )
     fake.intent_search_result = scripted

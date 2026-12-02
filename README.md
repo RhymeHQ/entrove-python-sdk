@@ -161,11 +161,24 @@ client.post_activity(
 )
 ```
 
-- **The summary** is one or two sentences about the request, in any language: the server translates it to English to search (`result.translated`). Leave out personal details such as names, emails and order ids. You get up to 20 of the best matches, or up to `limit=` (at most 100). An agent with 20 or fewer intents gets all of them whatever the summary (`result.strategy == "all"`, with no `score`), so a small agent always sees every intent.
-- **The tools** are the ones the agent can call. `parameters` is the tool's JSON Schema from any source: the example uses Pydantic, so no agent framework is needed. Rhyme maps the tools onto the workflow's steps, and `wf.tools` names the ones it uses. That may be fewer than you offered: expose only those to the model. Each step in `wf.graph.steps` lists its `tools`, and a step with `handover` set (`wf.graph.handovers`) is where the agent must stop and escalate.
-- **The first `get_workflow`** for a new workflow version or tool list can take up to about a minute: the server maps the tools with an LLM, then caches the mapping. So it has its own `timeout=`, 90 seconds by default, instead of the client's. Like any 5xx, a 503 `tool_mapping_unavailable` is [retried](#errors-and-retries).
+- **The summary** is one or two sentences about the request. Leave out personal details such as names, emails and order ids. You get up to 20 of the best matches, or up to `limit=` (at most 100). An agent with 20 or fewer intents gets all of them whatever the summary (`result.strategy == "all"`, with no `score`), so a small agent always sees every intent.
+- **The tools** are the ones the agent can call. `parameters` is the tool's JSON Schema from any source: the example uses Pydantic, so no agent framework is needed. A tool with no arguments can leave out `parameters`, but give every tool a `description`: Rhyme maps tools onto steps by name and description. `wf.tools` names the tools some step uses, in the order you offered them. That may be fewer than you offered: expose only those to the model.
+- **The graph** (`wf.graph`) is the same workflow as the prompt, for code that tracks where the agent is. Each step lists its `tools`, and `next` says where to go after it (empty means finish). `graph.slots` are the facts the branch conditions read, and `graph.rules` are the agent's rules for every step. A step with `handover` set (`wf.graph.handovers`) is where the agent must stop and escalate: `"human_step"` when a person does it (`handover_roles` says who), or `"tool_missing"` when no offered tool fits (`missing_action` says what it can't do, and `wf.warnings` lists it). The steps before it still run.
+- **The first `get_workflow`** for a new workflow version or tool list can take up to about a minute: the server maps the tools with an LLM, then caches the mapping. So it has its own `timeout=`, 90 seconds by default, instead of the client's. A mapping that takes longer than a minute answers 503 `tool_mapping_unavailable`, but keeps going and is saved, so the automatic [retry](#errors-and-retries) gets it from the cache.
+- **The version** served is the published one. Pass `version=` to pin an earlier one, for example to go back after a bad publish: a superseded version is still served (`wf.workflow.status == "superseded"`). Drafts are never served.
 - **The activity** names the exact workflow version that ran (`wf.workflow_ref()`) and, as `step`, the step the turn ended on, by a `key` from `wf.graph.steps`.
-- **Caching** is up to you: the SDK keeps none. `wf.workflow.version_id` identifies the version, so you may cache the prompt by intent and version id while your tools stay the same. Each intent from `search_intents` carries its published `workflow.version_id`, to tell when it changes.
+- **Caching** is up to you: the SDK keeps none. `wf.workflow.version_id` identifies the version, so you may cache the prompt by intent and version id while your tools stay the same. Each intent from `search_intents` carries the `version` of its published workflow (`intent.workflow.version`), to tell when it changes. An intent with no published workflow has `workflow=None`: you can still classify into it, then hand over.
+
+### Summary language
+
+Write the summary in the language of the agent's documents and workflows, which for now is always English. Rhyme searches it as given and never translates it: your agent already reads the customer's language, so have it write the summary in English. For example, for a ticket in German:
+
+```python
+summary = "The customer wants a refund for an order that arrived damaged."  # not "Kunde möchte eine Rückerstattung"
+result = client.search_intents(summary)
+```
+
+A summary in another language still matches intents on meaning, but misses the full-text half of the search, so the results are worse. The prompt and graph from `get_workflow` are in the same language as the agent's workflows; tell your model which language to answer the customer in.
 
 ### Workflow errors
 
@@ -176,7 +189,7 @@ client.post_activity(
 | `intent_not_found` | `NotFoundError` (404) | The agent's intents changed | Search again |
 | `workflow_not_found` | `NotFoundError` (404) | The intent has no workflow yet | Hand over |
 | `workflow_not_published` | `ConflictError` (409) | The workflow isn't published | Hand over |
-| `workflow_version_not_found` | `NotFoundError` (404) | No such `version=` | Leave out `version=` to get the published version |
+| `workflow_version_not_found` | `NotFoundError` (404) | The pinned `version=` is unknown, a draft or retired | Leave out `version=` to get the published version |
 
 ## Errors and retries
 
@@ -191,7 +204,7 @@ API, network and configuration errors raise a subclass of `rhyme.RhymeError`. In
 | `ConflictError` (409) | `workflow_not_published` |
 | `PayloadTooLargeError` (413) | Body over 1 MB |
 | `RateLimitError` (429) | `.code` is `rate_limited` or `quota_exceeded`; `.retry_after` in seconds |
-| `InternalServerError` (5xx) | Server error, including 503 `intent_search_unavailable` and `tool_mapping_unavailable` |
+| `InternalServerError` (5xx) | Server error, including 503 `intent_search_unavailable` (search is down) and `tool_mapping_unavailable` (the tool mapping failed or took over a minute) |
 | `APIConnectionError` / `APITimeoutError` | No response |
 
 Every `APIStatusError` carries `.status_code`, `.code` and `.request_id`. Quote the request id when reporting a problem.

@@ -11,11 +11,14 @@ from rhyme import (
     ActivityRequest,
     ActivityResult,
     ActivityStatus,
+    AgentRule,
     Intent,
     IntentSearchResult,
+    IntentWorkflow,
     ModelUsage,
     Reference,
     StepRef,
+    StepRule,
     ToolCall,
     ToolDefinition,
     WorkflowEdge,
@@ -169,6 +172,12 @@ def test_tool_definition_validation(kwargs):
         ToolDefinition(**{"name": "get_order", "description": "", "parameters": {}, **kwargs})
 
 
+def test_tool_definition_leaves_unset_description_and_parameters_to_the_server():
+    tool = ToolDefinition(name="close_ticket")
+    assert (tool.description, tool.parameters) == ("", {})
+    assert tool.to_api() == {"name": "close_ticket"}
+
+
 def test_tool_definition_parameters_up_to_16_kb():
     ToolDefinition(name="t", description="x" * 2000, parameters={"x": "y" * (16 * 1024 - 8)})
 
@@ -177,6 +186,9 @@ def test_tool_definition_parameters_up_to_16_kb():
     ("model", "data"),
     [
         (WorkflowVersion, {"key": "k", "version": 1, "versionId": "v", "status": "draft", "new": 1}),
+        (IntentWorkflow, {"key": "k", "version": 1, "new": 1}),
+        (AgentRule, {"text": "t", "type": "policy", "appliesWhen": None, "new": 1}),
+        (StepRule, {"text": "t", "strength": "never", "new": 1}),
         (Intent, {"id": "i", "name": "I", "workflow": None, "score": None, "new": 1}),
         (IntentSearchResult, {"requestId": "r", "strategy": "semantic", "totalIntents": 0, "intents": [], "new": 1}),
         (WorkflowEdge, {"to": "s", "kind": "loop", "new": 1}),
@@ -185,7 +197,7 @@ def test_tool_definition_parameters_up_to_16_kb():
             {
                 "key": "s",
                 "position": 1,
-                "description": "",
+                "description": None,
                 "executor": "robot",
                 "systems": [],
                 "rules": [],
@@ -194,7 +206,7 @@ def test_tool_definition_parameters_up_to_16_kb():
                 "new": 1,
             },
         ),
-        (WorkflowGraph, {"entryStep": "s", "rules": [], "steps": [], "new": 1}),
+        (WorkflowGraph, {"entryStep": None, "rules": [], "steps": [], "new": 1}),
     ],
 )
 def test_workflow_responses_tolerate_new_fields_and_values(model, data):
