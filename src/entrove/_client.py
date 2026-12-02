@@ -63,6 +63,7 @@ class EntroveClient(Protocol):
         lease_seconds: int,
         mode: ActivityMode | ActivityModeName | None = None,
         occurred_at: datetime | None = None,
+        claim_token: str | None = None,
     ) -> ActivityClaim: ...
 
     def search_intents(self, summary: str, *, limit: int | None = None) -> IntentSearchResult: ...
@@ -142,13 +143,15 @@ class Entrove(BaseClient):
         lease_seconds: int,
         mode: ActivityMode | ActivityModeName | None = None,
         occurred_at: datetime | None = None,
+        claim_token: str | None = None,
     ) -> ActivityClaim:
         """Atomically take the turn as a `pending` activity, unless another worker's lease is fresh or it finished.
 
         Run the turn only when `result` is `claimed`, then post its final status. `mode` and `occurred_at` are used only
-        if the activity is new.
+        if the activity is new. Claiming again with the same `claim_token` renews your lease; without one, each call
+        generates its own, reused across its retries.
         """
-        path, body = claim_request(external_id, lease_seconds, mode, occurred_at)
+        path, body = claim_request(external_id, lease_seconds, mode, occurred_at, claim_token)
         return parse_activity_claim(self._request("POST", path, body), path)
 
     def search_intents(self, summary: str, *, limit: int | None = None) -> IntentSearchResult:

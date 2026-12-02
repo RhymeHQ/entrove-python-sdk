@@ -290,6 +290,7 @@ class ClaimRequest(_Request):
     lease_seconds: int = Field(ge=1, le=MAX_LEASE_SECONDS)
     mode: ActivityMode | ActivityModeName | None = None
     occurred_at: AwareDatetime | None = None
+    claim_token: str = Field(pattern=r"^[A-Za-z0-9._:-]{1,100}$")
 
     _reject_null = _not_null("mode", "occurred_at")
 
@@ -297,8 +298,9 @@ class ClaimRequest(_Request):
 class ActivityClaim(_Response):
     """What `claim_activity` did. Run the turn only on `claimed`.
 
-    `claimed`: the activity was new, `failed`, or `pending` for longer than the lease; it is now `pending`, yours, with a
-    fresh `updated_at`. `held`: another worker's lease is still fresh. `finished`: it is done, handed over or no_action.
+    `claimed`: the activity was new, `failed`, `pending` for longer than the lease, or `pending` under the same claim
+    token; it is now `pending`, yours, with a fresh `updated_at`. `held`: another claim token's lease is still fresh.
+    `finished`: it is done, handed over or no_action.
     `activity` is the activity after the claim.
     """
 

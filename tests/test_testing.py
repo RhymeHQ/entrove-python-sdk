@@ -82,28 +82,45 @@ def test_fake_get_activity_raises_not_found_and_rejected_items_are_not_stored():
 
 
 @pytest.mark.parametrize(
-    ("before", "age", "result"),
+    ("before", "age", "token", "result"),
     [
-        (None, None, "claimed"),
-        ("pending", timedelta(seconds=299), "held"),
-        ("pending", timedelta(seconds=300), "claimed"),
-        ("failed", timedelta(0), "claimed"),
-        ("no_action", timedelta(0), "finished"),
+        (None, timedelta(0), "b", "claimed"),
+        ("pending", timedelta(seconds=299), "b", "held"),
+        ("claim", timedelta(seconds=300), "b", "claimed"),
+        ("failed", timedelta(0), "b", "claimed"),
+        ("no_action", timedelta(0), "b", "finished"),
+        ("claim", timedelta(seconds=299), "a", "claimed"),
+        ("claim", timedelta(seconds=299), "b", "held"),
+        ("claim", timedelta(0), "a", "claimed"),
     ],
-    ids=["new", "held", "takeover-after-expiry", "failed", "finished"],
+    ids=[
+        "new",
+        "held",
+        "takeover-after-expiry",
+        "failed",
+        "finished",
+        "same-token-renews",
+        "other-token-held",
+        "retry-after-lost-response",
+    ],
 )
-def test_fake_claim_follows_the_lease_rule(before, age, result):
+def test_fake_claim_follows_the_lease_and_token_rule(before, age, token, result):
     now = T0
     fake = FakeEntrove(clock=lambda: now)
-    if before is not None:
+    if before == "claim":
+        fake.claim_activity("t1", lease_seconds=300, claim_token="a")  # a lease held under token "a"
+    elif before is not None:
         fake.post_activity({"externalId": "t1", "status": before})
-        now = T0 + age
-    claim = fake.claim_activity("t1", lease_seconds=300, mode="shadow")
+    now = T0 + age
+    claim = fake.claim_activity("t1", lease_seconds=300, mode="shadow", claim_token=token)
     assert claim.result == result
-    status, updated_at = ("pending", now) if result == "claimed" else (before, T0)
+    assert fake.claims[-1] == {"externalId": "t1", "leaseSeconds": 300, "mode": "shadow", "claimToken": token}
+    stored_status = before if before in ("failed", "no_action") else "pending"
+    status, updated_at = ("pending", now) if result == "claimed" else (stored_status, T0)
     assert (claim.activity.status, claim.activity.updated_at) == (status, updated_at)
     assert fake.get_activity("t1").updated_at == updated_at
-    assert fake.claims == [{"externalId": "t1", "leaseSeconds": 300, "mode": "shadow"}]
+    if result == "claimed":  # the lease is now under this token, so any other is held
+        assert fake.claim_activity("t1", lease_seconds=300, claim_token=f"not-{token}").result == "held"
 
 
 def test_fake_returns_a_scripted_result_once():
