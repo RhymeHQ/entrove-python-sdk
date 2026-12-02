@@ -6,7 +6,6 @@ import logging
 import math
 import os
 import random
-import uuid
 import warnings
 from collections import Counter
 from collections.abc import Iterable, Mapping
@@ -145,21 +144,10 @@ def parse_stored_activity(data: Any, path: str) -> StoredActivity:
 
 
 def claim_request(
-    external_id: str,
-    lease_seconds: int,
-    mode: ActivityMode | ActivityModeName | None,
-    occurred_at: datetime | None,
-    claim_token: str | None,
+    external_id: str, lease_seconds: int, mode: ActivityMode | ActivityModeName | None, occurred_at: datetime | None
 ) -> tuple[str, dict[str, Any]]:
-    """The path and JSON body for `POST /activities/{externalId}/claim`, checking the arguments.
-
-    Without a `claim_token` it generates one. The body is built once per call, so the call's own retries send the same
-    token, and a retry after a lost response is `claimed` again rather than `held` by its own lease.
-    """
-    fields: dict[str, Any] = {
-        "lease_seconds": lease_seconds,
-        "claim_token": uuid.uuid4().hex if claim_token is None else claim_token,
-    }
+    """The path and JSON body for `POST /activities/{externalId}/claim`, checking the arguments."""
+    fields: dict[str, Any] = {"lease_seconds": lease_seconds}
     if mode is not None:
         fields["mode"] = mode
     if occurred_at is not None:

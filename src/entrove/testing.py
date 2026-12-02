@@ -3,7 +3,7 @@ activities and runs workflows.
 
 The fakes build each request body exactly as the real clients do and record it. Posts upsert by `externalId` as the
 API does (`created`, `updated`, or `stale` for a `pending` or `failed` after a final status), and `claim_activity`
-follows the API's lease and claim-token rule against the same store and `clock`. Nothing else is modelled: no other field is stored or merged,
+follows the API's lease rule against the same store and `clock`. Nothing else is modelled: no other field is stored or merged,
 `search_intents` returns all of `intents`, and `get_workflow` returns the `workflows` entry as is (it doesn't map tools).
 """
 
@@ -79,8 +79,6 @@ class _Recorder:
         self.workflows = dict(workflows or {})
         # One entry per `claim_activity` call: the external id (`externalId`) and the body as sent, in API names.
         self.claims: list[dict[str, Any]] = []
-        # The claim token of each activity's current lease, as the server keeps it (never returned).
-        self._claim_tokens: dict[str, str] = {}
         # The activities posted or claimed so far, by `externalId`, as `get_activity` returns them (apart from `request_id`).
         self.activities: dict[str, StoredActivity] = {}
         # Stamps `updated_at` (and `occurred_at` when a new activity has none); pass your own to age a claim.
@@ -180,12 +178,10 @@ class _Recorder:
         lease_seconds: int,
         mode: ActivityMode | ActivityModeName | None,
         occurred_at: datetime | None,
-        claim_token: str | None,
     ) -> ActivityClaim:
         self._raise_pending_error()
-        _, body = claim_request(external_id, lease_seconds, mode, occurred_at, claim_token)
+        _, body = claim_request(external_id, lease_seconds, mode, occurred_at)
         self.claims.append({"externalId": external_id, **body})
-        token = body["claimToken"]
         now = self.clock()
         stored = self.activities.get(external_id)
         if stored is None:
@@ -201,17 +197,11 @@ class _Recorder:
             result = "claimed"
         elif stored.status in _FINAL:
             result = "finished"
-        elif (
-            stored.status == ActivityStatus.PENDING
-            and now - stored.updated_at < timedelta(seconds=lease_seconds)
-            and self._claim_tokens.get(external_id) != token
-        ):
+        elif stored.status == ActivityStatus.PENDING and now - stored.updated_at < timedelta(seconds=lease_seconds):
             result = "held"
         else:
             stored = stored.model_copy(update={"status": ActivityStatus.PENDING, "updated_at": now})
             result = "claimed"
-        if result == "claimed":
-            self._claim_tokens[external_id] = token
         self.activities[external_id] = stored
         request_id = self._request_id()
         return ActivityClaim(
@@ -299,9 +289,8 @@ class FakeEntrove(_Recorder):
         lease_seconds: int,
         mode: ActivityMode | ActivityModeName | None = None,
         occurred_at: datetime | None = None,
-        claim_token: str | None = None,
     ) -> ActivityClaim:
-        return self._claim(external_id, lease_seconds, mode, occurred_at, claim_token)
+        return self._claim(external_id, lease_seconds, mode, occurred_at)
 
     def search_intents(self, summary: str, *, limit: int | None = None) -> IntentSearchResult:
         return self._search_intents(summary, limit)
@@ -355,9 +344,8 @@ class AsyncFakeEntrove(_Recorder):
         lease_seconds: int,
         mode: ActivityMode | ActivityModeName | None = None,
         occurred_at: datetime | None = None,
-        claim_token: str | None = None,
     ) -> ActivityClaim:
-        return self._claim(external_id, lease_seconds, mode, occurred_at, claim_token)
+        return self._claim(external_id, lease_seconds, mode, occurred_at)
 
     async def search_intents(self, summary: str, *, limit: int | None = None) -> IntentSearchResult:
         return self._search_intents(summary, limit)
