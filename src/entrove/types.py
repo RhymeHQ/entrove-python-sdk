@@ -27,6 +27,7 @@ INT32_MAX = 2**31 - 1
 MetadataScalar = str | int | float | bool | None
 MetadataValue = MetadataScalar | list[MetadataScalar]
 ToolName = Annotated[str, Field(pattern=r"^[A-Za-z0-9_][A-Za-z0-9._:/-]{0,99}$")]
+ActionName = Annotated[str, Field(pattern=r"^[a-z][a-z0-9_]{0,63}$")]
 
 
 class _Request(BaseModel):
@@ -171,7 +172,7 @@ class Activity(_Request):
     external_id: str = Field(pattern=r"^[A-Za-z0-9._:-]{1,200}$")
     status: ActivityStatus | ActivityStatusName
     mode: ActivityMode | ActivityModeName | None = None
-    action: str | None = Field(default=None, pattern=r"^[a-z][a-z0-9_]{0,63}$")
+    action: ActionName | None = None
     occurred_at: AwareDatetime | None = None
     request: ActivityRequest | None = None
     workflow: WorkflowRef | None = None

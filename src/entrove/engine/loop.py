@@ -2,7 +2,6 @@
 
 import re
 import time
-from dataclasses import dataclass, field
 from typing import Any
 
 from pydantic import BaseModel
@@ -22,22 +21,13 @@ from pydantic_ai.usage import RequestUsage
 from ..types import ModelUsage
 from .plan import ExecutionPlan
 from .profile import AgentProfile, Check
-from .registry import EngineDeps, Refusal, ToolCallRecord
+from .registry import EngineDeps, Refusal, trace_call
 
 OUTPUT_RETRIES = 2  # across all final actions, not per output tool as Pydantic AI counts them
 
 
 class _RetriesExhausted(Exception):
     """The validator failed once more after OUTPUT_RETRIES retries."""
-
-
-@dataclass
-class LoopResult:
-    """The final action the loop ended on, the model usage by model, and the codes of the failed checks."""
-
-    terminal: BaseModel
-    usage: list[ModelUsage]  # one entry per model that served a request
-    vetoes: list[str] = field(default_factory=list)
 
 
 def final_action_name(profile: AgentProfile[Any], output: BaseModel | None) -> str | None:
@@ -52,14 +42,16 @@ async def run_validator[DepsT: EngineDeps](
     output: BaseModel,
     vetoes: list[str],
 ) -> list[Check]:
-    """Run the profile's validator on a proposed final action, tracing each check; return the failed checks."""
+    """Run the profile's validator on a proposed final action, tracing each check; return the failed checks.
+
+    Each failed check's code, without any `:detail`, is added to `vetoes`.
+    """
     deps = ctx.deps
     name = final_action_name(profile, output)
     step = plan.step_for_tool.get(name) if name else None
 
     def trace(check: str, start: float, ok: bool) -> None:
-        duration_ms = int((time.monotonic() - start) * 1000)
-        deps.trace.append(ToolCallRecord(check, "validator", "harness", step, ok, duration_ms))
+        trace_call(deps, check, step, start, ok)
 
     failed: list[Check] = []
     checks = profile.validator(ctx, plan, output)
@@ -74,15 +66,18 @@ async def run_validator[DepsT: EngineDeps](
             raise
         trace(check.name, start, check.code is None)
         if check.code is not None:
-            vetoes.append(check.code)
+            vetoes.append(check.code.split(":", 1)[0])
             failed.append(check)
     return failed
 
 
 async def run_plan[DepsT: EngineDeps](
-    plan: ExecutionPlan, deps: DepsT, *, profile: AgentProfile[DepsT], model: Model
-) -> LoopResult:
-    """Run the agent under `plan` until a proposed final action passes the validator or the run can't end."""
+    plan: ExecutionPlan, deps: DepsT, vetoes: list[str], *, profile: AgentProfile[DepsT], model: Model
+) -> tuple[BaseModel, list[ModelUsage]]:
+    """Run the agent under `plan` until a proposed final action passes the validator or the run can't end.
+
+    Return the final action and the usage, one entry per model that served a request; vetoes go in `vetoes`.
+    """
     assert plan.workflow is not None
     final_actions = profile.registry.final_actions
     agent = Agent(
@@ -94,7 +89,6 @@ async def run_plan[DepsT: EngineDeps](
         retries={"output": OUTPUT_RETRIES},
         defer_model_check=True,
     )
-    vetoes: list[str] = []
     attempts: list[list[Check]] = []  # the failed checks of each rejected final action
 
     @agent.output_validator
@@ -138,4 +132,4 @@ async def run_plan[DepsT: EngineDeps](
         )
         for model_name, u in by_model.items()
     ]
-    return LoopResult(terminal, usage, vetoes)
+    return terminal, usage

@@ -289,24 +289,15 @@ from pydantic_ai import RunContext
 from pydantic_ai.models import Model
 from pydantic_ai.usage import UsageLimits
 
-from entrove import Activity, AsyncEntrove, AsyncEntroveClient, StepRef, ToolCall
-from entrove.engine import (
-    AgentProfile,
-    Check,
-    ExecutionPlan,
-    ToolCallRecord,
-    ToolKind,
-    ToolRegistry,
-    run_turn,
-    stop_turn,
-)
+from entrove import AsyncEntrove, AsyncEntroveClient, ToolCall
+from entrove.engine import AgentProfile, Check, ExecutionPlan, ToolRegistry, TurnResult, run_turn, stop_turn
 
 
 @dataclass
 class Deps:  # one per turn: what the engine reads and writes, plus what the agent's tools and hooks keep
     text: str
     plan: ExecutionPlan | None = None
-    trace: list[ToolCallRecord] = field(default_factory=list)
+    trace: list[ToolCall] = field(default_factory=list)
 
 
 class Reply(BaseModel):
@@ -334,7 +325,7 @@ class HandOver(BaseModel):
 TOOLS: ToolRegistry[Deps] = ToolRegistry()
 
 
-@TOOLS.tool(ToolKind.READ)
+@TOOLS.tool()
 async def get_order(ctx: RunContext[Deps], order_id: str) -> str:
     """Look up an order's delivery status.
 
@@ -348,8 +339,9 @@ async def get_order(ctx: RunContext[Deps], order_id: str) -> str:
     return "delivered"
 
 
-TOOLS.register_terminal("reply", Reply)  # a final action: a Pydantic model the model fills in
-TOOLS.register_terminal("hand_over", HandOver)
+# A final action: a Pydantic model the model fills in, its name the activity's `action`, and the activity's status.
+TOOLS.register_terminal("reply", Reply, status="done")
+TOOLS.register_terminal("hand_over", HandOver, status="handed_over")
 
 
 async def no_refunds(ctx, plan, output):
@@ -360,6 +352,11 @@ async def no_refunds(ctx, plan, output):
 async def nothing(*args) -> None: ...
 
 
+async def record(deps: Deps, result: TurnResult) -> None:
+    if isinstance(result.terminal, Reply):
+        result.activity.output = result.terminal.body  # the agent decides what of the model's text to keep
+
+
 profile = AgentProfile(
     name="support",
     registry=TOOLS,
@@ -367,7 +364,7 @@ profile = AgentProfile(
     validator=no_refunds,
     enforce=nothing,
     commit=nothing,  # send the reply here
-    record=nothing,  # the claim below posts the activity, or `failed` if the turn raises
+    record=record,  # the claim below posts the activity, or `failed` if the turn raises
     fallback_action=lambda code: HandOver(reason=code),
     usage_limits=UsageLimits(request_limit=10),
 )
@@ -381,25 +378,16 @@ async def handle(entrove: AsyncEntroveClient, external_id: str, text: str, model
         intents = (await entrove.search_intents(text)).intents  # in practice, a summary without personal details
         if intents:
             workflow = await entrove.get_workflow(intents[0].id, tools=TOOLS.manifest())
-            result = await run_turn(workflow, deps, profile=profile, model=model)
+            result = await run_turn(workflow, deps, external_id=external_id, profile=profile, model=model)
         else:
-            result = await stop_turn("no_intent", deps, profile=profile)
-        activity = Activity(
-            external_id=external_id,
-            status="done" if result.final_action == "reply" else "handed_over",
-            tools=[ToolCall(name=r.name, ok=r.ok, duration_ms=r.duration_ms) for r in result.trace],
-            usage=result.usage,
-        )
-        if result.workflow and result.step:
-            link = {"workflow": result.workflow.workflow_ref(), "step": StepRef(key=result.step)}
-            activity = activity.model_copy(update=link)
-        await claim.finish(activity)
+            result = await stop_turn("no_intent", deps, external_id=external_id, profile=profile)
+        await claim.finish(result.activity)
 
 
 await handle(AsyncEntrove(), "zendesk:4822:1", "My gift card never arrived.", model)
 ```
 
-**What the agent implements.** Per-turn deps: any object with `plan: ExecutionPlan | None` and `trace: list[ToolCallRecord]`, new for each turn. A `ToolRegistry` of its tools (`async def`, taking `ctx: RunContext[Deps]` and reading only `ctx.deps`) and final actions (`register_terminal`). `TOOLS.manifest()` is the `list[ToolDefinition]` to pass to `get_workflow`, sorted by name like the model's tool list. And an `AgentProfile`:
+**What the agent implements.** Per-turn deps: any object with `plan: ExecutionPlan | None` and `trace: list[ToolCall]`, new for each turn. A `ToolRegistry` of its tools (`@registry.tool()`, on an `async def` taking `ctx: RunContext[Deps]` and reading only `ctx.deps`) and final actions (`register_terminal(name, output, status=...)`, where `name` is a valid activity `action` and `status` is the activity's status when the turn ends on it). `TOOLS.manifest()` is the `list[ToolDefinition]` to pass to `get_workflow`, sorted by name like the model's tool list. And an `AgentProfile`:
 
 | Field | What it is |
 |---|---|
@@ -408,21 +396,21 @@ await handle(AsyncEntrove(), "zendesk:4822:1", "My gift card never arrived.", mo
 | `validator(ctx, plan, output)` | An async generator that yields one `Check(name, code=None, reason="")` per check on a proposed final action. A check with a `code` fails: its `reason` goes back to the model and the code is recorded as a veto. |
 | `enforce(deps, plan, result)` | Async. Runs after validation and can't reject. It may replace `result.terminal`. |
 | `commit(deps, plan, result)` | Async. Makes the writes. |
-| `record(deps, result)` | Async. Stores or sends the result. It also runs for a failed turn, with `result.error` set. |
+| `record(deps, result)` | Async. Completes `result.activity` and stores or sends it. It also runs for a failed turn, with the activity `failed`. |
 | `fallback_action(code)` | The final action when the run can't end on its own. `code` is `step_cap`, a `Refusal`'s code, the failed checks' codes joined by commas, or a stop reason such as `no_tool_bound`. |
 | `usage_limits` | Pydantic AI `UsageLimits` for the loop. Reaching them ends the turn as `fallback_action("step_cap")`. |
 
-What the hooks decide beyond the final action (proposals, writes made, skips) is the agent's to keep on its deps. `await traced_step(deps, kind, func, *args)` traces one of the agent's own steps that is not a tool, such as an intake step; to run a registered tool that way, pass `HarnessContext(deps)` as its `ctx`.
+What the hooks decide beyond the final action (proposals, writes made, skips) is the agent's to keep on its deps. `await traced_step(deps, func, *args)` traces one of the agent's own steps that is not a tool, such as an intake step; to run a registered tool that way, pass `HarnessContext(deps)` as its `ctx`.
 
-**How a turn runs.** `await run_turn(workflow, deps, profile=profile, model=model)` returns a `TurnResult`:
+**How a turn runs.** `await run_turn(workflow, deps, external_id=..., profile=profile, model=model)` returns a `TurnResult`: the turn's `activity`, an `Activity` under `external_id`, and `terminal`, the final action it ended on. An invalid `external_id` raises `ValueError` before anything runs.
 
 1. **Interpret.** `interpret(workflow, registry)` makes an `ExecutionPlan`. Of the workflow's mapped `tools`, only those the agent has are in play; each tool's step is the first step that lists it. Mapped tools the agent doesn't have, and steps with no tool, become `notes` (`unknown_tool:<name>`, `tool_missing:<step>`). If none of the mapped tools is the agent's, the turn stops with `no_tool_bound` and no model runs.
 2. **Loop.** A Pydantic AI agent runs with the workflow's prompt as instructions, the plan's tools (scoped and traced to their step) and its final actions as output tools. A proposed final action goes through the validator; failed checks go back to the model at most twice across all final actions, then the turn ends as `fallback_action` with the last failure's codes. A tool that raises `Refusal(code, reason)` gets the reason back as a retry, and once its retries run out the turn ends as `fallback_action(code)`.
 3. **No loop.** When the plan stops, or there is no workflow (`await stop_turn(reason, deps, profile=profile)`), the turn ends as `fallback_action(reason)`, validated once.
-4. **After the loop.** `enforce`, then `commit`, then `record`. `result.step` is the workflow step of the last traced call.
-5. **Failure.** Any exception records the turn with `result.error` (the exception's type, its stack frames as file, line and function only, and the step it failed at, never the message), then raises `TurnFailed` from it.
+4. **After the loop.** `enforce`, then `commit`, then `record`.
+5. **Failure.** Any exception records the turn as `failed`, with the step it failed at and, in `metadata`, `error_type` and `error_frames` (its innermost stack frames as `file:line:function`; never the message), then raises `TurnFailed` from it, whose `result` is the recorded one.
 
-`TurnResult` maps onto the activity: `workflow.workflow_ref()`, `step`, `trace` (each a `ToolCallRecord` with name, kind, actor, step, ok and duration, never arguments or errors) as `tools`, and `usage` as `list[ModelUsage]`, one per model. `terminal` holds the model's own text, so the agent decides what of it goes in `output`.
+The engine fills in the activity: `status` and `action` from the final action (`no_action` and no action for a final action the registry doesn't name, which only `enforce` or `fallback_action` can return), `workflow` (`workflow_ref()`), `step` (the workflow step of the last traced call), `tools` (the trace: each call's name, ok and duration, never arguments or errors), `usage` (one `ModelUsage` per model) and `duration_ms`. Its `metadata` gets `vetoes` (the failed checks' codes, without any `:detail`) and `workflow_notes` when there are any. The hooks add the rest, such as `output`, `ask`, `summary`, `mode` and their own `metadata` keys, merged into the engine's. `terminal` holds the model's own text, so the agent decides what of it goes in `output`.
 
 **Tool docstrings.** A tool's docstring and parameter descriptions are what the model reads and what Entrove maps workflow steps against, so write them for the model, as `get_order` above does: one sentence on what it does, then `Returns:` (the format and every outcome value), `Side effects:` (turn state it records, whether it proposes a write sent at commit or ends the turn, or `none`), `Constraints:` (the rules a call must follow, or `none`) and `Args:` (every parameter is required to have a description; for an enum, describe every value with a `oneOf` of `const` and `description`). Don't say when to use the tool: that is the workflow's job. A tool's code checks its declared rules and refuses with `ModelRetry`, or with `Refusal(code, reason)` when running out of retries should end the turn as `fallback_action(code)` rather than fail it. Anything the model must never choose is a plain function, not a tool: every registered tool is in the manifest.
 

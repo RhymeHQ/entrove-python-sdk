@@ -5,17 +5,21 @@ import sys
 import pytest
 from pydantic import BaseModel, ValidationError
 
-from entrove.engine import ExecutionPlan, Refusal, ToolKind, ToolRegistry, traced_step
+from entrove.engine import ExecutionPlan, Refusal, ToolRegistry, traced_step
+from entrove.engine.registry import call_step
 
 
-def test_the_manifest_breaks_on_agent_forges_limits():
+def test_final_actions_and_the_manifest_break_on_agent_forges_limits():
     class Big(BaseModel):
-        """Too long."""
+        pass
 
+    Big.__doc__ = "x" * 2001
     registry = ToolRegistry()
-    registry.register_terminal("bad name!", Big)
+    with pytest.raises(ValidationError):
+        registry.register_terminal("Reply", Big, status="done")  # not an activity's action
+    registry.register_terminal("reply", Big, status="done")
 
-    with pytest.raises(ValidationError, match="name"):
+    with pytest.raises(ValidationError, match="description"):
         registry.manifest()
 
 
@@ -28,13 +32,15 @@ def test_traced_step_traces_the_agents_own_steps_to_their_workflow_step(flow, de
     def refuse():
         raise Refusal("no", "No.")
 
-    assert asyncio.run(traced_step(deps, ToolKind.DECISION, check, "a")) == "a"
+    assert asyncio.run(traced_step(deps, check, "a")) == "a"
     with pytest.raises(Refusal):
-        asyncio.run(traced_step(deps, "intake", refuse))
+        asyncio.run(traced_step(deps, refuse))
+    asyncio.run(traced_step(deps, lambda: None))  # named as the SDK accepts: a traced name never fails a turn
 
-    assert [(r.name, r.kind, r.actor, r.step, r.ok) for r in deps.trace] == [
-        ("check", "decision", "harness", "find", True),
-        ("refuse", "intake", "harness", "act", False),
+    assert [(c.name, call_step(c), c.ok) for c in deps.trace] == [
+        ("check", "find", True),
+        ("refuse", "act", False),
+        ("_lambda_", None, True),
     ]
 
 

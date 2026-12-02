@@ -2,7 +2,7 @@
 
 import traceback
 from collections.abc import AsyncIterator, Awaitable, Callable
-from dataclasses import dataclass, field
+from dataclasses import dataclass
 from pathlib import PurePath
 from typing import Any
 
@@ -10,9 +10,9 @@ from pydantic import BaseModel
 from pydantic_ai import UserContent
 from pydantic_ai.usage import UsageLimits
 
-from ..types import ModelUsage, WorkflowPrompt
+from ..types import Activity
 from .plan import ExecutionPlan
-from .registry import EngineDeps, ToolCallRecord, ToolRegistry
+from .registry import EngineDeps, ToolRegistry
 
 
 @dataclass(frozen=True)
@@ -20,25 +20,21 @@ class Check:
     """One validator check on a proposed final action: passes when `code` is None."""
 
     name: str
-    code: str | None = None  # the failure's code, recorded as a veto
+    # The failure's code: `code` or `code:detail`, recorded as a veto without the detail.
+    code: str | None = None
     reason: str = ""  # what the model is told to revise; never text beyond what the model wrote
 
 
-MAX_FRAMES = 64  # the innermost frames kept of a failed turn's traceback
+# The innermost frames kept of a failed turn's traceback: within the activity's metadata limit, with the agent's own.
+MAX_FRAMES = 20
 
 
-@dataclass(frozen=True)
-class ErrorFrame:
-    """One stack frame of a failure: where, never the message, locals or arguments."""
+def error_frames(error: BaseException) -> list[str]:
+    """Return the exception's innermost stack frames as `file:line:function`; never its message, locals or arguments.
 
-    file: str  # package-relative (after site-packages/ or src/), else the basename
-    line: int
-    function: str
-
-
-def error_frames(error: BaseException) -> tuple[ErrorFrame, ...]:
-    """Return the exception's innermost stack frames, as file, line and function only."""
-    frames = []
+    `file` is package-relative (after site-packages/ or src/), else the basename.
+    """
+    frames: list[str] = []
     for f in traceback.extract_tb(error.__traceback__)[-MAX_FRAMES:]:
         parts = PurePath(f.filename).parts
         anchor = next(
@@ -46,41 +42,29 @@ def error_frames(error: BaseException) -> tuple[ErrorFrame, ...]:
             None,
         )
         file = "/".join(parts[anchor:]) if anchor and anchor < len(parts) else PurePath(f.filename).name
-        frames.append(ErrorFrame(file, f.lineno or 0, f.name))
-    return tuple(frames)
-
-
-@dataclass(frozen=True)
-class TurnError:
-    """Why a turn failed: the exception's type, its frames and the step it failed on; never its message."""
-
-    error_type: str
-    frames: tuple[ErrorFrame, ...]
-    failed_step: str | None  # the step the turn failed at: TurnResult.step
+        frames.append(f"{file}:{f.lineno or 0}:{f.name}")
+    return frames
 
 
 @dataclass
 class TurnResult:
-    """What the engine decided in a turn, filled in as it runs. The agent keeps its own state on its deps."""
+    """A turn's activity, for the agent to complete and post, and the final action it ended on.
 
-    workflow: WorkflowPrompt | None  # None when no workflow ran (stop_turn); `workflow_ref()` is the activity's
-    workflow_notes: list[str] = field(default_factory=list)  # the plan's notes
+    The engine fills in the activity's `external_id`, `status`, `action`, `workflow`, `step`, `tools`, `usage` and
+    `duration_ms`, and these `metadata` keys when they apply: `vetoes` and `workflow_notes` (codes), and for a failed
+    turn `error_type` and `error_frames`.
+    """
+
+    activity: Activity
     terminal: BaseModel | None = None  # the validated final action; enforce may replace it
-    final_action: str | None = None  # the final action's name, after enforce
-    # The workflow step the turn stopped at (one of the graph's step keys); None before the loop.
-    step: str | None = None
-    vetoes: list[str] = field(default_factory=list)  # codes of the validator checks that failed
-    trace: list[ToolCallRecord] = field(default_factory=list)
-    usage: list[ModelUsage] = field(default_factory=list)  # the loop's, one entry per model
-    error: TurnError | None = None  # the turn raised; record ran with this marker
 
 
 class TurnFailed(Exception):
-    """A turn raised after it started; `result` was recorded with `result.error` set."""
+    """A turn raised after it started; `result` was recorded with its activity `failed`."""
 
     def __init__(self, result: TurnResult) -> None:
-        assert result.error is not None
-        super().__init__(result.error.error_type)  # the type only: the cause's message may quote the unit
+        metadata = result.activity.metadata or {}
+        super().__init__(metadata.get("error_type"))  # the type only: the cause's message may quote the unit
         self.result = result
 
 
@@ -98,7 +82,7 @@ class AgentProfile[DepsT: EngineDeps]:
     enforce: Callable[[DepsT, ExecutionPlan, TurnResult], Awaitable[None]]
     # Makes the writes.
     commit: Callable[[DepsT, ExecutionPlan, TurnResult], Awaitable[None]]
-    # Also runs for a turn that raised, with `result.error` set.
+    # Also runs for a turn that raised, with the activity `failed`.
     record: Callable[[DepsT, TurnResult], Awaitable[None]]
     # The final action when the run can't end on its own, given why: "step_cap", or the failed checks' codes.
     fallback_action: Callable[[str], BaseModel]

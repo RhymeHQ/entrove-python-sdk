@@ -9,7 +9,7 @@ from pydantic_ai.models.function import AgentInfo, FunctionModel
 from pydantic_ai.usage import UsageLimits
 
 from entrove import WorkflowPrompt
-from entrove.engine import AgentProfile, Check, ExecutionPlan, Refusal, ToolKind, ToolRegistry
+from entrove.engine import AgentProfile, Check, ExecutionPlan, Refusal, ToolRegistry
 
 
 @dataclass
@@ -45,7 +45,7 @@ REGISTRY: ToolRegistry[Deps] = ToolRegistry()
 
 
 # Registered out of name order: the manifest and the model's tool list are sorted.
-@REGISTRY.tool(ToolKind.ACTION, retries=2)
+@REGISTRY.tool(retries=2)
 async def send(ctx: RunContext[Deps], to: str) -> str:
     """Send a message.
 
@@ -61,7 +61,7 @@ async def send(ctx: RunContext[Deps], to: str) -> str:
     return "sent"
 
 
-@REGISTRY.tool(ToolKind.READ)
+@REGISTRY.tool()
 async def lookup(ctx: RunContext[Deps], ref: str) -> str:
     """Look up a reference.
 
@@ -75,14 +75,14 @@ async def lookup(ctx: RunContext[Deps], ref: str) -> str:
     return "found"
 
 
-REGISTRY.register_terminal("reply", Reply)
-REGISTRY.register_terminal("hand_off", HandOff)
+REGISTRY.register_terminal("reply", Reply, status="done")
+REGISTRY.register_terminal("hand_off", HandOff, status="handed_over")
 
 
 async def validate(ctx, plan, output):
     if isinstance(output, Reply):
         refund = "refund" in output.body
-        yield Check("no_refund", "refund" if refund else None, "Don't promise a refund." if refund else "")
+        yield Check("no_refund", "refund:promised" if refund else None, "Don't promise a refund." if refund else "")
 
 
 def _hook(name):

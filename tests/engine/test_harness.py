@@ -1,11 +1,12 @@
 import asyncio
 import dataclasses
+import re
 
 import pytest
 from pydantic_ai.models.function import FunctionModel
 
-from entrove import ModelUsage
-from entrove.engine import TurnFailed, run_turn
+from entrove import ModelUsage, StepRef, ToolCall
+from entrove.engine import TurnFailed, run_turn, stop_turn
 from entrove.testing import AsyncFakeEntrove
 
 OK = ("reply", {"body": "Here is how to fix it."})
@@ -13,7 +14,7 @@ REFUND = ("reply", {"body": "We will refund you."})
 
 
 def _turn(flow, deps, model, profile):
-    return asyncio.run(run_turn(flow, deps, profile=profile, model=model))
+    return asyncio.run(run_turn(flow, deps, external_id="t:1", profile=profile, model=model))
 
 
 def test_a_turn_runs_the_fetched_workflow_to_a_validated_final_action(flow, deps, profile, scripted):
@@ -27,13 +28,16 @@ def test_a_turn_runs_the_fetched_workflow_to_a_validated_final_action(flow, deps
     assert [t["name"] for t in entrove.workflow_requests[0]["tools"]] == ["hand_off", "lookup", "reply", "send"]
     assert offered[0] == ["lookup", "send", "hand_off", "reply"]
     assert result.terminal == profile.registry.final_actions["reply"](body="Here is how to fix it.")
-    assert (result.workflow, result.final_action, result.step, result.vetoes) == (flow, "reply", "act", [])
-    assert [(r.name, r.actor, r.step, r.ok) for r in result.trace] == [
-        ("lookup", "model", "find", True),
-        ("no_refund", "harness", "act", True),
+    activity = result.activity
+    assert (activity.external_id, activity.status, activity.action) == ("t:1", "done", "reply")
+    assert (activity.workflow, activity.step) == (flow.workflow_ref(), StepRef(key="act"))
+    assert [(type(c), c.name, c.ok) for c in activity.tools or []] == [
+        (ToolCall, "lookup", True),
+        (ToolCall, "no_refund", True),
     ]
+    assert activity.metadata is None and activity.duration_ms is not None
     assert deps.calls == ["enforce", "commit", "record"]
-    assert [(type(u), u.model) for u in result.usage] == [(ModelUsage, model.model_name)]  # usage by model
+    assert [(type(u), u.model) for u in activity.usage or []] == [(ModelUsage, model.model_name)]  # usage by model
 
 
 @pytest.mark.parametrize(
@@ -41,7 +45,7 @@ def test_a_turn_runs_the_fetched_workflow_to_a_validated_final_action(flow, deps
     [
         ((REFUND, OK), ("reply", {"body": "Here is how to fix it."}), 2, 1),
         # The first proposal and two retries, then the profile's fallback with the last failure's codes.
-        ((REFUND,), ("hand_off", {"reason": "refund"}), 3, 3),
+        ((REFUND,), ("hand_off", {"reason": "refund:promised"}), 3, 3),
         # A tool's Refusal ends the turn with its code once the tool's two retries run out.
         ((("send", {"to": "no"}),), ("hand_off", {"reason": "not_allowed"}), 3, 0),
         ((("lookup", {"ref": "a"}),), ("hand_off", {"reason": "step_cap"}), 5, 0),
@@ -55,8 +59,10 @@ def test_the_validator_retries_and_the_fallbacks(flow, deps, profile, scripted, 
 
     name, args = terminal
     assert result.terminal == profile.registry.final_actions[name](**args)
+    assert (result.activity.action, result.activity.status) == (name, profile.registry.statuses[name])
     assert len(offered) == requests
-    assert result.vetoes == ["refund"] * vetoes
+    # Vetoes are the failed checks' codes, without their detail.
+    assert (result.activity.metadata or {}).get("vetoes", []) == ["refund"] * vetoes
     assert deps.calls == ["enforce", "commit", "record"]
 
 
@@ -68,8 +74,17 @@ def test_a_workflow_with_no_mapped_tool_stops_before_the_loop(flow, deps, profil
 
     assert offered == []
     assert result.terminal == profile.registry.final_actions["hand_off"](reason="no_tool_bound")
-    assert result.workflow_notes == ["unknown_tool:issue_voucher"]
+    assert result.activity.metadata == {"workflow_notes": ["unknown_tool:issue_voucher"]}
     assert deps.calls == ["enforce", "commit", "record"]
+    # With no workflow at all, as stop_turn: the activity is the fallback's, with no workflow or step.
+    stopped = asyncio.run(stop_turn("no_intent", deps, external_id="t:1", profile=profile)).activity
+    assert stopped.to_api() == {
+        "externalId": "t:1",
+        "status": "handed_over",
+        "action": "hand_off",
+        "tools": [],
+        "durationMs": stopped.duration_ms,
+    }
 
 
 @pytest.mark.parametrize(("hook", "record_fails"), [("validator", False), ("commit", False), ("commit", True)])
@@ -94,11 +109,14 @@ def test_a_failure_is_recorded_without_its_message_and_raised(flow, deps, profil
     with pytest.raises(TurnFailed) as failed:
         _turn(flow, deps, scripted(OK)[0], profile)
 
-    result, error = failed.value.result, failed.value.result.error
-    assert recorded == [result] and str(failed.value) == "KeyError" and error is not None
-    assert (error.error_type, error.failed_step) == ("KeyError", "act")
-    assert error.frames[0].file == "entrove/engine/harness.py"
-    assert "text from the unit" not in repr(error) + repr(result.trace)
+    result = failed.value.result
+    activity, metadata = result.activity, result.activity.metadata or {}
+    assert recorded == [result] and str(failed.value) == "KeyError"
+    assert (activity.status, activity.step, metadata["error_type"]) == ("failed", StepRef(key="act"), "KeyError")
+    frames = metadata["error_frames"]
+    assert isinstance(frames, list)  # as file:line:function, innermost last
+    assert re.fullmatch(r"test_harness\.py:\d+:(boom|commit)", str(frames[-1]))
+    assert "text from the unit" not in repr(activity)
 
 
 def test_usage_names_a_model_whose_name_the_sdk_would_reject(flow, deps, profile, scripted):
@@ -107,4 +125,4 @@ def test_usage_names_a_model_whose_name_the_sdk_would_reject(flow, deps, profile
 
     result = _turn(flow, deps, model, profile)
 
-    assert [u.model for u in result.usage] == ["function:_lambda_:"]
+    assert [u.model for u in result.activity.usage or []] == ["function:_lambda_:"]

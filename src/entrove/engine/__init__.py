@@ -3,7 +3,7 @@
 from .harness import run_turn, stop_turn
 from .plan import ExecutionPlan, interpret
 from .profile import AgentProfile, Check, TurnFailed, TurnResult
-from .registry import HarnessContext, Refusal, ToolCallRecord, ToolKind, ToolRegistry, traced_step
+from .registry import HarnessContext, Refusal, ToolRegistry, traced_step
 
 __all__ = [
     "AgentProfile",
@@ -11,8 +11,6 @@ __all__ = [
     "ExecutionPlan",
     "HarnessContext",
     "Refusal",
-    "ToolCallRecord",
-    "ToolKind",
     "ToolRegistry",
     "TurnFailed",
     "TurnResult",

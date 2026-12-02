@@ -5,76 +5,106 @@ interpretation included, is recorded as a failed turn and raised as TurnFailed.
 """
 
 import logging
+import time
+from collections.abc import Sequence
 
 from pydantic_ai.models import Model
 
-from ..types import WorkflowPrompt
+from ..types import Activity, ActivityStatus, MetadataScalar, StepRef, ToolCall, WorkflowPrompt
 from .loop import final_action_name, run_plan, run_validator
 from .plan import ExecutionPlan, interpret
-from .profile import AgentProfile, TurnError, TurnFailed, TurnResult, error_frames
-from .registry import EngineDeps, HarnessContext
+from .profile import AgentProfile, TurnFailed, TurnResult, error_frames
+from .registry import EngineDeps, HarnessContext, call_step
 
 logger = logging.getLogger(__name__)
 
+MAX_TOOL_CALLS = 500  # the most an activity's `tools` takes
+
 
 async def run_turn[DepsT: EngineDeps](
-    workflow: WorkflowPrompt, deps: DepsT, *, profile: AgentProfile[DepsT], model: Model
+    workflow: WorkflowPrompt, deps: DepsT, *, external_id: str, profile: AgentProfile[DepsT], model: Model
 ) -> TurnResult:
-    """Run one unit of work through the workflow the caller fetched, with the profile's tools, validator and hooks."""
-    result = TurnResult(workflow)
+    """Run one unit of work through the workflow the caller fetched, with the profile's tools, validator and hooks.
+
+    `external_id` is the activity's; an invalid one raises `ValueError` before the turn starts.
+    """
+    result, started = _start(external_id, workflow), time.monotonic()
     try:
         plan = interpret(workflow, profile.registry)
-        result.workflow_notes = list(plan.notes)
+        _note(result.activity, "workflow_notes", plan.notes)
     except Exception as e:
-        raise await _failed(e, deps, result, profile) from e
-    return await _run(plan, deps, result, profile=profile, model=model)
+        raise await _failed(e, deps, result, started, profile) from e
+    return await _run(plan, deps, result, started, profile=profile, model=model)
 
 
-async def stop_turn[DepsT: EngineDeps](reason: str, deps: DepsT, *, profile: AgentProfile[DepsT]) -> TurnResult:
+async def stop_turn[DepsT: EngineDeps](
+    reason: str, deps: DepsT, *, external_id: str, profile: AgentProfile[DepsT]
+) -> TurnResult:
     """End a unit of work that has no workflow to run (none chosen, or none servable) as `fallback_action(reason)`."""
-    return await _run(ExecutionPlan(None, stop_reason=reason), deps, TurnResult(None), profile=profile, model=None)
+    result, started = _start(external_id, None), time.monotonic()
+    plan = ExecutionPlan(None, stop_reason=reason)
+    return await _run(plan, deps, result, started, profile=profile, model=None)
+
+
+def _start(external_id: str, workflow: WorkflowPrompt | None) -> TurnResult:
+    activity = Activity(external_id=external_id, status=ActivityStatus.PENDING)
+    if workflow is not None:
+        activity.workflow = workflow.workflow_ref()
+    return TurnResult(activity)
 
 
 async def _run[DepsT: EngineDeps](
     plan: ExecutionPlan,
     deps: DepsT,
     result: TurnResult,
+    started: float,
     *,
     profile: AgentProfile[DepsT],
     model: Model | None,
 ) -> TurnResult:
     """Run the loop and validator (or the plan's stop, validated once), enforce, commit and record."""
+    activity, vetoes = result.activity, list[str]()
     try:
         deps.plan = plan
         if plan.stop_reason is None:
             assert model is not None
-            loop = await run_plan(plan, deps, profile=profile, model=model)
-            result.terminal, result.usage, result.vetoes = loop.terminal, loop.usage, loop.vetoes
+            result.terminal, usage = await run_plan(plan, deps, vetoes, profile=profile, model=model)
+            if usage:
+                activity.usage = usage
             # Where the loop was when it ended: a fallback's mapped step may be one it never reached.
-            name = final_action_name(profile, loop.terminal)
-            result.step = _step_reached(deps) or _known_step(deps, plan.step_for_tool.get(name or ""))
+            name = final_action_name(profile, result.terminal)
+            if step := _step_reached(deps) or _known_step(deps, plan.step_for_tool.get(name or "")):
+                activity.step = StepRef(key=step)
         else:
             result.terminal = profile.fallback_action(plan.stop_reason)
             # No model to revise it: validated once.
-            if failed := await run_validator(profile, HarnessContext(deps), plan, result.terminal, result.vetoes):
+            if failed := await run_validator(profile, HarnessContext(deps), plan, result.terminal, vetoes):
                 result.terminal = profile.fallback_action(",".join(c.code or "" for c in failed))
+        _note(activity, "vetoes", vetoes)
         await profile.enforce(deps, plan, result)
-        result.final_action = final_action_name(profile, result.terminal)
+        # A final action the registry doesn't name (only enforce or fallback_action can return one) is no action.
+        if name := final_action_name(profile, result.terminal):
+            activity.action = name
+        activity.status = profile.registry.statuses[name] if name else ActivityStatus.NO_ACTION
         await profile.commit(deps, plan, result)
-        result.trace = list(deps.trace)
+        _finish(activity, deps, started)
         await profile.record(deps, result)
     except Exception as e:
-        raise await _failed(e, deps, result, profile) from e
+        raise await _failed(e, deps, result, started, profile) from e
     return result
 
 
 async def _failed[DepsT: EngineDeps](
-    error: Exception, deps: DepsT, result: TurnResult, profile: AgentProfile[DepsT]
+    error: Exception, deps: DepsT, result: TurnResult, started: float, profile: AgentProfile[DepsT]
 ) -> TurnFailed:
-    """Record the turn as failed (type, frames, the step reached) and return its TurnFailed."""
-    result.step = _step_reached(deps)
-    result.error = TurnError(type(error).__name__, error_frames(error), result.step)
-    result.trace = list(deps.trace)
+    """Record the turn as failed (type, frames, the step reached; never the message) and return its TurnFailed."""
+    activity = result.activity
+    activity.status = ActivityStatus.FAILED
+    if step := _step_reached(deps):
+        activity.step = StepRef(key=step)
+    _note(activity, "error_type", type(error).__name__)
+    _note(activity, "error_frames", error_frames(error))
+    _finish(activity, deps, started)
     try:
         await profile.record(deps, result)
     # The turn's own failure is the one raised; a failure to record it is only logged.
@@ -83,9 +113,22 @@ async def _failed[DepsT: EngineDeps](
     return TurnFailed(result)
 
 
+def _note(activity: Activity, key: str, value: str | Sequence[str]) -> None:
+    """Add `key` to the activity's metadata, unless `value` is empty."""
+    if value:
+        note = value if isinstance(value, str) else list[MetadataScalar](value)
+        activity.metadata = {**(activity.metadata or {}), key: note}
+
+
+def _finish(activity: Activity, deps: EngineDeps, started: float) -> None:
+    """Set the activity's tool calls from the trace, and the turn's duration."""
+    activity.tools = [ToolCall.model_validate(c.model_dump(exclude_unset=True)) for c in deps.trace[:MAX_TOOL_CALLS]]
+    activity.duration_ms = int((time.monotonic() - started) * 1000)
+
+
 def _step_reached(deps: EngineDeps) -> str | None:
     """Return the step of the newest traced call (a tool, or a check on the final action) in the workflow."""
-    return _known_step(deps, next((r.step for r in reversed(deps.trace) if r.step), None))
+    return _known_step(deps, next((s for c in reversed(deps.trace) if (s := call_step(c))), None))
 
 
 def _known_step(deps: EngineDeps, step: str | None) -> str | None:
