@@ -22,7 +22,7 @@ TEXT_LIMITS: dict[str, int | None] = {
 }
 
 # Every placeholder either layer writes, so a cut never leaves half of one.
-_PLACEHOLDER = re.compile(r"\[(?:email|phone|card|iban|name|address|dob|ip|id|url)\]")
+_PLACEHOLDER = re.compile(r"\[(?:email|phone|card|iban|name|address|dob|ip|id|url|code)\]")
 
 
 def _utf16_len(char: str) -> int:

@@ -1,4 +1,4 @@
-"""Pattern-based redaction of contact details and payment numbers.
+"""Pattern-based redaction of contact details and payment numbers, then `_heuristics`' dates of birth, ids and addresses.
 
 Email, IBAN, card and phone are ported from agent-forge `backend/src/lib/pii.ts` and must keep matching exactly what it
 matches: the cases in `tests/redaction/fixtures/pii_cases.json` are shared with it. URL and IPv4 are the SDK's own.
@@ -9,7 +9,9 @@ from collections.abc import Callable
 from dataclasses import dataclass
 from typing import Literal
 
-type PiiKind = Literal["email", "phone", "card", "iban", "url", "ip"]
+from ._heuristics import redact_heuristics
+
+type PiiKind = Literal["email", "phone", "card", "iban", "url", "ip", "dob", "id", "address", "code"]
 
 
 @dataclass(frozen=True)
@@ -60,7 +62,7 @@ _RULES: list[tuple[PiiKind, re.Pattern[str], Callable[[str], bool] | None]] = [
 
 
 def redact_text(text: str) -> Redacted:
-    """Replace contact details and payment numbers with their [kind]."""
+    """Replace contact details, payment numbers, dates of birth, national ids and addresses with their [kind]."""
     kinds: set[PiiKind] = set()
     for kind, pattern, valid in _RULES:
 
@@ -71,4 +73,5 @@ def redact_text(text: str) -> Redacted:
             return f"[{kind}]"
 
         text = pattern.sub(replace, text)
-    return Redacted(text, frozenset(kinds))
+    text, found = redact_heuristics(text)
+    return Redacted(text, frozenset(kinds | found))

@@ -88,7 +88,8 @@ def test_patterns_run_first_then_the_redactor_then_the_cut(make):
         [
             "Jane Doe <[email]>",
             "Jane Doe asked for a refund",
-            "Sent to Jane Doe at 12 Rue de Rivoli, born 1 April 1990, NI AB123456C. " + "x" * 4000,
+            # The heuristics already masked the address, date of birth and id.
+            "Sent to Jane Doe at [address], born [dob], NI [id]. " + "x" * 4000,
             "ticket from Jane Doe",
             "for Jane Doe",
             "Jane Doe",

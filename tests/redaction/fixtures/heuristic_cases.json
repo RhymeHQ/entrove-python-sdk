@@ -1,0 +1,522 @@
+[
+  {
+    "detector": "dob",
+    "input": "Date of birth: 12/03/1985",
+    "expected": "Date of birth: [dob]"
+  },
+  {
+    "detector": "dob",
+    "input": "DOB 1985-03-12, account active",
+    "expected": "DOB [dob], account active"
+  },
+  {
+    "detector": "dob",
+    "input": "D.O.B. 12.03.1985",
+    "expected": "D.O.B. [dob]"
+  },
+  {
+    "detector": "dob",
+    "input": "I was born on 12 March 1985 in Leeds",
+    "expected": "I was born on [dob] in Leeds"
+  },
+  {
+    "detector": "dob",
+    "input": "born 1 April 1990",
+    "expected": "born [dob]"
+  },
+  {
+    "detector": "dob",
+    "input": "My birthday is March 12, 1985.",
+    "expected": "My birthday is [dob]."
+  },
+  {
+    "detector": "dob",
+    "input": "birth date 3rd of May 1979",
+    "expected": "birth date [dob]"
+  },
+  {
+    "detector": "dob",
+    "input": "Geburtsdatum: 12.03.1985",
+    "expected": "Geburtsdatum: [dob]"
+  },
+  {
+    "detector": "dob",
+    "input": "Ich bin geboren am 3. Mai 1979",
+    "expected": "Ich bin geboren am [dob]"
+  },
+  {
+    "detector": "dob",
+    "input": "date de naissance : 12 mars 1985",
+    "expected": "date de naissance : [dob]"
+  },
+  {
+    "detector": "dob",
+    "input": "Elle est née le 1er février 1990",
+    "expected": "Elle est née le [dob]"
+  },
+  {
+    "detector": "dob",
+    "input": "fecha de nacimiento: 12 de marzo de 1985",
+    "expected": "fecha de nacimiento: [dob]"
+  },
+  {
+    "detector": "dob",
+    "input": "data di nascita 12/03/1985",
+    "expected": "data di nascita [dob]"
+  },
+  {
+    "detector": "id",
+    "input": "SSN 123-45-6789 on file",
+    "expected": "SSN [id] on file"
+  },
+  {
+    "detector": "id",
+    "input": "NI number AB123456C",
+    "expected": "NI number [id]"
+  },
+  {
+    "detector": "id",
+    "input": "NINO: AB 12 34 56 C.",
+    "expected": "NINO: [id]."
+  },
+  {
+    "detector": "id",
+    "input": "NIR 1 85 05 78 006 084 91",
+    "expected": "NIR [id]"
+  },
+  {
+    "detector": "id",
+    "input": "numéro de sécu 185057800608491",
+    "expected": "numéro de sécu [id]"
+  },
+  {
+    "detector": "id",
+    "input": "Corse : 1 85 02 2A 012 345 31",
+    "expected": "Corse : [id]"
+  },
+  {
+    "detector": "id",
+    "input": "codice fiscale RSSMRA85T10A562S",
+    "expected": "codice fiscale [id]"
+  },
+  {
+    "detector": "id",
+    "input": "CF: BNCLRA92D45F205D",
+    "expected": "CF: [id]"
+  },
+  {
+    "detector": "id",
+    "input": "DNI 12345678Z",
+    "expected": "DNI [id]"
+  },
+  {
+    "detector": "id",
+    "input": "NIE X1234567L y Z7654321H",
+    "expected": "NIE [id] y [id]"
+  },
+  {
+    "detector": "id",
+    "input": "passport number 533380006",
+    "expected": "passport number [id]"
+  },
+  {
+    "detector": "id",
+    "input": "Reisepass Nr. C01X00T47",
+    "expected": "Reisepass Nr. [id]"
+  },
+  {
+    "detector": "id",
+    "input": "numéro de passeport : 12AB34567",
+    "expected": "numéro de passeport : [id]"
+  },
+  {
+    "detector": "id",
+    "input": "pasaporte PAA123456",
+    "expected": "pasaporte [id]"
+  },
+  {
+    "detector": "id",
+    "input": "passaporto n. YA1234567",
+    "expected": "passaporto n. [id]"
+  },
+  {
+    "detector": "address",
+    "input": "Ship to 221B Baker Street, London NW1 6XE please",
+    "expected": "Ship to [address] please"
+  },
+  {
+    "detector": "address",
+    "input": "I live at 12 Main St.",
+    "expected": "I live at [address]"
+  },
+  {
+    "detector": "address",
+    "input": "Send it to 1600 Pennsylvania Avenue, Washington, DC 20500",
+    "expected": "Send it to [address]"
+  },
+  {
+    "detector": "address",
+    "input": "Moved to 4 Privet Drive last year",
+    "expected": "Moved to [address] last year"
+  },
+  {
+    "detector": "address",
+    "input": "Lieferadresse: Hauptstraße 5, 10115 Berlin",
+    "expected": "Lieferadresse: [address]"
+  },
+  {
+    "detector": "address",
+    "input": "Musterstr. 12a bitte",
+    "expected": "[address] bitte"
+  },
+  {
+    "detector": "address",
+    "input": "Berliner Allee 33",
+    "expected": "[address]"
+  },
+  {
+    "detector": "address",
+    "input": "Adresse : 12 rue de Rivoli, 75001 Paris",
+    "expected": "Adresse : [address]"
+  },
+  {
+    "detector": "address",
+    "input": "au 2 place Vendôme",
+    "expected": "au [address]"
+  },
+  {
+    "detector": "address",
+    "input": "Calle Mayor 5, 28013 Madrid",
+    "expected": "[address]"
+  },
+  {
+    "detector": "address",
+    "input": "Avenida de la Constitución 12",
+    "expected": "[address]"
+  },
+  {
+    "detector": "address",
+    "input": "Via Roma 10, 00184 Roma",
+    "expected": "[address]"
+  },
+  {
+    "detector": "address",
+    "input": "in Piazza Navona 4",
+    "expected": "in [address]"
+  },
+  {
+    "detector": "address",
+    "input": "postcode SW1A 1AA",
+    "expected": "postcode [address]"
+  },
+  {
+    "detector": "address",
+    "input": "Springfield, IL 62704",
+    "expected": "Springfield, IL [address]"
+  },
+  {
+    "detector": "address",
+    "input": "PLZ 10115",
+    "expected": "PLZ [address]"
+  },
+  {
+    "detector": "address",
+    "input": "code postal 75001",
+    "expected": "code postal [address]"
+  },
+  {
+    "detector": "address",
+    "input": "CAP: 00184",
+    "expected": "CAP: [address]"
+  },
+  {
+    "detector": "address",
+    "input": "zip 90210",
+    "expected": "zip [address]"
+  },
+  {
+    "detector": "dob",
+    "input": "Delivered on 12/03/2024",
+    "expected": "Delivered on 12/03/2024"
+  },
+  {
+    "detector": "dob",
+    "input": "Order placed 3 March 2024, delivery date 2024-03-12",
+    "expected": "Order placed 3 March 2024, delivery date 2024-03-12"
+  },
+  {
+    "detector": "dob",
+    "input": "Born in the UK, living in France",
+    "expected": "Born in the UK, living in France"
+  },
+  {
+    "detector": "dob",
+    "input": "The birthday gift arrived",
+    "expected": "The birthday gift arrived"
+  },
+  {
+    "detector": "dob",
+    "input": "Refund of €49.99 on 01/02/2024",
+    "expected": "Refund of €49.99 on 01/02/2024"
+  },
+  {
+    "detector": "id",
+    "input": "Order 123-45-678 and ticket #48213",
+    "expected": "Order 123-45-678 and ticket #48213"
+  },
+  {
+    "detector": "id",
+    "input": "SSN 000-12-3456, 666-12-3456, 912-12-3456, 123-00-4567, 123-45-0000",
+    "expected": "SSN 000-12-3456, 666-12-3456, 912-12-3456, 123-00-4567, 123-45-0000"
+  },
+  {
+    "detector": "id",
+    "input": "Ref QQ123456C and AB123456E",
+    "expected": "Ref QQ123456C and AB123456E"
+  },
+  {
+    "detector": "id",
+    "input": "NIR 1 85 05 78 006 084 92",
+    "expected": "NIR 1 85 05 78 006 084 92"
+  },
+  {
+    "detector": "id",
+    "input": "ref RSSMRA85T10A562X",
+    "expected": "ref RSSMRA85T10A562X"
+  },
+  {
+    "detector": "id",
+    "input": "DNI 12345678A, NIE X1234567A",
+    "expected": "DNI 12345678A, NIE X1234567A"
+  },
+  {
+    "detector": "id",
+    "input": "Order AB1234567 shipped",
+    "expected": "Order AB1234567 shipped"
+  },
+  {
+    "detector": "id",
+    "input": "passport expires 2027",
+    "expected": "passport expires 2027"
+  },
+  {
+    "detector": "id",
+    "input": "Card ending 4242, order #1234567",
+    "expected": "Card ending 4242, order #1234567"
+  },
+  {
+    "detector": "address",
+    "input": "Street Fighter 2 is on sale",
+    "expected": "Street Fighter 2 is on sale"
+  },
+  {
+    "detector": "address",
+    "input": "I'll send it via email 3 times",
+    "expected": "I'll send it via email 3 times"
+  },
+  {
+    "detector": "address",
+    "input": "Take the main road for 2 miles",
+    "expected": "Take the main road for 2 miles"
+  },
+  {
+    "detector": "address",
+    "input": "Order 12345 shipped, total $12 Main Street Deals",
+    "expected": "Order 12345 shipped, total $12 Main Street Deals"
+  },
+  {
+    "detector": "address",
+    "input": "Played 3 Street Fighter games",
+    "expected": "Played 3 Street Fighter games"
+  },
+  {
+    "detector": "address",
+    "input": "Invoice 10115 for 2 items, CAP 2",
+    "expected": "Invoice 10115 for 2 items, CAP 2"
+  },
+  {
+    "detector": "address",
+    "input": "Tracking 1Z999AA10123456784",
+    "expected": "Tracking 1Z999AA10123456784"
+  },
+  {
+    "detector": "address",
+    "input": "[address] and [name] and [dob] and [id]",
+    "expected": "[address] and [name] and [dob] and [id]"
+  },
+  {
+    "detector": "address",
+    "input": "Total 1,250.00 EUR, 3 items",
+    "expected": "Total 1,250.00 EUR, 3 items"
+  },
+  {
+    "detector": "code",
+    "input": "Your code is 4821",
+    "expected": "Your code is [code]"
+  },
+  {
+    "detector": "code",
+    "input": "PIN: 482 910",
+    "expected": "PIN: [code]"
+  },
+  {
+    "detector": "code",
+    "input": "Gift card ABCD-EFGH-JKLM",
+    "expected": "Gift card [code]"
+  },
+  {
+    "detector": "code",
+    "input": "card code XK4P9Q2M, thanks",
+    "expected": "card code [code], thanks"
+  },
+  {
+    "detector": "code",
+    "input": "redemption code: 7HG2-99KX",
+    "expected": "redemption code: [code]"
+  },
+  {
+    "detector": "code",
+    "input": "OTP 739104",
+    "expected": "OTP [code]"
+  },
+  {
+    "detector": "code",
+    "input": "one-time code 552301 expires soon",
+    "expected": "one-time code [code] expires soon"
+  },
+  {
+    "detector": "code",
+    "input": "verification code is 120 993",
+    "expected": "verification code is [code]"
+  },
+  {
+    "detector": "code",
+    "input": "voucher V0UCH3R2024",
+    "expected": "voucher [code]"
+  },
+  {
+    "detector": "code",
+    "input": "passcode 9981",
+    "expected": "passcode [code]"
+  },
+  {
+    "detector": "code",
+    "input": "password: hunter2!",
+    "expected": "password: [code]"
+  },
+  {
+    "detector": "code",
+    "input": "pwd=S3cr3t-pass",
+    "expected": "pwd=[code]"
+  },
+  {
+    "detector": "code",
+    "input": "Ihr Gutscheincode lautet ABCD1234",
+    "expected": "Ihr Gutscheincode lautet [code]"
+  },
+  {
+    "detector": "code",
+    "input": "Bestätigungscode: 482910",
+    "expected": "Bestätigungscode: [code]"
+  },
+  {
+    "detector": "code",
+    "input": "Passwort: Sommer2024",
+    "expected": "Passwort: [code]"
+  },
+  {
+    "detector": "code",
+    "input": "votre code de vérification est 482910",
+    "expected": "votre code de vérification est [code]"
+  },
+  {
+    "detector": "code",
+    "input": "mot de passe : azerty123",
+    "expected": "mot de passe : [code]"
+  },
+  {
+    "detector": "code",
+    "input": "carte cadeau 1234-5678-ABCD",
+    "expected": "carte cadeau [code]"
+  },
+  {
+    "detector": "code",
+    "input": "su código es 4821",
+    "expected": "su código es [code]"
+  },
+  {
+    "detector": "code",
+    "input": "contraseña: clave2024",
+    "expected": "contraseña: [code]"
+  },
+  {
+    "detector": "code",
+    "input": "il codice di verifica è 482910",
+    "expected": "il codice di verifica è [code]"
+  },
+  {
+    "detector": "code",
+    "input": "buono regalo XY12-ZZ34",
+    "expected": "buono regalo [code]"
+  },
+  {
+    "detector": "code",
+    "input": "promo code applied at checkout",
+    "expected": "promo code applied at checkout"
+  },
+  {
+    "detector": "code",
+    "input": "error code 500 from the gateway",
+    "expected": "error code 500 from the gateway"
+  },
+  {
+    "detector": "code",
+    "input": "status code 404",
+    "expected": "status code 404"
+  },
+  {
+    "detector": "code",
+    "input": "area code 212",
+    "expected": "area code 212"
+  },
+  {
+    "detector": "code",
+    "input": "Please do a code review",
+    "expected": "Please do a code review"
+  },
+  {
+    "detector": "code",
+    "input": "I forgot my password",
+    "expected": "I forgot my password"
+  },
+  {
+    "detector": "code",
+    "input": "password reset email sent",
+    "expected": "password reset email sent"
+  },
+  {
+    "detector": "code",
+    "input": "voucher worth 50 EUR",
+    "expected": "voucher worth 50 EUR"
+  },
+  {
+    "detector": "code",
+    "input": "Your code is [code] and PIN [code]",
+    "expected": "Your code is [code] and PIN [code]"
+  },
+  {
+    "detector": "code",
+    "input": "Gift card balance is low",
+    "expected": "Gift card balance is low"
+  },
+  {
+    "detector": "address",
+    "input": "The 3 Musketeers Way",
+    "expected": "The 3 Musketeers Way"
+  },
+  {
+    "detector": "address",
+    "input": "version 3 Test Drive",
+    "expected": "version 3 Test Drive"
+  }
+]

@@ -1,0 +1,258 @@
+"""Rule-based detectors for dates of birth, national ids and addresses: no model, no network.
+
+They run in the pattern pass, after `_pii`'s rules, and write agent-forge's placeholders (`[dob]`, `[id]`,
+`[address]`), plus the SDK's own `[code]` for PINs, passwords, vouchers and one-time codes. Each is conservative: a date is a date of birth only after a birth keyword, an id must pass its check
+digit or format rules, a passport number needs a passport keyword, and an address needs a house number next to a street
+word. No rule can match a placeholder, so redacting twice changes nothing.
+"""
+
+from __future__ import annotations
+
+import re
+from collections.abc import Callable
+from typing import Literal
+
+type HeuristicKind = Literal["dob", "id", "address", "code"]
+
+# --- dates of birth ---------------------------------------------------------------------------------------------------
+
+_MONTHS = "|".join(
+    [
+        # English, with abbreviations
+        r"january|february|march|april|may|june|july|august|september|october|november|december",
+        r"jan|feb|mar|apr|jun|jul|aug|sept?|oct|nov|dec",
+        # German, French, Spanish, Italian
+        r"januar|jänner|februar|märz|mai|juni|juli|oktober|dezember",
+        r"janvier|février|mars|avril|juin|juillet|août|septembre|octobre|novembre|décembre",
+        r"enero|febrero|marzo|abril|mayo|junio|julio|agosto|septiembre|setiembre|octubre|noviembre|diciembre",
+        r"gennaio|febbraio|aprile|maggio|giugno|luglio|settembre|ottobre|dicembre",
+    ]
+)
+_DAY = r"(?:[12]\d|3[01]|0?[1-9])(?:st|nd|rd|th|er|º|°)?\.?"
+_DATE = (
+    r"(?:"
+    r"\d{4}[-/.]\d{1,2}[-/.]\d{1,2}"  # 1985-03-12
+    r"|\d{1,2}[-/.]\d{1,2}[-/.](?:\d{4}|\d{2})"  # 12/03/1985, 12.03.85
+    rf"|{_DAY}\s+(?:of\s+|de\s+)?(?:{_MONTHS})\.?,?\s+(?:de\s+|del\s+)?\d{{4}}"  # 12 March 1985, 12 de marzo de 1985
+    rf"|(?:{_MONTHS})\.?\s+{_DAY},?\s+\d{{4}}"  # March 12, 1985
+    r")(?![\d/.-]\d)"
+)
+_BIRTH = (
+    r"date\s+of\s+birth|d\.o\.b\.?|dob|born(?:\s+on)?|birth\s*day|birth\s*date|geburtsdatum|geboren\s+am"
+    r"|date\s+de\s+naissance|née?\s+le|fecha\s+de\s+nacimiento|data\s+di\s+nascita"
+)
+# The keyword, then up to three words that aren't numbers ("is", "was on"), then the date, which is all that's masked.
+_DOB = re.compile(
+    rf"(?<!\w)((?:{_BIRTH})(?!\w)[\s:=,–-]*(?:[^\W\d][\w'’]*[\s:,]+){{0,3}}?)({_DATE})",
+    re.IGNORECASE,
+)
+
+# --- national ids -----------------------------------------------------------------------------------------------------
+
+_SSN = re.compile(r"(?<![\w-])(\d{3})-(\d{2})-(\d{4})(?![\w-])")
+
+
+def _ssn_ok(m: re.Match[str]) -> bool:
+    area, group, serial = m[1], m[2], m[3]
+    return area not in ("000", "666") and not area.startswith("9") and group != "00" and serial != "0000"
+
+
+# HMRC: the first letter isn't D, F, I, Q, U or V; the second isn't those or O; some prefixes are never issued.
+_NINO = re.compile(r"(?<![A-Za-z0-9])([A-CEGHJ-PR-TW-Z][A-CEGHJ-NPR-TW-Z])(?: ?\d{2}){3} ?[A-D](?![A-Za-z0-9])")
+_NINO_UNUSED = {"BG", "GB", "KN", "NK", "NT", "TN", "ZZ"}
+
+# France: sex, year, month, department (2A/2B in Corsica), commune, order, then a key of 97 − (number mod 97).
+_NIR = re.compile(
+    r"(?<![\w-])([1-478]) ?(\d{2}) ?(\d{2}) ?(\d{2}|2[AB]) ?(\d{3}) ?(\d{3}) ?(\d{2})(?![\w-])", re.IGNORECASE
+)
+
+
+def _nir_ok(m: re.Match[str]) -> bool:
+    number = "".join(m.groups()[:6]).upper().replace("2A", "19").replace("2B", "18")
+    return 97 - int(number) % 97 == int(m[7])
+
+
+# Italy: 16 characters; omocodia swaps digits for LMNPQRSTUV, so those positions take either.
+_D = "[0-9LMNPQRSTUV]"
+_CF = re.compile(rf"(?<![A-Za-z0-9])[A-Z]{{6}}{_D}{{2}}[A-EHLMPRST]{_D}{{2}}[A-Z]{_D}{{3}}[A-Z](?![A-Za-z0-9])")
+_CF_ODD = dict(
+    zip(
+        "0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZ",
+        [1, 0, 5, 7, 9, 13, 15, 17, 19, 21]
+        + [1, 0, 5, 7, 9, 13, 15, 17, 19, 21, 2, 4, 18, 20, 11, 3, 6, 8, 12, 14]
+        + [16, 10, 22, 25, 24, 23],
+        strict=True,
+    )
+)
+
+
+def _cf_ok(m: re.Match[str]) -> bool:
+    code = m[0]
+    total = sum(_CF_ODD[c] if i % 2 == 0 else (int(c) if c.isdigit() else ord(c) - 65) for i, c in enumerate(code[:15]))
+    return chr(65 + total % 26) == code[15]
+
+
+# Spain: NIF is 8 digits and a check letter; NIE is X, Y or Z (0, 1, 2), 7 digits and the same check letter.
+_NIF = re.compile(r"(?<![A-Za-z0-9])([XYZ]?)(\d{7,8})[ -]?([A-Z])(?![A-Za-z0-9])")
+_NIF_LETTERS = "TRWAGMYFPDXBNJZSQVHLCKE"
+
+
+def _nif_ok(m: re.Match[str]) -> bool:
+    prefix, digits, letter = m[1], m[2], m[3]
+    if len(digits) != (7 if prefix else 8):
+        return False
+    return _NIF_LETTERS[int(str("XYZ".find(prefix)) + digits if prefix else digits) % 23] == letter
+
+
+# A passport number only after the word, and words such as "number" or "Nr." between; it has a digit in it.
+_PASSPORT = re.compile(
+    r"(?i:(?<!\w)(?:passport|reisepass|passeport|pasaporte|passaporto)(?!\w))"
+    r"((?:[\s:#.,-]+(?i:[^\W\d][\w'’°º]*\.?)){0,3}?[\s:#.,-]+)"
+    r"((?=[A-Z0-9]*\d)[A-Z0-9]{6,9})(?![A-Za-z0-9])"
+)
+
+# --- addresses --------------------------------------------------------------------------------------------------------
+
+_UP = "A-ZÀ-ÖØ-Þ"
+_CAP = rf"(?:[dlDL]['’])?[{_UP}][\w'’.-]*"  # a capitalised word, or d'Italie
+_CONN = r"(?:de|del|della|delle|dei|degli|di|da|des|du|la|le|les|los|las|of|the|von|am|an|der|y|e|l['’]|d['’])"
+_NAME = rf"(?:{_CONN}\s+){{0,2}}{_CAP}(?:[\s-]+(?:{_CONN}|{_CAP})){{0,3}}?"
+_HOUSE = r"(?<![\w$€£.,/#\[-])\d{1,4}[A-Za-z]?(?:[-/]\d{1,4}[A-Za-z]?)?(?![\w.,]\d)"
+_EN_TYPE = r"(?i:street|st|road|rd|avenue|ave|lane|ln|boulevard|blvd)\b\.?"
+# Also common in names of other things ("3 Musketeers Way", "Test Drive"), so they need a cue before them ("at", "to",
+# "address") or a postcode and town after them.
+_EN_AMBIGUOUS_TYPE = r"(?i:drive|dr|way|close|court|ct|place|pl)\b\.?"
+_CUE = r"(?i:at|to|address|adresse|ship\s+to|deliver\s+to)"
+# Written before the name. Avenue, boulevard and place only lowercase, as French writes them, so English title case
+# ("2 Place Settings") doesn't match.
+_FR_TYPE = r"(?:[Rr]ue|[Cc]hemin|[Aa]llée|[Ii]mpasse|avenue|boulevard|place)\b"
+_ROMANCE_TYPE = r"(?i:rue|avenue|boulevard|chemin|allée|place|calle|avenida|plaza|paseo|via|viale|piazza|corso)\b"
+_DE_TYPE = r"(?i:straße|strasse|str\.|weg|platz|allee|gasse)"
+_DE_STREET = rf"(?:[{_UP}][\w-]*{_DE_TYPE}|{_CAP}\s+{_DE_TYPE}(?!\w))"
+
+_UK_POSTCODE = (
+    r"(?:GIR ?0AA|(?:[A-Z][0-9]{1,2}|[A-Z][A-HJ-Y][0-9]{1,2}|[A-Z][0-9][A-Z]|[A-Z][A-HJ-Y][0-9][A-Z]?) ?[0-9][A-Z]{2})"
+)
+_US_STATES = (
+    "AL|AK|AZ|AR|CA|CO|CT|DE|DC|FL|GA|HI|ID|IL|IN|IA|KS|KY|LA|ME|MD|MA|MI|MN|MS|MO|MT|NE|NV|NH|NJ|NM|NY|NC|ND|OH|OK|OR"
+    "|PA|RI|SC|SD|TN|TX|UT|VT|VA|WA|WV|WI|WY"
+)
+_TOWN = rf"{_CAP}(?:[\s-]+(?:{_CONN}|{_CAP})){{0,2}}?"
+# What may follow a street: "75001 Paris", ", London NW1 6XE", ", Washington, DC 20500", "NW1 6XE".
+_TAIL = (
+    rf"(?:,?\s+\d{{4,5}}\s+{_TOWN}(?!\w)"
+    rf"|,\s*{_TOWN},?\s+(?:{_UK_POSTCODE}|(?:{_US_STATES})\s+\d{{5}}(?:-\d{{4}})?)(?![\w-])"
+    rf"|,?\s+{_UK_POSTCODE}(?![\w-]))?"
+)
+_STREETS = [
+    rf"{_HOUSE},?\s+{_NAME}\s+{_EN_TYPE}",  # 221B Baker Street
+    rf"{_HOUSE},?\s+{_FR_TYPE}\s+{_NAME}",  # 12 rue de Rivoli
+    rf"{_ROMANCE_TYPE}\s+{_NAME},?\s+{_HOUSE}",  # Via Roma 10, Calle Mayor 5
+    rf"{_DE_STREET}\s+{_HOUSE}",  # Hauptstraße 5, Berliner Allee 33
+]
+_ADDRESS = re.compile(rf"(?<![\w\[])(?:{'|'.join(_STREETS)}){_TAIL}")
+_ADDRESS_AMBIGUOUS = re.compile(
+    rf"(?:(?<!\w)({_CUE}[:\s]+))?((?<![\w\[]){_HOUSE},?\s+{_NAME}\s+{_EN_AMBIGUOUS_TYPE}({_TAIL[:-1]})?)"
+)
+_KEYWORD_POSTCODE = re.compile(
+    r"(?<!\w)((?:(?i:post\s?code|zip(?:\s?code)?|code\s+postal)|PLZ|CP|CAP)(?!\w)[\s:#.]*)(\d{4,5})(?![\w.,]?\d)"
+)
+_UK_POSTCODE_ALONE = re.compile(rf"(?<![A-Za-z0-9])({_UK_POSTCODE})(?![\w-])")
+_ZIP_AFTER_STATE = re.compile(rf"(?<![\w-])((?:{_US_STATES})\s+)(\d{{5}}(?:-\d{{4}})?)(?![\w-])")
+
+# --- codes, PINs and passwords ----------------------------------------------------------------------------------------
+
+_CODE_WORDS = "|".join(
+    [
+        r"one[- ]time\s+(?:pass)?code|verification\s+code|redemption\s+code|security\s+code|access\s+code",
+        r"card\s+code|gift\s+card(?:\s+code)?|voucher(?:\s+code)?|passcode|otp",
+        r"gutschein(?:code)?|einmalcode|bestätigungscode|verifizierungscode|sicherheitscode|geschenkkarte",
+        r"code\s+de\s+vérification|code\s+de\s+confirmation|code\s+à\s+usage\s+unique|carte\s+cadeau|bon\s+d['’]achat",
+        r"código\s+de\s+verificación|código\s+de\s+un\s+solo\s+uso|tarjeta\s+regalo|cupón",
+        r"codice\s+di\s+verifica|codice\s+monouso|carta\s+regalo|buono(?:\s+regalo)?",
+        # The bare words last, so "code de vérification" is tried before "code".
+        r"pin(?:[- ]code)?|code|código|codice",
+    ]
+)
+_PASSWORD_WORDS = r"password|passwort|kennwort|pwd|mot\s+de\s+passe|contraseña|parola\s+d['’]ordine"
+# ":", "=", or a space, then optionally "is" in one of the languages.
+_FILLER = r"(?:is|was|ist|lautet|est|es|è)"
+_SEP = rf"(?:[ \t]*[:#=][ \t]*|[ \t]+)(?:{_FILLER}(?:[ \t]*:)?[ \t]+)?"
+# Digits in space-separated groups ("482 910"), or letters and digits, dash-grouped ("ABCD-EFGH-JKLM").
+_CODE = re.compile(
+    rf"(?<!\w)((?i:{_CODE_WORDS}){_SEP})(\d{{1,8}}(?: \d{{2,8}})+|[A-Za-z0-9]+(?:-[A-Za-z0-9]+)*)(?![\w-])"
+)
+# A password needs ":", "=" or "is" after the word, and may hold any character but a space.
+_PASSWORD = re.compile(
+    rf"(?<!\w)((?i:{_PASSWORD_WORDS})(?:[ \t]*[:=][ \t]*|[ \t]+{_FILLER}(?:[ \t]*:)?[ \t]+))([^\s\[\]]{{4,64}})"
+)
+# "error code 500", "zip code 90210", "promo code SPRING": codes that aren't anyone's secret.
+_NOT_SECRET = (
+    "error",
+    "status",
+    "area",
+    "zip",
+    "post",
+    "postal",
+    "country",
+    "dial",
+    "exit",
+    "return",
+    "response",
+    "http",
+    "promo",
+    "discount",
+    "source",
+    "qr",
+    "bar",
+)
+
+
+def _code_ok(m: re.Match[str]) -> bool:
+    before = m.string[: m.start()].split()
+    if before and before[-1].lower() in _NOT_SECRET:
+        return False
+    token = m[2]
+    bare = token.replace(" ", "").replace("-", "")
+    return 4 <= len(bare) <= 32 and (any(c.isdigit() for c in bare) or bare.isupper())
+
+
+# --- the rules, in order ----------------------------------------------------------------------------------------------
+
+type _Check = Callable[[re.Match[str]], bool]
+
+# (kind, pattern, check, group): the group is the part masked, so a keyword before it stays.
+_RULES: list[tuple[HeuristicKind, re.Pattern[str], _Check | None, int]] = [
+    ("dob", _DOB, None, 2),
+    ("id", _SSN, _ssn_ok, 0),
+    ("id", _NINO, lambda m: m[1] not in _NINO_UNUSED, 0),
+    ("id", _NIR, _nir_ok, 0),
+    ("id", _CF, _cf_ok, 0),
+    ("id", _NIF, _nif_ok, 0),
+    ("id", _PASSPORT, None, 2),
+    ("address", _ADDRESS, None, 0),
+    ("address", _ADDRESS_AMBIGUOUS, lambda m: bool(m[1] or m[3]), 2),
+    ("address", _KEYWORD_POSTCODE, None, 2),
+    ("address", _UK_POSTCODE_ALONE, None, 1),
+    ("address", _ZIP_AFTER_STATE, None, 2),
+    ("code", _CODE, _code_ok, 2),
+    ("code", _PASSWORD, None, 2),
+]
+
+
+def redact_heuristics(text: str) -> tuple[str, set[HeuristicKind]]:
+    """Replace dates of birth, national ids and addresses with `[dob]`, `[id]` and `[address]`."""
+    kinds: set[HeuristicKind] = set()
+    for kind, pattern, check, group in _RULES:
+
+        def replace(
+            m: re.Match[str], kind: HeuristicKind = kind, check: _Check | None = check, group: int = group
+        ) -> str:
+            if check and not check(m):
+                return m[0]
+            kinds.add(kind)
+            start, end = m.start(group) - m.start(), m.end(group) - m.start()
+            return m[0][:start] + f"[{kind}]" + m[0][end:]
+
+        text = pattern.sub(replace, text)
+    return text, kinds
