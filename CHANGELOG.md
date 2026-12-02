@@ -1,6 +1,6 @@
 # Changelog
 
-## 0.2.0 (unreleased)
+## 0.2.0 (2026-12-02)
 
 - Renamed to Entrove: the package is `entrove-sdk`, imported as `entrove`, with `Entrove`, `AsyncEntrove`, `EntroveClient`, `AsyncEntroveClient`, `EntroveError`, `FakeEntrove` and `AsyncFakeEntrove`. The environment variables are `ENTROVE_API_KEY` and `ENTROVE_BASE_URL`, the logger is `entrove` and the User-Agent is `entrove-python/<version>`. `RHYME_*` variables still work with a `DeprecationWarning`. `rhyme-sdk` 0.2.0, its last release before it is archived, is a deprecated package that installs `entrove-sdk` (any 0.x from 0.2.0) and a `rhyme` alias for it, so `pip install -U rhyme-sdk` keeps old code working (`import rhyme` and the old names, with a `DeprecationWarning`). The alias will be removed in a later release. See the README's migration steps.
 - `search_intents` and `get_workflow` on `Entrove` and `AsyncEntrove`, for `POST /intents/search` and `POST /intents/{intentId}/workflow`. Both need a key with the `workflows:read` scope. `get_workflow` takes its own `timeout=` (90 s by default), since the first call for a new workflow version or tool list can take about a minute.
@@ -10,9 +10,6 @@
 - `FakeEntrove` and `AsyncFakeEntrove` take `intents=` and `workflows=`, record `intent_searches` and `workflow_requests`, and return `intent_search_result` from the next search if set. They also work in `with` / `async with` blocks, as the clients do.
 - New activity field `input_text`: the requester's message(s) the turn answered, PII-redacted by the agent, for review in the Evaluator. Clear it with `None`.
 - Breaking for third-party implementations of `EntroveClient` and `AsyncEntroveClient`: the protocols gain `search_intents` and `get_workflow`.
-
-## 0.1.2 (2026-11-13)
-
 - New activity field `mode` (`ActivityMode.LIVE` or `ActivityMode.SHADOW`), set once. A shadow activity records what the agent would have done; it stays out of Live Activity and is reviewed in the Evaluator.
 
 ## 0.1.1 (2026-11-09)
