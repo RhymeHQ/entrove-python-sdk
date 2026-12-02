@@ -13,11 +13,13 @@ from ._base_client import (
     ActivityInput,
     BaseClient,
     ToolInput,
+    activity_path,
     activity_payloads,
     intent_search_body,
     json_body,
     only_result,
     parse_body,
+    parse_stored_activity,
     status_error,
     transport_error,
     workflow_request,
@@ -30,6 +32,7 @@ from .types import (
     IntentSearchResult,
     Me,
     PostAllResult,
+    StoredActivity,
     WorkflowPrompt,
 )
 
@@ -45,6 +48,8 @@ class EntroveClient(Protocol):
 
     def post_all(self, activities: Iterable[ActivityInput], *, max_items: int = MAX_BATCH) -> PostAllResult: ...
 
+    def get_activity(self, external_id: str) -> StoredActivity: ...
+
     def search_intents(self, summary: str, *, limit: int | None = None) -> IntentSearchResult: ...
 
     def get_workflow(
@@ -58,7 +63,7 @@ class EntroveClient(Protocol):
 
 
 class Entrove(BaseClient):
-    """Client for the Entrove Agent API (`GET /me`, `POST /activities`, intents and workflows)."""
+    """Client for the Entrove Agent API (`GET /me`, activities, intents and workflows)."""
 
     def __init__(
         self,
@@ -106,6 +111,14 @@ class Entrove(BaseClient):
         refuses on its own is skipped and returned in `dropped`. Any other error raises `PostAllError`.
         """
         return post_all(self.post_activities, activities, max_items)
+
+    def get_activity(self, external_id: str) -> StoredActivity:
+        """The stored activity for `external_id`, with its status and when a post last wrote it.
+
+        Raises `NotFoundError` (`activity_not_found`) if nothing was posted under that id.
+        """
+        path = activity_path(external_id)
+        return parse_stored_activity(self._request("GET", path), path)
 
     def search_intents(self, summary: str, *, limit: int | None = None) -> IntentSearchResult:
         """The intents to choose from for a request summary (`workflows:read`).

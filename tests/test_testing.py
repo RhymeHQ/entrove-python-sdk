@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import asyncio
+from datetime import UTC, datetime
 
 import pytest
 from conftest import intent, workflow_prompt
@@ -42,6 +43,42 @@ def test_fake_returns_created_for_every_item_by_default():
     assert [r.external_id for r in result.results] == ["t0", "t1", "t2"]
     assert result.counts.created == 3 and result.rejected == []
     assert all(r.resolved is not None for r in result.results)
+
+
+T0, T1 = datetime(2026, 12, 1, 9, 0, tzinfo=UTC), datetime(2026, 12, 1, 9, 5, tzinfo=UTC)
+
+
+@pytest.mark.parametrize(
+    ("first", "then", "result", "stored"),
+    [
+        ("pending", "pending", "updated", "pending"),
+        ("failed", "done", "updated", "done"),
+        ("handed_over", "done", "updated", "done"),
+        ("done", "pending", "stale", "done"),
+        ("no_action", "failed", "stale", "no_action"),
+    ],
+)
+def test_fake_upserts_by_external_id_like_the_api(first, then, result, stored):
+    times = iter([T0, T1])
+    fake = FakeEntrove(clock=lambda: next(times))
+    created = fake.post_activity(Activity(external_id="t1", status=first, mode="shadow"))
+    assert created.result == "created"
+    batch = fake.post_activities([{"externalId": "t1", "status": then}])
+    assert batch.results[0].result == result and getattr(batch.counts, result) == 1
+    assert batch.results[0].activity_id == created.activity_id
+    got = fake.get_activity("t1")
+    assert (got.id, got.status, got.mode, got.occurred_at) == (created.activity_id, stored, "shadow", T0)
+    assert got.updated_at == (T1 if result == "updated" else T0)
+    assert got.request_id.startswith("req_fake_")
+
+
+def test_fake_get_activity_raises_not_found_and_rejected_items_are_not_stored():
+    fake = FakeEntrove()
+    batch = fake.post_activities([{"externalId": "t1", "status": "finished"}, {"status": "done"}])
+    assert [r.result for r in batch.results] == ["rejected", "rejected"] and batch.counts.rejected == 2
+    with pytest.raises(NotFoundError) as exc:
+        fake.get_activity("t1")
+    assert exc.value.code == "activity_not_found"
 
 
 def test_fake_returns_a_scripted_result_once():

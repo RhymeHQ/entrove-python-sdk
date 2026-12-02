@@ -33,6 +33,7 @@ from .types import (
     ActivityBatchResult,
     ActivityResult,
     ItemError,
+    StoredActivity,
     ToolDefinition,
 )
 
@@ -121,6 +122,20 @@ def _env(name: str) -> str:
     if legacy.strip():
         warnings.warn(f"RHYME_{name} is deprecated; set ENTROVE_{name} instead", DeprecationWarning, stacklevel=4)
     return legacy
+
+
+def activity_path(external_id: str) -> str:
+    """The path for `GET /activities/{externalId}`, with the id URL-encoded."""
+    if not external_id:
+        raise ValueError("external_id must not be empty")
+    return f"/activities/{quote(external_id, safe='')}"
+
+
+def parse_stored_activity(data: Any, path: str) -> StoredActivity:
+    """Flatten a `GET /activities/{externalId}` body (`requestId` beside `activity`) into a `StoredActivity`."""
+    if isinstance(data, dict) and isinstance(data.get("activity"), dict):
+        data = {**data["activity"], "requestId": data.get("requestId")}
+    return parse_body(StoredActivity, data, "GET", path)
 
 
 def _is_local(host: str | None) -> bool:

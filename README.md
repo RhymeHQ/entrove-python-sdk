@@ -66,7 +66,7 @@ Both clients use [HTTPX2](https://github.com/pydantic/httpx2). To configure prox
 - A field you **don't set** keeps its stored value.
 - Setting a field to **`None`** clears it. That works for the text fields (`requester`, `ask`, `summary`, `outcome`, `escalation_reason`, `output`, `input_text`), `duration_ms`, `usage`, `tools` and a reference's `url`. Every other field can't be null: `Activity(action=None)` raises `ValueError`, so leave the field unset instead.
 - `request`, `occurred_at`, `workflow`, `step`, `intent` and `mode` are set once. A later, different value is ignored with an `immutable_field_ignored` warning. `metadata` is merged into the stored metadata.
-- `done` and `handed_over` are final. A later `pending` or `failed` comes back with result `stale`, and nothing is written.
+- `done`, `handed_over` and `no_action` are final. A later `pending` or `failed` comes back with result `stale`, and nothing is written.
 - A batch is 1–100 activities. Each item gets its own result, so a `200` can still contain rejected items:
 
 ```python
@@ -123,6 +123,44 @@ client.post_activity(
 ```
 
 A server without `input_text` ignores it with an `unknown_field` warning.
+
+### Reading an activity back
+
+`get_activity(external_id)` returns what Entrove has stored for an activity: its `id`, `status`, `mode`, `occurred_at` and `updated_at`, the time a post last wrote to it (a `stale` post doesn't change it). An id nothing was posted under raises `NotFoundError` with code `activity_not_found`.
+
+### Claiming a ticket
+
+When several workers can pick up the same ticket turn, use its activity as a lease: the worker that posts `pending` first owns the turn until it posts a final status, and a `pending` that hasn't been written for a while is taken to be abandoned. Read the activity before you post, since your own `pending` post updates `updated_at`:
+
+```python
+from datetime import UTC, datetime, timedelta
+
+from entrove import Activity, EntroveClient, NotFoundError
+
+LEASE = timedelta(minutes=5)  # longer than a turn takes, or post `pending` again to renew it
+
+
+def claim(client: EntroveClient, external_id: str) -> bool:
+    """True if this worker should run the turn."""
+    try:
+        current = client.get_activity(external_id)
+    except NotFoundError:
+        current = None
+    if current and current.status == "pending" and datetime.now(UTC) - current.updated_at < LEASE:
+        return False  # another worker holds it
+    result = client.post_activity(Activity(external_id=external_id, status="pending"))
+    if current is None:
+        return result.result == "created"  # "updated": another worker posted first
+    return result.result == "updated"  # "stale": already done, handed over or no_action
+
+
+if claim(client, "zendesk:4822:1"):
+    ...  # run the turn, then post its final status
+```
+
+- `created` means the turn is yours. `stale` means it already finished, so skip it.
+- An existing `pending` with a fresh `updated_at` means another worker has it. An older `pending`, or a `failed`, is yours to retry.
+- Two workers can still both take over the same expired lease, so make the turn safe to run twice, or keep the lease well above how long a turn takes.
 
 ### Batching
 
@@ -235,7 +273,7 @@ API, network and configuration errors raise a subclass of `entrove.EntroveError`
 | `BadRequestError` (400) | Invalid body, e.g. not 1 to 100 activities; see `.details` |
 | `AuthenticationError` (401) | Missing, unknown or revoked key |
 | `PermissionDeniedError` (403) | The key lacks the scope |
-| `NotFoundError` (404) | Unknown intent, workflow or version; see [Workflow errors](#workflow-errors) |
+| `NotFoundError` (404) | `activity_not_found`, or an unknown intent, workflow or version; see [Workflow errors](#workflow-errors) |
 | `ConflictError` (409) | `workflow_not_published` |
 | `PayloadTooLargeError` (413) | Body over 1 MB |
 | `RateLimitError` (429) | `.code` is `rate_limited` or `quota_exceeded`; `.retry_after` in seconds |
@@ -244,7 +282,7 @@ API, network and configuration errors raise a subclass of `entrove.EntroveError`
 
 Every `APIStatusError` carries `.status_code`, `.code` and `.request_id`. Quote the request id when reporting a problem.
 
-The client retries connection errors, timeouts, 5xx responses and `rate_limited` up to `max_retries` times (default 2). It honours `Retry-After` up to 60 seconds and backs off with jitter otherwise. It never retries `quota_exceeded` or other 4xx errors. Retrying is safe: activities upsert by `external_id`, and `search_intents` and `get_workflow` change nothing.
+The client retries connection errors, timeouts, 5xx responses and `rate_limited` up to `max_retries` times (default 2). It honours `Retry-After` up to 60 seconds and backs off with jitter otherwise. It never retries `quota_exceeded` or other 4xx errors. Retrying is safe: activities upsert by `external_id`, and `get_activity`, `search_intents` and `get_workflow` change nothing.
 
 ```python
 from entrove import Entrove
@@ -256,7 +294,7 @@ Each retry is logged at `INFO` on the `entrove` logger, with the error and its r
 
 ## Testing
 
-`entrove.testing.FakeEntrove` has the same methods as `Entrove`, but sends nothing. It builds each request body exactly as `Entrove` would and records it, then returns every item as `created`. It doesn't model the API: nothing is stored, merged or rejected.
+`entrove.testing.FakeEntrove` has the same methods as `Entrove`, but sends nothing. It builds each request body exactly as `Entrove` would and records it. Posts upsert by `externalId` as the API does: `created` for a new id, `updated` for a known one, and `stale` (leaving it unchanged) for a `pending` or `failed` after a final status. `get_activity` returns what is stored, or raises `NotFoundError`. Only `status`, `mode` and `occurredAt` are kept; nothing else is stored or merged.
 
 ```python
 from entrove.testing import FakeEntrove
@@ -267,22 +305,22 @@ assert fake.posted[-1]["status"] == "done"  # activities in API (camelCase) fiel
 assert len(fake.batches) == 1  # one entry per post call
 ```
 
-Set `fake.error` to an exception to make the next call raise it, or `fake.result` to an `ActivityBatchResult` to make the next post return it (to test how your code handles rejected items, say). `fake.me_calls` counts `me()` calls. `entrove.testing.AsyncFakeEntrove` does the same for `AsyncEntrove`.
+Set `fake.error` to an exception to make the next call raise it, or `fake.result` to an `ActivityBatchResult` to make the next post return it without storing anything (to test how your code handles rejected items, say). `fake.me_calls` counts `me()` calls.
 
-For an agent that runs workflows, pass `intents=` and `workflows=`. `search_intents` returns all the intents, as the API does for an agent with 20 or fewer (set `fake.intent_search_result` to make the next search return something else, such as a `hybrid` result). `get_workflow` returns the `WorkflowPrompt` scripted for that intent id, as given, without mapping tools, and raises `NotFoundError` (`intent_not_found`) for any other id. `fake.intent_searches` and `fake.workflow_requests` record each body sent:
+To test a [claim](#claiming-a-ticket), post the other worker's `pending` to the fake first. `updated_at` comes from `fake.clock`, so you can age the lease:
 
 ```python
-from entrove import Intent, WorkflowPrompt
+from datetime import UTC, datetime, timedelta
+
 from entrove.testing import FakeEntrove
 
-gift_card = Intent(id="gift-card-not-received", name="Gift card not received")
-fake = FakeEntrove(
-    intents=[gift_card],
-    workflows={gift_card.id: WorkflowPrompt.model_validate_json(saved_json)},  # saved with wf.model_dump_json()
-)
-my_agent.run(entrove=fake)
-assert fake.workflow_requests[-1]["intentId"] == gift_card.id
-assert [t["name"] for t in fake.workflow_requests[-1]["tools"]] == ["get_order"]  # in API field names
+fake = FakeEntrove()
+fake.post_activity({"externalId": "zendesk:4822:1", "status": "pending"})  # another worker claims the turn
+assert not claim(fake, "zendesk:4822:1")
+
+fake.clock = lambda: datetime.now(UTC) - timedelta(minutes=10)
+fake.post_activity({"externalId": "zendesk:4823:1", "status": "pending"})  # a claim abandoned 10 minutes ago
+assert claim(fake, "zendesk:4823:1")
 ```
 
 Type your own code against the `EntroveClient` protocol (or `AsyncEntroveClient`), so it accepts either the real client or the fake:

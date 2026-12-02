@@ -25,6 +25,7 @@ from entrove import (
     NotFoundError,
     PermissionDeniedError,
     RateLimitError,
+    StoredActivity,
     ToolDefinition,
     WorkflowPrompt,
     WorkflowRef,
@@ -129,6 +130,39 @@ def test_me(make_client):
     assert transport.calls[0].method == "GET"
     assert me.limits.daily_items == 20000
     assert me.usage.items == 5
+
+
+def test_get_activity_encodes_the_id_and_flattens_the_body(make_client):
+    client, transport = make_client(
+        respond(
+            200,
+            {
+                "requestId": "req_g",
+                "activity": {
+                    "id": "4f9c",
+                    "externalId": "zendesk:4822/1",
+                    "status": "pending",
+                    "mode": None,
+                    "occurredAt": "2026-11-02T04:43:08Z",
+                    "updatedAt": "2026-11-02T04:44:00.123Z",
+                },
+            },
+        )
+    )
+    activity = client.get_activity("zendesk:4822/1")
+    call = transport.calls[0]
+    assert (call.method, str(call.url)) == ("GET", f"{BASE_URL}/activities/zendesk%3A4822%2F1")
+    assert isinstance(activity, StoredActivity)
+    assert (activity.request_id, activity.status, activity.mode) == ("req_g", ActivityStatus.PENDING, None)
+    assert activity.updated_at.microsecond == 123000 and activity.updated_at.tzinfo is not None
+
+
+def test_get_activity_not_found(make_client, sleeps):
+    client, transport = make_client(respond(404, {"error": "nope", "code": "activity_not_found"}))
+    with pytest.raises(NotFoundError) as exc:
+        client.get_activity("zendesk:1:1")
+    assert exc.value.code == "activity_not_found"
+    assert len(transport.calls) == 1 and sleeps == []
 
 
 def test_status_error_parsing(make_client):

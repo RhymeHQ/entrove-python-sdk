@@ -1,16 +1,17 @@
 """Stand-ins for `entrove.Entrove` and `entrove.AsyncEntrove` that record what would be sent, for testing code that reports
 activities and runs workflows.
 
-The fakes build each request body exactly as the real clients do, record it and return a canned response. They don't
-model the API: every item comes back `created` unless you set `result`, `search_intents` returns all of `intents`,
-`get_workflow` returns the `workflows` entry as is (it doesn't map tools), and nothing is stored or merged.
+The fakes build each request body exactly as the real clients do and record it. Posts upsert by `externalId` as the
+API does (`created`, `updated`, or `stale` for a `pending` or `failed` after a final status), so `get_activity` can serve
+the status and `updatedAt` an agent claims a ticket by. Nothing else is modelled: no other field is stored or merged,
+`search_intents` returns all of `intents`, and `get_workflow` returns the `workflows` entry as is (it doesn't map tools).
 """
 
 from __future__ import annotations
 
 import itertools
 import uuid
-from collections.abc import Iterable, Mapping
+from collections.abc import Callable, Iterable, Mapping
 from datetime import UTC, datetime
 from typing import Any
 
@@ -18,6 +19,7 @@ from ._base_client import (
     WORKFLOW_TIMEOUT,
     ActivityInput,
     ToolInput,
+    activity_path,
     activity_payloads,
     intent_search_body,
     only_result,
@@ -28,10 +30,13 @@ from ._post_all import apost_all, post_all
 from .types import (
     MAX_BATCH,
     ActivityBatchResult,
+    ActivityMode,
     ActivityResult,
+    ActivityStatus,
     BatchCounts,
     Intent,
     IntentSearchResult,
+    ItemError,
     Me,
     MeAgent,
     MeKey,
@@ -39,8 +44,12 @@ from .types import (
     MeUsage,
     PostAllResult,
     ResolvedLinks,
+    StoredActivity,
     WorkflowPrompt,
 )
+
+_FINAL = {ActivityStatus.DONE, ActivityStatus.HANDED_OVER, ActivityStatus.NO_ACTION}
+_NOT_FINAL = {ActivityStatus.PENDING, ActivityStatus.FAILED}
 
 
 class _Recorder:
@@ -52,6 +61,7 @@ class _Recorder:
         me: Me | None = None,
         intents: Iterable[Intent] = (),
         workflows: Mapping[str, WorkflowPrompt] | None = None,
+        clock: Callable[[], datetime] = lambda: datetime.now(UTC),
     ) -> None:
         # One entry per `post_activities` / `post_activity` call: the activities as JSON, in API (camelCase) names.
         self.batches: list[list[dict[str, Any]]] = []
@@ -64,9 +74,13 @@ class _Recorder:
         self.intents = list(intents)
         # What `get_workflow` returns, by intent id; an id not here raises `NotFoundError` (`intent_not_found`).
         self.workflows = dict(workflows or {})
+        # The activities posted so far, by `externalId`, as `get_activity` returns them (apart from `request_id`).
+        self.activities: dict[str, StoredActivity] = {}
+        # Stamps `updated_at` (and `occurred_at` when a new activity has none); pass your own to age a claim.
+        self.clock = clock
         # Raised by the next call instead of recording it.
         self.error: Exception | None = None
-        # Returned by the next post instead of the default all-`created` result.
+        # Returned by the next post instead of upserting; `activities` is left as it was.
         self.result: ActivityBatchResult | None = None
         # Returned by the next `search_intents` instead of all of `intents`, e.g. to script a `hybrid` result.
         self.intent_search_result: IntentSearchResult | None = None
@@ -103,20 +117,65 @@ class _Recorder:
         if self.result is not None:
             result, self.result = self.result, None
             return result
+        results = [self._upsert(i, item) for i, item in enumerate(items)]
+        outcomes = [r.result for r in results]
         return ActivityBatchResult(
             request_id=self._request_id(),
-            counts=BatchCounts(received=len(items), created=len(items), updated=0, stale=0, rejected=0),
-            results=[
-                ActivityResult(
-                    index=i,
-                    external_id=item.get("externalId"),
-                    result="created",
-                    activity_id=str(uuid.uuid4()),
-                    resolved=ResolvedLinks(),
-                )
-                for i, item in enumerate(items)
-            ],
+            counts=BatchCounts(
+                received=len(items),
+                created=outcomes.count("created"),
+                updated=outcomes.count("updated"),
+                stale=outcomes.count("stale"),
+                rejected=outcomes.count("rejected"),
+            ),
+            results=results,
         )
+
+    def _upsert(self, index: int, item: dict[str, Any]) -> ActivityResult:
+        """Store one item as the API would; only `status`, `mode` and `occurredAt` are kept."""
+        external_id = item.get("externalId")
+        try:
+            status = ActivityStatus(item.get("status"))
+        except ValueError:
+            error = ItemError(code="invalid_field", field="status", message="Unknown status")
+            return ActivityResult(index=index, external_id=external_id, result="rejected", error=error)
+        if not isinstance(external_id, str) or not external_id:
+            error = ItemError(code="invalid_field", field="externalId", message="Missing externalId")
+            return ActivityResult(index=index, external_id=None, result="rejected", error=error)
+
+        now = self.clock()
+        stored = self.activities.get(external_id)
+        if stored is None:
+            occurred_at = item.get("occurredAt")
+            stored = StoredActivity(
+                request_id="",
+                id=str(uuid.uuid4()),
+                external_id=external_id,
+                status=status,
+                mode=item.get("mode") or ActivityMode.LIVE,
+                occurred_at=datetime.fromisoformat(occurred_at) if occurred_at else now,
+                updated_at=now,
+            )
+            result = "created"
+        elif stored.status in _FINAL and status in _NOT_FINAL:
+            result = "stale"
+        else:
+            stored = stored.model_copy(update={"status": status, "updated_at": now})
+            result = "updated"
+        self.activities[external_id] = stored
+        return ActivityResult(
+            index=index, external_id=external_id, result=result, activity_id=stored.id, resolved=ResolvedLinks()
+        )
+
+    def _get_activity(self, external_id: str) -> StoredActivity:
+        self._raise_pending_error()
+        activity_path(external_id)
+        stored = self.activities.get(external_id)
+        if stored is None:
+            raise NotFoundError(
+                "Activity not found", status_code=404, code="activity_not_found", request_id=self._request_id()
+            )
+        return stored.model_copy(update={"request_id": self._request_id()})
 
     def _search_intents(self, summary: str, limit: int | None) -> IntentSearchResult:
         self._raise_pending_error()
@@ -154,7 +213,8 @@ class _Recorder:
 class FakeEntrove(_Recorder):
     """Recording `Entrove`: see `batches`, `posted`, `me_calls`, `intent_searches` and `workflow_requests`.
 
-    Script responses with `intents` and `workflows`, and the next call with `error`, `result` or `intent_search_result`.
+    Seed `activities`, script responses with `intents` and `workflows`, and the next call with `error`, `result` or
+    `intent_search_result`.
     """
 
     def __enter__(self) -> FakeEntrove:
@@ -178,6 +238,9 @@ class FakeEntrove(_Recorder):
     def post_all(self, activities: Iterable[ActivityInput], *, max_items: int = MAX_BATCH) -> PostAllResult:
         return post_all(self.post_activities, activities, max_items)
 
+    def get_activity(self, external_id: str) -> StoredActivity:
+        return self._get_activity(external_id)
+
     def search_intents(self, summary: str, *, limit: int | None = None) -> IntentSearchResult:
         return self._search_intents(summary, limit)
 
@@ -195,7 +258,8 @@ class FakeEntrove(_Recorder):
 class AsyncFakeEntrove(_Recorder):
     """Recording `AsyncEntrove`: see `batches`, `posted`, `me_calls`, `intent_searches` and `workflow_requests`.
 
-    Script responses with `intents` and `workflows`, and the next call with `error`, `result` or `intent_search_result`.
+    Seed `activities`, script responses with `intents` and `workflows`, and the next call with `error`, `result` or
+    `intent_search_result`.
     """
 
     async def __aenter__(self) -> AsyncFakeEntrove:
@@ -218,6 +282,9 @@ class AsyncFakeEntrove(_Recorder):
 
     async def post_all(self, activities: Iterable[ActivityInput], *, max_items: int = MAX_BATCH) -> PostAllResult:
         return await apost_all(self.post_activities, activities, max_items)
+
+    async def get_activity(self, external_id: str) -> StoredActivity:
+        return self._get_activity(external_id)
 
     async def search_intents(self, summary: str, *, limit: int | None = None) -> IntentSearchResult:
         return self._search_intents(summary, limit)

@@ -9,7 +9,9 @@
 - `ConflictError` for a 409, such as `workflow_not_published`.
 - `FakeEntrove` and `AsyncFakeEntrove` take `intents=` and `workflows=`, record `intent_searches` and `workflow_requests`, and return `intent_search_result` from the next search if set. They also work in `with` / `async with` blocks, as the clients do.
 - New activity field `input_text`: the requester's message(s) the turn answered, PII-redacted by the agent, for review in the Evaluator. Clear it with `None`.
-- Breaking for third-party implementations of `EntroveClient` and `AsyncEntroveClient`: the protocols gain `search_intents` and `get_workflow`.
+- `get_activity` on `Entrove` and `AsyncEntrove`, for `GET /activities/{externalId}`: the stored activity as a `StoredActivity` (`id`, `status`, `mode`, `occurred_at` and `updated_at`), or `NotFoundError` (`activity_not_found`). With it, workers can share tickets by claiming each turn with a `pending` activity; see "Claiming a ticket" in the README.
+- `FakeEntrove` and `AsyncFakeEntrove` now upsert posted activities by `externalId`, as the API does: `created`, `updated`, or `stale` for a `pending` or `failed` after `done`, `handed_over` or `no_action`. They serve `get_activity` from `fake.activities`, stamping `updated_at` from `clock=`. A scripted `result` is returned without storing anything. Code that asserted every post comes back `created` may need updating.
+- Breaking for third-party implementations of `EntroveClient` and `AsyncEntroveClient`: the protocols gain `search_intents`, `get_workflow` and `get_activity`.
 
 ## 0.1.2 (2026-11-13)
 

@@ -267,6 +267,22 @@ class ActivityBatchResult(_Response):
         return [r for r in self.results if not r.ok]
 
 
+class StoredActivity(_Response):
+    """An activity as Entrove stores it, from `get_activity`.
+
+    `updated_at` is when a post last wrote to it; a post that came back `stale` doesn't change it. `mode` is None on an
+    activity stored before modes existed.
+    """
+
+    request_id: str
+    id: str
+    external_id: str
+    status: ActivityStatus
+    mode: ActivityMode | None = None
+    occurred_at: datetime
+    updated_at: datetime
+
+
 @dataclass(frozen=True)
 class DroppedActivity:
     """An activity `post_all` gave up on: the API refused it on its own (400 or 413), or it isn't JSON-serialisable."""
