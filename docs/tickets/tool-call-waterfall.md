@@ -7,7 +7,7 @@ Changed from the plan below by the waterfall contract (2026-12-02):
 - `occurred_at` is now the turn's **start**, not its end; `duration_ms` stays the whole turn, and every offset counts from `occurred_at`.
 - Model requests are a new `ModelCall` in `Activity.model_calls` (`model`, `offset_ms`, `duration_ms`, optional `step`, `id`, `parent_id` and per-call `input_tokens`, `output_tokens`, `cached_input_tokens`; up to 500), not `offset_ms`/`duration_ms` on `ModelUsage`. `usage` is unchanged.
 - `id` is unique across `tools` and `model_calls`, and `parent_id` must name an `id` in either list (not only an earlier one).
-- The server (agent-forge #271) accepts up to 500 of each list but stores the first 100 with a `truncated` warning, so `ToolTrace` keeps 100. `step`, `id` and `parent_id` are 1–200 characters, and a `ModelCall`'s `cached_input_tokens` is at most its `input_tokens`.
+- The server keeps up to 500 of each list (agent-forge #270), so `ToolTrace` keeps 500. `step`, `id` and `parent_id` are 1–200 characters, and a `ModelCall`'s `cached_input_tokens` is at most its `input_tokens`.
 - `ToolTrace` also times model requests: `trace.model_call(model, step=...)`, a span whose token counts are set inside the block. `trace.elapsed_ms()` gives the turn's `duration_ms`.
 
 ## Why

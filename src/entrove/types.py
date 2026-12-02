@@ -22,8 +22,6 @@ MAX_TOOL_DESCRIPTION_LENGTH = 2000
 MAX_TOOL_PARAMETERS_BYTES = 16 * 1024
 MAX_TOOL_CALLS = 500
 MAX_MODEL_CALLS = 500
-# Of an activity's `tools` and of its `model_calls`, the server stores the first 100 and warns `truncated`.
-KEPT_CALLS = 100
 # The server stores integers as Postgres `integer`.
 INT32_MAX = 2**31 - 1
 
