@@ -53,7 +53,7 @@ Both clients use [HTTPX2](https://github.com/pydantic/httpx2). To configure prox
 `POST /activities` upserts by `external_id`, so posting the same id again updates the activity (for example `pending` → `done`).
 
 - A field you **don't set** keeps its stored value.
-- Setting a field to **`None`** clears it. That works for the text fields (`requester`, `ask`, `summary`, `outcome`, `escalation_reason`, `output`), `duration_ms`, `usage`, `tools` and a reference's `url`. Every other field can't be null: `Activity(action=None)` raises `ValueError`, so leave the field unset instead.
+- Setting a field to **`None`** clears it. That works for the text fields (`requester`, `ask`, `summary`, `outcome`, `escalation_reason`, `output`, `input_text`), `duration_ms`, `usage`, `tools` and a reference's `url`. Every other field can't be null: `Activity(action=None)` raises `ValueError`, so leave the field unset instead.
 - `request`, `occurred_at`, `workflow`, `step`, `intent` and `mode` are set once. A later, different value is ignored with an `immutable_field_ignored` warning. `metadata` is merged into the stored metadata.
 - `done` and `handed_over` are final. A later `pending` or `failed` comes back with result `stale`, and nothing is written.
 - A batch is 1–100 activities. Each item gets its own result, so a `200` can still contain rejected items:
@@ -88,6 +88,30 @@ client.post_activity(
 ```
 
 A server older than this SDK ignores `mode` with an `unknown_field` warning and stores the activity as live.
+
+### What the turn answered
+
+Set `input_text` to the requester's message (or messages) the turn answered, so a reviewer in the Evaluator can judge the reply against what was asked without opening the ticket. `ask` is a short label for the request; `input_text` is the text itself.
+
+Redact it before you send it: replace names, emails, phone numbers, addresses, order and card numbers with placeholders such as `[name]` or `[email]`. Rhyme also redacts what it receives, but only as a fail-safe; a `pii_redacted` warning on the result means your own redaction missed something.
+
+```python
+from rhyme import Activity, ActivityRequest
+
+client.post_activity(
+    Activity(
+        external_id="zendesk:4821:2",
+        status="done",
+        mode="shadow",
+        request=ActivityRequest(source="zendesk", id="4821"),
+        ask="Gift card not received",
+        input_text="Hi, I'm [name]. I bought a gift card for [email] three days ago and it never arrived.",
+        output="Resent the gift card email and told the customer to check their spam folder.",
+    )
+)
+```
+
+A server without `input_text` ignores it with an `unknown_field` warning.
 
 ### Batching
 
