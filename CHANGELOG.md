@@ -2,8 +2,8 @@
 
 ## 0.3.0 (unreleased)
 
-- Tool call waterfall. `ToolCall` gains `offset_ms` (from the activity's `occurred_at`), `step`, `id` and `parent_id`; the new `ModelCall` and `Activity.model_calls` (up to 500) time each model request, with its own token counts. `Activity` refuses ids repeated across `tools` and `model_calls` and a `parent_id` naming no call in them. `occurred_at` now means the start of the turn, with `duration_ms` the whole turn.
-- `ToolTrace` records them: `trace.call(name, step=...)` and `trace.model_call(model, step=...)` time a block (`with` or `async with`, concurrency-safe) on a monotonic clock from `trace.started_at`, record `ok=False` when the block raises, and keep the first 500 of each with a warning.
+- Tool call waterfall. `ToolCall` gains `offset_ms` (from the activity's `occurred_at`), `step`, `id` and `parent_id`; the new `ModelCall` and `Activity.model_calls` (up to 500) time each model request, with its own token counts. `ModelCall` refuses `cached_input_tokens` above `input_tokens`; `step`, `id` and `parent_id` are 1–200 characters. `Activity` refuses ids repeated across `tools` and `model_calls` and a `parent_id` naming no call in them. `occurred_at` now means the start of the turn, with `duration_ms` the whole turn.
+- `ToolTrace` records them: `trace.call(name, step=...)` and `trace.model_call(model, step=...)` time a block (`with` or `async with`, concurrency-safe) on a monotonic clock from `trace.started_at`, record `ok=False` when the block raises, and keep the first 100 of each (the most the server stores) with a warning.
 - **Don't send the new fields to a server that predates them**: it rejects the activity rather than ignoring them. Wait until agent-forge's waterfall contract is deployed.
 
 ## 0.2.0 (2026-12-02)

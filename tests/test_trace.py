@@ -66,9 +66,9 @@ def test_overlapping_async_calls_get_overlapping_intervals():
 
 def test_cap_keeps_the_first_calls_and_warns_once():
     trace = ToolTrace()
-    with pytest.warns(UserWarning, match="first 500") as caught:
-        for i in range(502):
+    with pytest.warns(UserWarning, match="first 100") as caught:
+        for i in range(102):
             with trace.call(f"t{i}"):
                 pass
     assert len(caught) == 1
-    assert [c.name for c in trace.calls[-1:]] == ["t499"]
+    assert [c.name for c in trace.calls[-1:]] == ["t99"]

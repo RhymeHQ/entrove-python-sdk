@@ -238,6 +238,8 @@ def test_call_timing_serializes_in_camel_case():
         ([{"name": "t", "id": "x"}], [{"id": "x"}]),  # ids are shared across both lists
         ([{"name": "t", "parent_id": "nope"}], [{"id": "x"}]),
         ([], [{"parent_id": "x"}]),
+        ([{"name": "t", "step": "x" * 201}], []),
+        ([], [{"input_tokens": 1, "cached_input_tokens": 2}]),
     ],
 )
 def test_call_timing_validation(tools, model_calls):

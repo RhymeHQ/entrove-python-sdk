@@ -167,7 +167,7 @@ async def turn() -> Activity:
 client.post_activity(await turn())
 ```
 
-- The two lookups ran together, so they show as overlapping bars. Each list is in the order calls started, keeps the first 500 and warns past that.
+- The two lookups ran together, so they show as overlapping bars. Each list is in the order calls started, keeps the first 100 (the most Entrove stores; it accepts up to 500 and warns `truncated` past 100) and warns past that.
 - A tool call or model request can have an `id`, and a call made inside another (a tool that runs a sub-agent) names it as `parent_id`. Ids are unique across `tools` and `model_calls`.
 - `model_calls` carries each request's timing and tokens; `usage` stays the per-model totals.
 - Send only timing, keys and token counts: never tool arguments, results, prompts or error messages.

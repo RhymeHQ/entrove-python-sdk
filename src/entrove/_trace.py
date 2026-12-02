@@ -11,7 +11,7 @@ from datetime import UTC, datetime
 from types import TracebackType
 from typing import Any, Self
 
-from .types import MAX_MODEL_CALLS, MAX_TOOL_CALLS, ModelCall, ToolCall
+from .types import KEPT_CALLS, ModelCall, ToolCall
 
 
 @dataclass
@@ -63,7 +63,7 @@ class ToolTrace:
     Send `trace.started_at` as the activity's `occurred_at`, and `trace.calls` and `trace.model_calls` as its `tools`
     and `model_calls`. Pass `started_at=` when the turn began before the trace was made (such as at ticket pickup):
     offsets then count from it. Calls work in `with` and `async with`, and overlapping calls each keep their own start,
-    so `asyncio.gather` shows as parallel bars. Each list keeps the first 500 calls and warns once past that.
+    so `asyncio.gather` shows as parallel bars. Each list keeps the first 100 calls, the most the server stores, and warns once past that.
     """
 
     def __init__(self, *, started_at: datetime | None = None, clock: Callable[[], float] = time.monotonic) -> None:
@@ -126,11 +126,8 @@ class ToolTrace:
         return max(0, round((t - self._origin) * 1000))
 
     def _begin(self, span: CallSpan) -> None:
-        spans, cap, kind = (
-            (self._tools, MAX_TOOL_CALLS, "tool calls")
-            if span.model is None
-            else (self._models, MAX_MODEL_CALLS, "model calls")
-        )
+        spans, kind = (self._tools, "tool calls") if span.model is None else (self._models, "model calls")
+        cap = KEPT_CALLS
         with self._lock:
             span._start = self._clock()
             if len(spans) < cap:

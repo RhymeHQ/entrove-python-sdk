@@ -22,6 +22,8 @@ MAX_TOOL_DESCRIPTION_LENGTH = 2000
 MAX_TOOL_PARAMETERS_BYTES = 16 * 1024
 MAX_TOOL_CALLS = 500
 MAX_MODEL_CALLS = 500
+# Of an activity's `tools` and of its `model_calls`, the server stores the first 100 and warns `truncated`.
+KEPT_CALLS = 100
 # The server stores integers as Postgres `integer`.
 INT32_MAX = 2**31 - 1
 
@@ -185,6 +187,12 @@ class ModelCall(_Request):
     cached_input_tokens: Count | None = None
 
     _reject_null = _not_null("step", "id", "parent_id", "input_tokens", "output_tokens", "cached_input_tokens")
+
+    @model_validator(mode="after")
+    def _cached_within_input(self) -> Self:
+        if self.cached_input_tokens is not None and self.cached_input_tokens > (self.input_tokens or 0):
+            raise ValueError("cached_input_tokens cannot exceed input_tokens")
+        return self
 
 
 class Activity(_Request):
