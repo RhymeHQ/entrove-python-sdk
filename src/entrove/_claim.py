@@ -9,9 +9,9 @@ from contextlib import asynccontextmanager, contextmanager
 from datetime import datetime
 from typing import TYPE_CHECKING, Any
 
-from ._base_client import ActivityInput, activity_payload
+from ._base_client import ActivityInput, RequestInput, activity_payload
 from ._exceptions import ClaimLost
-from .types import ActivityClaim, ActivityMode, ActivityModeName, ActivityResult, StoredActivity
+from .types import ActivityClaim, ActivityMode, ActivityModeName, ActivityRequest, ActivityResult, StoredActivity
 
 if TYPE_CHECKING:
     from ._async_client import AsyncEntroveClient
@@ -28,6 +28,7 @@ class _ClaimHandle:
         mode: ActivityMode | ActivityModeName | None,
         token: str,
         claim: ActivityClaim,
+        request: ActivityRequest | None,
     ) -> None:
         self.external_id = external_id
         self._lease_seconds = lease_seconds
@@ -39,6 +40,8 @@ class _ClaimHandle:
         chosen = claim.activity.mode if claim.activity.mode is not None else mode
         self._mode = None if chosen is None else str(chosen)
         self._finished = False
+        # The ticket, in API names, for the exit's `failed` post; `finish()` posts the caller's own activity instead.
+        self._ticket = None if request is None else request.to_api()
 
     @property
     def result(self) -> str:
@@ -81,6 +84,8 @@ class _ClaimHandle:
         item: dict[str, Any] = {"externalId": self.external_id, "status": status}
         if self._mode is not None:
             item["mode"] = self._mode
+        if self._ticket is not None:
+            item["request"] = self._ticket
         return item
 
     def _finish_item(self, activity: ActivityInput) -> dict[str, Any]:
@@ -154,12 +159,15 @@ def claim_context(
     lease_seconds: int,
     mode: ActivityMode | ActivityModeName | None,
     occurred_at: datetime | None,
+    request: RequestInput | None,
 ) -> Iterator[Claim]:
     token = uuid.uuid4().hex
+    # Validated once, so a bad request raises before the claim and the exit posts the same ticket.
+    ticket = None if request is None else ActivityRequest.model_validate(request)
     result = client.claim_activity(
-        external_id, lease_seconds=lease_seconds, mode=mode, occurred_at=occurred_at, claim_token=token
+        external_id, lease_seconds=lease_seconds, mode=mode, occurred_at=occurred_at, claim_token=token, request=ticket
     )
-    handle = Claim(client, external_id, lease_seconds, mode, token, result)
+    handle = Claim(client, external_id, lease_seconds, mode, token, result, ticket)
     try:
         yield handle
     except BaseException:
@@ -180,12 +188,15 @@ async def aclaim_context(
     lease_seconds: int,
     mode: ActivityMode | ActivityModeName | None,
     occurred_at: datetime | None,
+    request: RequestInput | None,
 ) -> AsyncIterator[AsyncClaim]:
     token = uuid.uuid4().hex
+    # Validated once, so a bad request raises before the claim and the exit posts the same ticket.
+    ticket = None if request is None else ActivityRequest.model_validate(request)
     result = await client.claim_activity(
-        external_id, lease_seconds=lease_seconds, mode=mode, occurred_at=occurred_at, claim_token=token
+        external_id, lease_seconds=lease_seconds, mode=mode, occurred_at=occurred_at, claim_token=token, request=ticket
     )
-    handle = AsyncClaim(client, external_id, lease_seconds, mode, token, result)
+    handle = AsyncClaim(client, external_id, lease_seconds, mode, token, result, ticket)
     try:
         yield handle
     except BaseException:

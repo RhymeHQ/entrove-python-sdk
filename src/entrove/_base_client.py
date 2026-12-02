@@ -36,6 +36,7 @@ from .types import (
     ActivityClaim,
     ActivityMode,
     ActivityModeName,
+    ActivityRequest,
     ActivityResult,
     ClaimRequest,
     ItemError,
@@ -54,6 +55,7 @@ MAX_RETRY_WAIT = 60.0
 
 ActivityInput = Activity | Mapping[str, Any]
 ToolInput = ToolDefinition | Mapping[str, Any]
+RequestInput = ActivityRequest | Mapping[str, Any]
 
 try:
     _VERSION = version("entrove-sdk")
@@ -150,6 +152,7 @@ def claim_request(
     mode: ActivityMode | ActivityModeName | None,
     occurred_at: datetime | None,
     claim_token: str | None,
+    request: RequestInput | None,
 ) -> tuple[str, dict[str, Any]]:
     """The path and JSON body for `POST /activities/{externalId}/claim`, checking the arguments.
 
@@ -164,6 +167,8 @@ def claim_request(
         fields["mode"] = mode
     if occurred_at is not None:
         fields["occurred_at"] = occurred_at
+    if request is not None:
+        fields["request"] = request
     return f"{activity_path(external_id)}/claim", ClaimRequest(**fields).to_api()
 
 

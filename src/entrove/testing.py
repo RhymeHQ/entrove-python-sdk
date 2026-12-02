@@ -3,7 +3,8 @@ activities and runs workflows.
 
 The fakes build each request body exactly as the real clients do and record it. Posts upsert by `externalId` as the
 API does (`created`, `updated`, or `stale` for a `pending` or `failed` after a final status), and `claim_activity`
-follows the API's lease and claim-token rule against the same store and `clock`. Nothing else is modelled: no other field is stored or merged,
+follows the API's lease and claim-token rule against the same store and `clock`; a claim that creates an activity
+keeps its `request`. Nothing else is modelled: no other field is stored or merged,
 `search_intents` returns all of `intents`, and `get_workflow` returns the `workflows` entry as is (it doesn't map tools).
 """
 
@@ -19,6 +20,7 @@ from typing import Any
 from ._base_client import (
     WORKFLOW_TIMEOUT,
     ActivityInput,
+    RequestInput,
     ToolInput,
     activity_path,
     activity_payloads,
@@ -183,9 +185,10 @@ class _Recorder:
         mode: ActivityMode | ActivityModeName | None,
         occurred_at: datetime | None,
         claim_token: str | None,
+        request: RequestInput | None,
     ) -> ActivityClaim:
         self._raise_pending_error()
-        _, body = claim_request(external_id, lease_seconds, mode, occurred_at, claim_token)
+        _, body = claim_request(external_id, lease_seconds, mode, occurred_at, claim_token, request)
         self.claims.append({"externalId": external_id, **body})
         token = body["claimToken"]
         now = self.clock()
@@ -200,6 +203,8 @@ class _Recorder:
                 occurred_at=occurred_at or now,
                 updated_at=now,
             )
+            if "request" in body:
+                stored = stored.model_copy(update={"request": body["request"]})
             result = "claimed"
         elif stored.status in _FINAL:
             result = "finished"
@@ -302,8 +307,9 @@ class FakeEntrove(_Recorder):
         mode: ActivityMode | ActivityModeName | None = None,
         occurred_at: datetime | None = None,
         claim_token: str | None = None,
+        request: RequestInput | None = None,
     ) -> ActivityClaim:
-        return self._claim(external_id, lease_seconds, mode, occurred_at, claim_token)
+        return self._claim(external_id, lease_seconds, mode, occurred_at, claim_token, request)
 
     def claim(
         self,
@@ -312,8 +318,9 @@ class FakeEntrove(_Recorder):
         lease_seconds: int,
         mode: ActivityMode | ActivityModeName | None = None,
         occurred_at: datetime | None = None,
+        request: RequestInput | None = None,
     ) -> AbstractContextManager[Claim]:
-        return claim_context(self, external_id, lease_seconds, mode, occurred_at)
+        return claim_context(self, external_id, lease_seconds, mode, occurred_at, request)
 
     def search_intents(self, summary: str, *, limit: int | None = None) -> IntentSearchResult:
         return self._search_intents(summary, limit)
@@ -368,8 +375,9 @@ class AsyncFakeEntrove(_Recorder):
         mode: ActivityMode | ActivityModeName | None = None,
         occurred_at: datetime | None = None,
         claim_token: str | None = None,
+        request: RequestInput | None = None,
     ) -> ActivityClaim:
-        return self._claim(external_id, lease_seconds, mode, occurred_at, claim_token)
+        return self._claim(external_id, lease_seconds, mode, occurred_at, claim_token, request)
 
     def claim(
         self,
@@ -378,8 +386,9 @@ class AsyncFakeEntrove(_Recorder):
         lease_seconds: int,
         mode: ActivityMode | ActivityModeName | None = None,
         occurred_at: datetime | None = None,
+        request: RequestInput | None = None,
     ) -> AbstractAsyncContextManager[AsyncClaim]:
-        return aclaim_context(self, external_id, lease_seconds, mode, occurred_at)
+        return aclaim_context(self, external_id, lease_seconds, mode, occurred_at, request)
 
     async def search_intents(self, summary: str, *, limit: int | None = None) -> IntentSearchResult:
         return self._search_intents(summary, limit)

@@ -286,14 +286,18 @@ class StoredActivity(_Response):
 
 
 class ClaimRequest(_Request):
-    """The body for `POST /activities/{externalId}/claim`; `mode` and `occurred_at` apply only to a new activity."""
+    """The body for `POST /activities/{externalId}/claim`; `mode` and `occurred_at` apply only to a new activity.
+
+    `request` is the ticket the claim is for, so the claim can be traced to it.
+    """
 
     lease_seconds: int = Field(ge=1, le=MAX_LEASE_SECONDS)
     mode: ActivityMode | ActivityModeName | None = None
     occurred_at: AwareDatetime | None = None
     claim_token: str = Field(pattern=r"^[A-Za-z0-9._:-]{1,100}$")
+    request: ActivityRequest | None = None
 
-    _reject_null = _not_null("mode", "occurred_at")
+    _reject_null = _not_null("mode", "occurred_at", "request")
 
 
 class ActivityClaim(_Response):

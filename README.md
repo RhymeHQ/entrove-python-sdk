@@ -149,7 +149,7 @@ with client.claim("zendesk:4822:1", lease_seconds=300) as claim:  # a lease long
 
 `AsyncEntrove.claim()` works the same way with `async with`, `await claim.finish(...)` and `await claim.renew()`.
 
-A turn is `claimed` when its activity is new, `failed`, or `pending` with an `updated_at` older than the lease; it is then `pending` with `updated_at` set to now. `mode=` and `occurred_at=` set those fields when the claim creates the activity, as on a post. Each `claim()` sends its own claim token, which it never exposes, and `renew()` reuses it, so a [retry](#errors-and-retries) after a lost response is still `claimed`.
+A turn is `claimed` when its activity is new, `failed`, or `pending` with an `updated_at` older than the lease; it is then `pending` with `updated_at` set to now. `mode=` and `occurred_at=` set those fields when the claim creates the activity, as on a post. Pass the ticket as `request=` (an `ActivityRequest` or a dict, as on an activity) so the claim can be traced to its ticket: `claim()` and `claim_activity()` send it with the claim, and `claim()` also sends it with the `failed` post on exit. Each `claim()` sends its own claim token, which it never exposes, and `renew()` reuses it, so a [retry](#errors-and-retries) after a lost response is still `claimed`.
 
 #### Manual claims
 

@@ -170,12 +170,29 @@ def _stored_activity_body() -> dict[str, Any]:
     }
 
 
-def test_claim_activity_sends_the_lease_and_parses_the_claim(make_client):
+@pytest.mark.parametrize(
+    ("request_arg", "sent"),
+    [
+        (None, {}),  # the body servers without `request` accept
+        (
+            ActivityRequest(source="zendesk", id="4822", url="https://acme.zendesk.com/4822"),
+            {"request": {"source": "zendesk", "id": "4822", "url": "https://acme.zendesk.com/4822"}},
+        ),
+        ({"source": "zendesk", "id": "4822"}, {"request": {"source": "zendesk", "id": "4822"}}),
+    ],
+    ids=["no-request", "model", "mapping"],
+)
+def test_claim_activity_sends_the_lease_and_parses_the_claim(make_client, request_arg, sent):
     activity = _stored_activity_body()
     client, transport = make_client(respond(200, {"requestId": "req_c", "result": "claimed", "activity": activity}))
     occurred = datetime(2026, 11, 2, 4, 43, 8, tzinfo=UTC)
     claim = client.claim_activity(
-        "zendesk:4822:1", lease_seconds=300, mode="shadow", occurred_at=occurred, claim_token="worker-1:turn-7"
+        "zendesk:4822:1",
+        lease_seconds=300,
+        mode="shadow",
+        occurred_at=occurred,
+        claim_token="worker-1:turn-7",
+        request=request_arg,
     )
     call = transport.calls[0]
     assert (call.method, str(call.url)) == ("POST", f"{BASE_URL}/activities/zendesk%3A4822%3A1/claim")
@@ -184,6 +201,7 @@ def test_claim_activity_sends_the_lease_and_parses_the_claim(make_client):
         "mode": "shadow",
         "occurredAt": "2026-11-02T04:43:08Z",
         "claimToken": "worker-1:turn-7",
+        **sent,
     }
     assert (claim.result, claim.activity.status, claim.activity.request_id) == ("claimed", "pending", "req_c")
 
@@ -200,12 +218,20 @@ def test_claim_activity_generates_a_token_per_call_and_reuses_it_across_retries(
 
 
 @pytest.mark.parametrize(
-    ("lease_seconds", "claim_token"), [(0, None), (86_401, None), (300, ""), (300, "has space"), (300, "x" * 101)]
+    ("lease_seconds", "claim_token", "ticket"),
+    [
+        (0, None, None),
+        (86_401, None, None),
+        (300, "", None),
+        (300, "has space", None),
+        (300, "x" * 101, None),
+        (300, None, {"source": "zendesk"}),  # a request without its id
+    ],
 )
-def test_claim_activity_rejects_bad_arguments_without_a_request(make_client, lease_seconds, claim_token):
+def test_claim_activity_rejects_bad_arguments_without_a_request(make_client, lease_seconds, claim_token, ticket):
     client, transport = make_client()
     with pytest.raises(ValueError):
-        client.claim_activity("zendesk:4822:1", lease_seconds=lease_seconds, claim_token=claim_token)
+        client.claim_activity("zendesk:4822:1", lease_seconds=lease_seconds, claim_token=claim_token, request=ticket)
     assert transport.calls == []
 
 

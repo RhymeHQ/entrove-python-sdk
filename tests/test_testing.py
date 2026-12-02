@@ -48,6 +48,7 @@ def test_fake_returns_created_for_every_item_by_default():
 
 
 T0, T1 = datetime(2026, 12, 1, 9, 0, tzinfo=UTC), datetime(2026, 12, 1, 9, 5, tzinfo=UTC)
+TICKET = {"source": "zendesk", "id": "4822"}
 
 
 @pytest.mark.parametrize(
@@ -157,13 +158,17 @@ def test_fake_claim_marks_unfinished_turns_failed(before, age, result, block, po
     now = T0 + age
     seen = len(fake.posted)
     with pytest.raises(ValueError, match="the turn broke") if block.startswith("raise") else nullcontext():
-        with fake.claim("t1", lease_seconds=300, mode="shadow") as handle:
+        with fake.claim("t1", lease_seconds=300, mode="shadow", request=TICKET) as handle:
             _turn(handle, fake, block)
 
     assert (handle.result, handle.ok) == (result, result == "claimed")
+    assert fake.claims[0]["request"] == TICKET
+    if before is None:  # the claim created the activity, so it keeps the ticket
+        assert (fake.get_activity("t1").model_extra or {})["request"] == TICKET
     assert [p["status"] for p in fake.posted[seen:]] == posts
     if posts == ["failed"]:
-        assert fake.posted[-1] == {"externalId": "t1", "status": "failed", "mode": handle.activity.mode}  # stored mode
+        mode = handle.activity.mode  # the stored mode
+        assert fake.posted[-1] == {"externalId": "t1", "status": "failed", "mode": mode, "request": TICKET}
 
 
 def test_fake_claim_finish_posts_once_under_the_claimed_id():
