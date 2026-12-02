@@ -99,11 +99,11 @@ def workflow_body() -> dict[str, Any]:
         "prompt": "# Gift card not received",
         "promptFormat": "markdown",
         "promptVersion": "v1",
-        "mappingVersion": "m1",
+        "mappingVersion": "m2",
         "tools": ["get_order"],
         "graph": {
             "entryStep": "find-order",
-            "rules": [{"text": "Be kind", "strength": "must"}],
+            "rules": [{"text": "Never share another customer's order", "type": "guardrail", "appliesWhen": "always"}],
             "slots": [
                 {"key": "order_status", "type": "enum", "values": ["pending", "delivered"], "description": "Status"}
             ],
@@ -116,9 +116,11 @@ def workflow_body() -> dict[str, Any]:
                     "mode": "agent",
                     "stage": "Triage",
                     "systems": [{"name": "Orders", "access": "read"}],
-                    "rules": [{"text": "Check the email matches", "strength": "should"}],
+                    "rules": [{"text": "Check the email matches", "strength": "should", "condition": None}],
                     "tools": ["get_order"],
                     "handover": None,
+                    "handoverRoles": [],
+                    "missingAction": None,
                     "next": [
                         {"to": "reply", "kind": "conditional", "condition": "delivered"},
                         {"to": "escalate", "kind": "otherwise"},
@@ -136,6 +138,8 @@ def workflow_body() -> dict[str, Any]:
                     "rules": [],
                     "tools": [],
                     "handover": "human_step",
+                    "handoverRoles": ["Tier 2 support"],
+                    "missingAction": None,
                     "next": [],
                 },
             ],

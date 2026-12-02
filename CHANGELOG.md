@@ -3,7 +3,8 @@
 ## 0.2.0 (unreleased)
 
 - `search_intents` and `get_workflow` on `Rhyme` and `AsyncRhyme`, for `POST /intents/search` and `POST /intents/{intentId}/workflow`. Both need a key with the `workflows:read` scope. `get_workflow` takes its own `timeout=` (90 s by default), since the first call for a new workflow version or tool list can take about a minute.
-- New types: `ToolDefinition` for the tools an agent offers; `IntentSearchResult` and `Intent`; `WorkflowPrompt`, whose `workflow_ref()` links an activity to the version that ran, with its `WorkflowGraph`, `WorkflowStep` and related models. New constants `WORKFLOW_TIMEOUT`, `MAX_INTENT_RESULTS` and `MAX_TOOLS`.
+- The summary for `search_intents` goes in the language of the agent's documents and workflows (English for now). The server searches it as given and never translates it.
+- New types: `ToolDefinition` for the tools an agent offers (`description` and `parameters` optional); `IntentSearchResult`, `Intent` and `IntentWorkflow` (the published `key` and `version` serving an intent); `WorkflowPrompt`, whose `workflow_ref()` links an activity to the version that ran, with its `WorkflowVersion` (`published`, or `superseded` when pinned), `WorkflowGraph`, `WorkflowStep` (with `handover_roles` and `missing_action`), `AgentRule`, `StepRule` and related models. New constants `WORKFLOW_TIMEOUT`, `MAX_INTENT_RESULTS` and `MAX_TOOLS`.
 - `ConflictError` for a 409, such as `workflow_not_published`.
 - `FakeRhyme` and `AsyncFakeRhyme` take `intents=` and `workflows=`, record `intent_searches` and `workflow_requests`, and return `intent_search_result` from the next search if set. They also work in `with` / `async with` blocks, as the clients do.
 - Breaking for third-party implementations of `RhymeClient` and `AsyncRhymeClient`: the protocols gain `search_intents` and `get_workflow`.
