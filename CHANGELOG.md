@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.3.0 (unreleased)
+
+- `entrove.redaction`: redact PII from activities before they are sent, with no new dependencies. `RedactingEntrove` and `AsyncRedactingEntrove` take the same arguments as `Entrove` and `AsyncEntrove`, and every post (`post_activity`, `post_activities`, `post_all`) sends a redacted copy of each activity. Emails, phone numbers, card numbers, IBANs, URLs and IPv4 addresses in the text fields (including `input_text`), reference `ref`s and `metadata` strings become placeholders such as `[email]`, and text is then cut to the server's limits. A `pii_redacted` warning from the server and a batch dropped after its retries are logged at `WARNING` on the `entrove.redaction` logger, with ids, codes and kinds only. `redact_text` and `redact_activity` are exported too. Replaces the `rhyme-redaction` package from agent-python-template.
+
 ## 0.2.0 (2026-12-02)
 
 - Renamed to Entrove: the package is `entrove-sdk`, imported as `entrove`, with `Entrove`, `AsyncEntrove`, `EntroveClient`, `AsyncEntroveClient`, `EntroveError`, `FakeEntrove` and `AsyncFakeEntrove`. The environment variables are `ENTROVE_API_KEY` and `ENTROVE_BASE_URL`, the logger is `entrove` and the User-Agent is `entrove-python/<version>`. `RHYME_*` variables still work with a `DeprecationWarning`. `rhyme-sdk` 0.2.0, its last release before it is archived, is a deprecated package that installs `entrove-sdk` (any 0.x from 0.2.0) and a `rhyme` alias for it, so `pip install -U rhyme-sdk` keeps old code working (`import rhyme` and the old names, with a `DeprecationWarning`). The alias will be removed in a later release. See the README's migration steps.

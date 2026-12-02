@@ -124,6 +124,22 @@ client.post_activity(
 
 A server without `input_text` ignores it with an `unknown_field` warning.
 
+### Redacting PII before sending
+
+`entrove.redaction` redacts activities on the agent's side, before they are sent. `RedactingEntrove` and `AsyncRedactingEntrove` take the same arguments and have the same methods as `Entrove` and `AsyncEntrove`. Every post (`post_activity`, `post_activities` and `post_all`) sends `redact_activity(activity)` instead of the activity, so the agent needs no redaction code of its own:
+
+```python
+from entrove.redaction import AsyncRedactingEntrove
+
+async with AsyncRedactingEntrove() as client:  # in place of AsyncEntrove()
+    result = await client.post_activity(activity)
+```
+
+- **What's redacted:** the text fields (`requester`, `ask`, `summary`, `outcome`, `escalation_reason`, `output`, `input_text`), each reference's `ref` and every string in `metadata`. Ids, enums, tool names, usage and URLs in `request` and `references` are sent as given. Your activity isn't changed: a redacted copy is sent.
+- **How:** by pattern only. Emails (domain included), phone numbers, card numbers (Luhn-checked, so order and ticket numbers survive), IBANs (checksum-checked), URLs and IPv4 addresses become `[email]`, `[phone]`, `[card]`, `[iban]`, `[url]` and `[ip]`. Text over the server's limit is then cut to fit, ending in `…`, never inside a placeholder. `redact_text` and `redact_activity` are there if you need them directly.
+- **What it misses:** names, street addresses, dates of birth and national ids. Entrove's own DLP redacts what it receives as the fail-safe. A `pii_redacted` warning on a result means it found something the client missed; the client logs it at `WARNING` on the `entrove.redaction` logger with the `external_id`, field and kinds only, never the text.
+- **When Entrove's DLP is down,** it refuses writes with `503 redaction_unavailable`. The client retries as usual. If the retries fail too, the error is raised and the batch is logged as dropped on `entrove.redaction`, with its ids and the error code only.
+
 ### Batching
 
 `post_activities` takes up to 100 activities per call. To send more, use `post_all`. It posts them in order, in batches of up to 100:

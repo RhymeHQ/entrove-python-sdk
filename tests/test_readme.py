@@ -1,6 +1,6 @@
 """Runs every ```python block in README.md against the fakes, so the examples stay correct.
 
-`entrove.Entrove` and `entrove.AsyncEntrove` are swapped for factories that return a fake, so a block that constructs a client
+`entrove.Entrove`, `entrove.AsyncEntrove` and `entrove.redaction.AsyncRedactingEntrove` are swapped for factories that return a fake, so a block that constructs a client
 gets one. Each block runs on its own, with the names the README leaves to the reader's own code (`client`, `activities`,
 `my_agent`, ...) defined in `reader_names`. A block with a top-level `await` runs on an event loop.
 """
@@ -18,6 +18,7 @@ import pytest
 from conftest import intent, workflow_prompt
 
 import entrove
+import entrove.redaction
 from entrove import Activity, ActivityRequest, EntroveClient, ToolDefinition
 from entrove.testing import AsyncFakeEntrove, FakeEntrove
 
@@ -60,6 +61,7 @@ def test_readme_example(source: str, line: int, monkeypatch: pytest.MonkeyPatch)
     client = FakeEntrove(intents=[intent()], workflows={intent().id: workflow_prompt()})
     monkeypatch.setattr(entrove, "Entrove", lambda **_: client)
     monkeypatch.setattr(entrove, "AsyncEntrove", lambda **_: AsyncFakeEntrove())
+    monkeypatch.setattr(entrove.redaction, "AsyncRedactingEntrove", lambda **_: AsyncFakeEntrove())
     # Leading newlines make tracebacks point at the README's own line numbers.
     code = compile("\n" * (line - 1) + source, README, "exec", flags=ast.PyCF_ALLOW_TOP_LEVEL_AWAIT)
     pending = eval(code, reader_names(client))  # a coroutine if the block awaits, else None

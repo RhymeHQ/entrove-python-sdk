@@ -1,0 +1,142 @@
+[
+  {
+    "input": "Reply to jane.doe+cards@example.co.uk today",
+    "expected": "Reply to [email] today"
+  },
+  {
+    "input": "From: J. Doe <j.doe@mail.example.com>",
+    "expected": "From: J. Doe <[email]>"
+  },
+  {
+    "input": "Call +44 7700 900123 back",
+    "expected": "Call [phone] back"
+  },
+  {
+    "input": "Call +4915112345678",
+    "expected": "Call [phone]"
+  },
+  {
+    "input": "Call (555) 123-4567 or 555.123.4567",
+    "expected": "Call [phone] or [phone]"
+  },
+  {
+    "input": "Mobile 07700 900123",
+    "expected": "Mobile [phone]"
+  },
+  {
+    "input": "Card 4111 1111 1111 1111 declined",
+    "expected": "Card [card] declined"
+  },
+  {
+    "input": "Card 5555555555554444",
+    "expected": "Card [card]"
+  },
+  {
+    "input": "Card 4111-1111-1111-1111 expired",
+    "expected": "Card [card] expired"
+  },
+  {
+    "input": "Refund to DE89 3704 0044 0532 0130 00 please",
+    "expected": "Refund to [iban] please"
+  },
+  {
+    "input": "IBAN GB82WEST12345698765432",
+    "expected": "IBAN [iban]"
+  },
+  {
+    "input": "Write to support@example.com or +1 555 123 4567, card 4111111111111111, IBAN GB82WEST12345698765432.",
+    "expected": "Write to [email] or [phone], card [card], IBAN [iban]."
+  },
+  {
+    "input": "Ticket 4111111111111112",
+    "expected": "Ticket 4111111111111112"
+  },
+  {
+    "input": "Ticket 186415",
+    "expected": "Ticket 186415"
+  },
+  {
+    "input": "Order O-100045821 and ORD-2026-000123",
+    "expected": "Order O-100045821 and ORD-2026-000123"
+  },
+  {
+    "input": "Placed 2026-11-02, due 02/12/2026",
+    "expected": "Placed 2026-11-02, due 02/12/2026"
+  },
+  {
+    "input": "2026-11-02T09:14:32Z",
+    "expected": "2026-11-02T09:14:32Z"
+  },
+  {
+    "input": "1731830400000",
+    "expected": "1731830400000"
+  },
+  {
+    "input": "Amount €1,250.00, version v2.14.3",
+    "expected": "Amount €1,250.00, version v2.14.3"
+  },
+  {
+    "input": "SKU AB12 CDEF GHIJ KL",
+    "expected": "SKU AB12 CDEF GHIJ KL"
+  },
+  {
+    "input": "assigned to @support-team",
+    "expected": "assigned to @support-team"
+  },
+  {
+    "input": "Contact [email] or [phone], card [card], iban [iban]; [name] at [address], [dob], [id], [url], [ip]",
+    "expected": "Contact [email] or [phone], card [card], iban [iban]; [name] at [address], [dob], [id], [url], [ip]"
+  },
+  {
+    "input": "Contact jane.doe@example.com today",
+    "expected": "Contact [email] today"
+  },
+  {
+    "input": "Write to JANE+refunds@mail.example.co.uk.",
+    "expected": "Write to [email]."
+  },
+  {
+    "input": "Call +44 7700 900123 now",
+    "expected": "Call [phone] now"
+  },
+  {
+    "input": "Call (415) 555-0132 after 5pm",
+    "expected": "Call [phone] after 5pm"
+  },
+  {
+    "input": "Ring 020 7946 0958",
+    "expected": "Ring [phone]"
+  },
+  {
+    "input": "Card 4111 1111 1111 1111 was refunded",
+    "expected": "Card [card] was refunded"
+  },
+  {
+    "input": "Card 5555-5555-5555-4444",
+    "expected": "Card [card]"
+  },
+  {
+    "input": "IBAN GB82 WEST 1234 5698 7654 32",
+    "expected": "IBAN [iban]"
+  },
+  {
+    "input": "Paid from DE89370400440532013000.",
+    "expected": "Paid from [iban]."
+  },
+  {
+    "input": "Ticket 4111111111111112 is open",
+    "expected": "Ticket 4111111111111112 is open"
+  },
+  {
+    "input": "Order ORD-889214 shipped",
+    "expected": "Order ORD-889214 shipped"
+  },
+  {
+    "input": "Delivered on 2026-11-30, refunded 30/11/2026",
+    "expected": "Delivered on 2026-11-30, refunded 30/11/2026"
+  },
+  {
+    "input": "Hi [name], we refunded [card] to [iban]. Reply to [email] or call [phone]. See [url] or [address], [dob], [ip], [id].",
+    "expected": "Hi [name], we refunded [card] to [iban]. Reply to [email] or call [phone]. See [url] or [address], [dob], [ip], [id]."
+  }
+]

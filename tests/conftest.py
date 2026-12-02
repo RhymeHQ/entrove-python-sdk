@@ -158,9 +158,16 @@ def sleeps() -> list[float]:
     return []
 
 
+@pytest.fixture
+def client_classes() -> tuple[type[Entrove], type[AsyncEntrove]]:
+    """The clients `make_client` builds; tests/redaction overrides it with the redacting ones."""
+    return Entrove, AsyncEntrove
+
+
 @pytest.fixture(params=["sync", "async"])
-def make_client(request, sleeps):
+def make_client(request, sleeps, client_classes):
     """Builds a `Entrove`, or an `AsyncEntrove` wrapped in `Blocking`, over a scripted transport."""
+    sync_class, async_class = client_classes
 
     async def async_sleep(delay: float) -> None:
         sleeps.append(delay)
@@ -173,11 +180,11 @@ def make_client(request, sleeps):
         mock = httpx2.MockTransport(transport)
         if request.param == "sync":
             http = httpx2.Client(transport=mock)
-            return Entrove(
+            return sync_class(
                 api_key=API_KEY, base_url=BASE_URL, http_client=http, sleep=sleeps.append, **kwargs
             ), transport
         http = httpx2.AsyncClient(transport=mock)
-        client = AsyncEntrove(api_key=API_KEY, base_url=BASE_URL, http_client=http, sleep=async_sleep, **kwargs)
+        client = async_class(api_key=API_KEY, base_url=BASE_URL, http_client=http, sleep=async_sleep, **kwargs)
         return Blocking(client, runner), transport
 
     return _make
