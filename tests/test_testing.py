@@ -1,7 +1,7 @@
 from __future__ import annotations
 
 import asyncio
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 
 import pytest
 from conftest import intent, workflow_prompt
@@ -79,6 +79,31 @@ def test_fake_get_activity_raises_not_found_and_rejected_items_are_not_stored():
     with pytest.raises(NotFoundError) as exc:
         fake.get_activity("t1")
     assert exc.value.code == "activity_not_found"
+
+
+@pytest.mark.parametrize(
+    ("before", "age", "result"),
+    [
+        (None, None, "claimed"),
+        ("pending", timedelta(seconds=299), "held"),
+        ("pending", timedelta(seconds=300), "claimed"),
+        ("failed", timedelta(0), "claimed"),
+        ("no_action", timedelta(0), "finished"),
+    ],
+    ids=["new", "held", "takeover-after-expiry", "failed", "finished"],
+)
+def test_fake_claim_follows_the_lease_rule(before, age, result):
+    now = T0
+    fake = FakeEntrove(clock=lambda: now)
+    if before is not None:
+        fake.post_activity({"externalId": "t1", "status": before})
+        now = T0 + age
+    claim = fake.claim_activity("t1", lease_seconds=300, mode="shadow")
+    assert claim.result == result
+    status, updated_at = ("pending", now) if result == "claimed" else (before, T0)
+    assert (claim.activity.status, claim.activity.updated_at) == (status, updated_at)
+    assert fake.get_activity("t1").updated_at == updated_at
+    assert fake.claims == [{"externalId": "t1", "leaseSeconds": 300, "mode": "shadow"}]
 
 
 def test_fake_returns_a_scripted_result_once():

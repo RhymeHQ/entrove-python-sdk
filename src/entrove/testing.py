@@ -2,8 +2,8 @@
 activities and runs workflows.
 
 The fakes build each request body exactly as the real clients do and record it. Posts upsert by `externalId` as the
-API does (`created`, `updated`, or `stale` for a `pending` or `failed` after a final status), so `get_activity` can serve
-the status and `updatedAt` an agent claims a ticket by. Nothing else is modelled: no other field is stored or merged,
+API does (`created`, `updated`, or `stale` for a `pending` or `failed` after a final status), and `claim_activity`
+follows the API's lease rule against the same store and `clock`. Nothing else is modelled: no other field is stored or merged,
 `search_intents` returns all of `intents`, and `get_workflow` returns the `workflows` entry as is (it doesn't map tools).
 """
 
@@ -12,7 +12,7 @@ from __future__ import annotations
 import itertools
 import uuid
 from collections.abc import Callable, Iterable, Mapping
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from typing import Any
 
 from ._base_client import (
@@ -21,6 +21,7 @@ from ._base_client import (
     ToolInput,
     activity_path,
     activity_payloads,
+    claim_request,
     intent_search_body,
     only_result,
     workflow_request,
@@ -30,7 +31,9 @@ from ._post_all import apost_all, post_all
 from .types import (
     MAX_BATCH,
     ActivityBatchResult,
+    ActivityClaim,
     ActivityMode,
+    ActivityModeName,
     ActivityResult,
     ActivityStatus,
     BatchCounts,
@@ -74,7 +77,9 @@ class _Recorder:
         self.intents = list(intents)
         # What `get_workflow` returns, by intent id; an id not here raises `NotFoundError` (`intent_not_found`).
         self.workflows = dict(workflows or {})
-        # The activities posted so far, by `externalId`, as `get_activity` returns them (apart from `request_id`).
+        # One entry per `claim_activity` call: the external id (`externalId`) and the body as sent, in API names.
+        self.claims: list[dict[str, Any]] = []
+        # The activities posted or claimed so far, by `externalId`, as `get_activity` returns them (apart from `request_id`).
         self.activities: dict[str, StoredActivity] = {}
         # Stamps `updated_at` (and `occurred_at` when a new activity has none); pass your own to age a claim.
         self.clock = clock
@@ -167,6 +172,42 @@ class _Recorder:
             index=index, external_id=external_id, result=result, activity_id=stored.id, resolved=ResolvedLinks()
         )
 
+    def _claim(
+        self,
+        external_id: str,
+        lease_seconds: int,
+        mode: ActivityMode | ActivityModeName | None,
+        occurred_at: datetime | None,
+    ) -> ActivityClaim:
+        self._raise_pending_error()
+        _, body = claim_request(external_id, lease_seconds, mode, occurred_at)
+        self.claims.append({"externalId": external_id, **body})
+        now = self.clock()
+        stored = self.activities.get(external_id)
+        if stored is None:
+            stored = StoredActivity(
+                request_id="",
+                id=str(uuid.uuid4()),
+                external_id=external_id,
+                status=ActivityStatus.PENDING,
+                mode=ActivityMode(mode or ActivityMode.LIVE),
+                occurred_at=occurred_at or now,
+                updated_at=now,
+            )
+            result = "claimed"
+        elif stored.status in _FINAL:
+            result = "finished"
+        elif stored.status == ActivityStatus.PENDING and now - stored.updated_at < timedelta(seconds=lease_seconds):
+            result = "held"
+        else:
+            stored = stored.model_copy(update={"status": ActivityStatus.PENDING, "updated_at": now})
+            result = "claimed"
+        self.activities[external_id] = stored
+        request_id = self._request_id()
+        return ActivityClaim(
+            request_id=request_id, result=result, activity=stored.model_copy(update={"request_id": request_id})
+        )
+
     def _get_activity(self, external_id: str) -> StoredActivity:
         self._raise_pending_error()
         activity_path(external_id)
@@ -211,7 +252,7 @@ class _Recorder:
 
 
 class FakeEntrove(_Recorder):
-    """Recording `Entrove`: see `batches`, `posted`, `me_calls`, `intent_searches` and `workflow_requests`.
+    """Recording `Entrove`: see `batches`, `posted`, `claims`, `me_calls`, `intent_searches` and `workflow_requests`.
 
     Seed `activities`, script responses with `intents` and `workflows`, and the next call with `error`, `result` or
     `intent_search_result`.
@@ -241,6 +282,16 @@ class FakeEntrove(_Recorder):
     def get_activity(self, external_id: str) -> StoredActivity:
         return self._get_activity(external_id)
 
+    def claim_activity(
+        self,
+        external_id: str,
+        *,
+        lease_seconds: int,
+        mode: ActivityMode | ActivityModeName | None = None,
+        occurred_at: datetime | None = None,
+    ) -> ActivityClaim:
+        return self._claim(external_id, lease_seconds, mode, occurred_at)
+
     def search_intents(self, summary: str, *, limit: int | None = None) -> IntentSearchResult:
         return self._search_intents(summary, limit)
 
@@ -256,7 +307,7 @@ class FakeEntrove(_Recorder):
 
 
 class AsyncFakeEntrove(_Recorder):
-    """Recording `AsyncEntrove`: see `batches`, `posted`, `me_calls`, `intent_searches` and `workflow_requests`.
+    """Recording `AsyncEntrove`: see `batches`, `posted`, `claims`, `me_calls`, `intent_searches` and `workflow_requests`.
 
     Seed `activities`, script responses with `intents` and `workflows`, and the next call with `error`, `result` or
     `intent_search_result`.
@@ -285,6 +336,16 @@ class AsyncFakeEntrove(_Recorder):
 
     async def get_activity(self, external_id: str) -> StoredActivity:
         return self._get_activity(external_id)
+
+    async def claim_activity(
+        self,
+        external_id: str,
+        *,
+        lease_seconds: int,
+        mode: ActivityMode | ActivityModeName | None = None,
+        occurred_at: datetime | None = None,
+    ) -> ActivityClaim:
+        return self._claim(external_id, lease_seconds, mode, occurred_at)
 
     async def search_intents(self, summary: str, *, limit: int | None = None) -> IntentSearchResult:
         return self._search_intents(summary, limit)

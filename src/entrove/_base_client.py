@@ -9,6 +9,7 @@ import random
 import warnings
 from collections import Counter
 from collections.abc import Iterable, Mapping
+from datetime import datetime
 from importlib.metadata import PackageNotFoundError, version
 from typing import Any
 from urllib.parse import quote, urlparse
@@ -31,7 +32,11 @@ from .types import (
     MAX_TOOLS,
     Activity,
     ActivityBatchResult,
+    ActivityClaim,
+    ActivityMode,
+    ActivityModeName,
     ActivityResult,
+    ClaimRequest,
     ItemError,
     StoredActivity,
     ToolDefinition,
@@ -136,6 +141,25 @@ def parse_stored_activity(data: Any, path: str) -> StoredActivity:
     if isinstance(data, dict) and isinstance(data.get("activity"), dict):
         data = {**data["activity"], "requestId": data.get("requestId")}
     return parse_body(StoredActivity, data, "GET", path)
+
+
+def claim_request(
+    external_id: str, lease_seconds: int, mode: ActivityMode | ActivityModeName | None, occurred_at: datetime | None
+) -> tuple[str, dict[str, Any]]:
+    """The path and JSON body for `POST /activities/{externalId}/claim`, checking the arguments."""
+    fields: dict[str, Any] = {"lease_seconds": lease_seconds}
+    if mode is not None:
+        fields["mode"] = mode
+    if occurred_at is not None:
+        fields["occurred_at"] = occurred_at
+    return f"{activity_path(external_id)}/claim", ClaimRequest(**fields).to_api()
+
+
+def parse_activity_claim(data: Any, path: str) -> ActivityClaim:
+    """Parse a claim body, giving its `activity` the response's `requestId` as `get_activity` does."""
+    if isinstance(data, dict) and isinstance(data.get("activity"), dict):
+        data = {**data, "activity": {**data["activity"], "requestId": data.get("requestId")}}
+    return parse_body(ActivityClaim, data, "POST", path)
 
 
 def _is_local(host: str | None) -> bool:

@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import time
 from collections.abc import Callable, Iterable
+from datetime import datetime
 from typing import Any, Protocol
 
 import httpx2
@@ -15,9 +16,11 @@ from ._base_client import (
     ToolInput,
     activity_path,
     activity_payloads,
+    claim_request,
     intent_search_body,
     json_body,
     only_result,
+    parse_activity_claim,
     parse_body,
     parse_stored_activity,
     status_error,
@@ -28,6 +31,9 @@ from ._post_all import post_all
 from .types import (
     MAX_BATCH,
     ActivityBatchResult,
+    ActivityClaim,
+    ActivityMode,
+    ActivityModeName,
     ActivityResult,
     IntentSearchResult,
     Me,
@@ -49,6 +55,15 @@ class EntroveClient(Protocol):
     def post_all(self, activities: Iterable[ActivityInput], *, max_items: int = MAX_BATCH) -> PostAllResult: ...
 
     def get_activity(self, external_id: str) -> StoredActivity: ...
+
+    def claim_activity(
+        self,
+        external_id: str,
+        *,
+        lease_seconds: int,
+        mode: ActivityMode | ActivityModeName | None = None,
+        occurred_at: datetime | None = None,
+    ) -> ActivityClaim: ...
 
     def search_intents(self, summary: str, *, limit: int | None = None) -> IntentSearchResult: ...
 
@@ -119,6 +134,22 @@ class Entrove(BaseClient):
         """
         path = activity_path(external_id)
         return parse_stored_activity(self._request("GET", path), path)
+
+    def claim_activity(
+        self,
+        external_id: str,
+        *,
+        lease_seconds: int,
+        mode: ActivityMode | ActivityModeName | None = None,
+        occurred_at: datetime | None = None,
+    ) -> ActivityClaim:
+        """Atomically take the turn as a `pending` activity, unless another worker's lease is fresh or it finished.
+
+        Run the turn only when `result` is `claimed`, then post its final status. `mode` and `occurred_at` are used only
+        if the activity is new.
+        """
+        path, body = claim_request(external_id, lease_seconds, mode, occurred_at)
+        return parse_activity_claim(self._request("POST", path, body), path)
 
     def search_intents(self, summary: str, *, limit: int | None = None) -> IntentSearchResult:
         """The intents to choose from for a request summary (`workflows:read`).

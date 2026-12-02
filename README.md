@@ -130,37 +130,22 @@ A server without `input_text` ignores it with an `unknown_field` warning.
 
 ### Claiming a ticket
 
-When several workers can pick up the same ticket turn, use its activity as a lease: the worker that posts `pending` first owns the turn until it posts a final status, and a `pending` that hasn't been written for a while is taken to be abandoned. Read the activity before you post, since your own `pending` post updates `updated_at`:
+When several workers can pick up the same ticket turn, claim it first. `claim_activity` atomically makes the activity `pending` with a lease, unless another worker's lease is still fresh or the turn has finished. Run the turn only on `claimed`, then finish with a normal post:
 
 ```python
-from datetime import UTC, datetime, timedelta
+from entrove import Activity
 
-from entrove import Activity, EntroveClient, NotFoundError
-
-LEASE = timedelta(minutes=5)  # longer than a turn takes, or post `pending` again to renew it
-
-
-def claim(client: EntroveClient, external_id: str) -> bool:
-    """True if this worker should run the turn."""
-    try:
-        current = client.get_activity(external_id)
-    except NotFoundError:
-        current = None
-    if current and current.status == "pending" and datetime.now(UTC) - current.updated_at < LEASE:
-        return False  # another worker holds it
-    result = client.post_activity(Activity(external_id=external_id, status="pending"))
-    if current is None:
-        return result.result == "created"  # "updated": another worker posted first
-    return result.result == "updated"  # "stale": already done, handed over or no_action
-
-
-if claim(client, "zendesk:4822:1"):
-    ...  # run the turn, then post its final status
+claim = client.claim_activity("zendesk:4822:1", lease_seconds=300)  # longer than a turn takes
+if claim.result == "claimed":
+    run_turn()
+    client.post_activity(Activity(external_id="zendesk:4822:1", status="done"))
 ```
 
-- `created` means the turn is yours. `stale` means it already finished, so skip it.
-- An existing `pending` with a fresh `updated_at` means another worker has it. An older `pending`, or a `failed`, is yours to retry.
-- Two workers can still both take over the same expired lease, so make the turn safe to run twice, or keep the lease well above how long a turn takes.
+- `claimed`: the turn is yours. The activity was new, `failed`, or `pending` with an `updated_at` older than the lease. It is now `pending` with `updated_at` set to now.
+- `held`: another worker's `pending` is within its lease. Nothing changes.
+- `finished`: the activity is `done`, `handed_over` or `no_action`. Nothing changes.
+
+`mode=` and `occurred_at=` set those fields when the claim creates the activity, as on a post. If a claim's response is lost and the client [retries](#errors-and-retries) it, the retry can answer `held` for your own lease; the turn then runs once the lease expires. To renew a lease during a long turn, post `pending` again. `claim.activity` is the activity after the claim, the same as `get_activity` returns.
 
 ### Batching
 
@@ -282,7 +267,7 @@ API, network and configuration errors raise a subclass of `entrove.EntroveError`
 
 Every `APIStatusError` carries `.status_code`, `.code` and `.request_id`. Quote the request id when reporting a problem.
 
-The client retries connection errors, timeouts, 5xx responses and `rate_limited` up to `max_retries` times (default 2). It honours `Retry-After` up to 60 seconds and backs off with jitter otherwise. It never retries `quota_exceeded` or other 4xx errors. Retrying is safe: activities upsert by `external_id`, and `get_activity`, `search_intents` and `get_workflow` change nothing.
+The client retries connection errors, timeouts, 5xx responses and `rate_limited` up to `max_retries` times (default 2). It honours `Retry-After` up to 60 seconds and backs off with jitter otherwise. It never retries `quota_exceeded` or other 4xx errors. Retrying is safe: activities upsert by `external_id`, a repeated claim can't take a turn twice, and `get_activity`, `search_intents` and `get_workflow` change nothing.
 
 ```python
 from entrove import Entrove
@@ -307,7 +292,7 @@ assert len(fake.batches) == 1  # one entry per post call
 
 Set `fake.error` to an exception to make the next call raise it, or `fake.result` to an `ActivityBatchResult` to make the next post return it without storing anything (to test how your code handles rejected items, say). `fake.me_calls` counts `me()` calls.
 
-To test a [claim](#claiming-a-ticket), post the other worker's `pending` to the fake first. `updated_at` comes from `fake.clock`, so you can age the lease:
+`claim_activity` follows the same lease rule against `fake.activities`, with `updated_at` from `fake.clock`, and `fake.claims` records each body sent. To test that your agent skips a turn another worker holds, post that worker's `pending` first; to test a takeover, post it with the clock set back:
 
 ```python
 from datetime import UTC, datetime, timedelta
@@ -315,12 +300,13 @@ from datetime import UTC, datetime, timedelta
 from entrove.testing import FakeEntrove
 
 fake = FakeEntrove()
-fake.post_activity({"externalId": "zendesk:4822:1", "status": "pending"})  # another worker claims the turn
-assert not claim(fake, "zendesk:4822:1")
+fake.post_activity({"externalId": "zendesk:4822:1", "status": "pending"})  # another worker holds the turn
+assert fake.claim_activity("zendesk:4822:1", lease_seconds=300).result == "held"
 
 fake.clock = lambda: datetime.now(UTC) - timedelta(minutes=10)
 fake.post_activity({"externalId": "zendesk:4823:1", "status": "pending"})  # a claim abandoned 10 minutes ago
-assert claim(fake, "zendesk:4823:1")
+fake.clock = lambda: datetime.now(UTC)
+assert fake.claim_activity("zendesk:4823:1", lease_seconds=300).result == "claimed"
 ```
 
 Type your own code against the `EntroveClient` protocol (or `AsyncEntroveClient`), so it accepts either the real client or the fake:

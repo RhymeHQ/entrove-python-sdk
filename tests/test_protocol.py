@@ -15,12 +15,14 @@ _async_fake: AsyncEntroveClient = AsyncFakeEntrove()
 
 
 def _report(client: EntroveClient) -> str:
-    client.post_activity({"externalId": "t1", "status": "done", "action": "reply"})
+    if client.claim_activity("t1", lease_seconds=60).result == "claimed":
+        client.post_activity({"externalId": "t1", "status": "done", "action": "reply"})
     return client.get_activity("t1").status
 
 
 async def _async_report(client: AsyncEntroveClient) -> str:
-    await client.post_activity({"externalId": "t1", "status": "done", "action": "reply"})
+    if (await client.claim_activity("t1", lease_seconds=60)).result == "claimed":
+        await client.post_activity({"externalId": "t1", "status": "done", "action": "reply"})
     return (await client.get_activity("t1")).status
 
 

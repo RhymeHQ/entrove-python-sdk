@@ -52,16 +52,8 @@ def reader_names(client: FakeEntrove) -> dict[str, Any]:
         "classify": lambda intents: intents[0],
         "run_agent": lambda prompt, tools: workflow_prompt().graph.entry_step,
         "saved_json": workflow_prompt().model_dump_json(),
-        "claim": lambda client, external_id: defined_in_readme("claim")(client, external_id),
+        "run_turn": lambda: None,
     }
-
-
-def defined_in_readme(name: str) -> Any:
-    """A function one README block defines, for a later block that uses it (run against a throwaway fake)."""
-    ((source, _),) = [p.values for p in blocks() if f"\ndef {name}(" in p.values[0]]
-    names = reader_names(FakeEntrove())
-    exec(source, names)
-    return names[name]
 
 
 @pytest.mark.parametrize(("source", "line"), blocks())

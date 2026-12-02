@@ -20,6 +20,7 @@ MAX_INTENT_RESULTS = 100
 MAX_SUMMARY_LENGTH = 2000
 MAX_TOOL_DESCRIPTION_LENGTH = 2000
 MAX_TOOL_PARAMETERS_BYTES = 16 * 1024
+MAX_LEASE_SECONDS = 86_400
 # The server stores integers as Postgres `integer`.
 INT32_MAX = 2**31 - 1
 
@@ -281,6 +282,29 @@ class StoredActivity(_Response):
     mode: ActivityMode | None = None
     occurred_at: datetime
     updated_at: datetime
+
+
+class ClaimRequest(_Request):
+    """The body for `POST /activities/{externalId}/claim`; `mode` and `occurred_at` apply only to a new activity."""
+
+    lease_seconds: int = Field(ge=1, le=MAX_LEASE_SECONDS)
+    mode: ActivityMode | ActivityModeName | None = None
+    occurred_at: AwareDatetime | None = None
+
+    _reject_null = _not_null("mode", "occurred_at")
+
+
+class ActivityClaim(_Response):
+    """What `claim_activity` did. Run the turn only on `claimed`.
+
+    `claimed`: the activity was new, `failed`, or `pending` for longer than the lease; it is now `pending`, yours, with a
+    fresh `updated_at`. `held`: another worker's lease is still fresh. `finished`: it is done, handed over or no_action.
+    `activity` is the activity after the claim.
+    """
+
+    request_id: str
+    result: Literal["claimed", "held", "finished"]
+    activity: StoredActivity
 
 
 @dataclass(frozen=True)
