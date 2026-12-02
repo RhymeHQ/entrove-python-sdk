@@ -402,8 +402,9 @@ class WorkflowEdge(_Response):
 class WorkflowStep(_Response):
     """One step of the graph; `next` is empty on a step that finishes.
 
-    `handover` is set where the agent must stop and escalate: `"human_step"` (a person does it, `handover_roles` says
-    who) or `"tool_missing"` (no offered tool fits, `missing_action` says what it can't do).
+    `handover` is set where the agent must stop and escalate: `"human_step"` (a review step, `mode == "review"`, that
+    needs a person; `handover_roles` says who) or `"tool_missing"` (no offered tool fits, `missing_action` says what it
+    can't do). `executor` is who does the step today and is informational: it never causes a hand-over.
     """
 
     key: str

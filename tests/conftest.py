@@ -99,7 +99,7 @@ def workflow_body() -> dict[str, Any]:
         "prompt": "# Gift card not received",
         "promptFormat": "markdown",
         "promptVersion": "v1",
-        "mappingVersion": "m2",
+        "mappingVersion": "m1",
         "tools": ["get_order"],
         "graph": {
             "entryStep": "find-order",
@@ -132,7 +132,7 @@ def workflow_body() -> dict[str, Any]:
                     "position": 2,
                     "description": "Reissue the card",
                     "executor": "human",
-                    "mode": None,
+                    "mode": "review",
                     "stage": None,
                     "systems": [],
                     "rules": [],
