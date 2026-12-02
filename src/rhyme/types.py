@@ -182,6 +182,8 @@ class Activity(_Request):
     outcome: str | None = None
     escalation_reason: str | None = None
     output: str | None = None
+    # The requester's message(s) this turn answered, PII-redacted by the agent before sending; the Evaluator shows it.
+    input_text: str | None = None
     duration_ms: int | None = Field(default=None, ge=0, le=INT32_MAX)
     references: list[Reference] | None = Field(default=None, max_length=20)
     usage: list[ModelUsage] | None = Field(default=None, max_length=20)

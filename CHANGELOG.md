@@ -7,6 +7,7 @@
 - New types: `ToolDefinition` for the tools an agent offers (`description` and `parameters` optional); `IntentSearchResult`, `Intent` and `IntentWorkflow` (the published `key` and `version` serving an intent); `WorkflowPrompt`, whose `workflow_ref()` links an activity to the version that ran, with its `WorkflowVersion` (`published`, or `superseded` when pinned), `WorkflowGraph`, `WorkflowStep` (with `handover_roles` and `missing_action`), `AgentRule`, `StepRule` and related models. New constants `WORKFLOW_TIMEOUT`, `MAX_INTENT_RESULTS` and `MAX_TOOLS`.
 - `ConflictError` for a 409, such as `workflow_not_published`.
 - `FakeRhyme` and `AsyncFakeRhyme` take `intents=` and `workflows=`, record `intent_searches` and `workflow_requests`, and return `intent_search_result` from the next search if set. They also work in `with` / `async with` blocks, as the clients do.
+- New activity field `input_text`: the requester's message(s) the turn answered, PII-redacted by the agent, for review in the Evaluator. Clear it with `None`.
 - Breaking for third-party implementations of `RhymeClient` and `AsyncRhymeClient`: the protocols gain `search_intents` and `get_workflow`.
 
 ## 0.1.2 (2026-11-13)
