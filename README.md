@@ -290,7 +290,16 @@ from pydantic_ai.models import Model
 from pydantic_ai.usage import UsageLimits
 
 from entrove import Activity, AsyncEntrove, AsyncEntroveClient, StepRef, ToolCall
-from entrove.engine import AgentProfile, Check, ExecutionPlan, ToolCallRecord, ToolKind, ToolRegistry, run_turn, stop_turn
+from entrove.engine import (
+    AgentProfile,
+    Check,
+    ExecutionPlan,
+    ToolCallRecord,
+    ToolKind,
+    ToolRegistry,
+    run_turn,
+    stop_turn,
+)
 
 
 @dataclass
