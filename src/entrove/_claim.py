@@ -3,12 +3,14 @@
 from __future__ import annotations
 
 import logging
+import uuid
 from collections.abc import AsyncIterator, Iterator, Mapping
 from contextlib import asynccontextmanager, contextmanager
 from datetime import datetime
 from typing import TYPE_CHECKING, Any
 
 from ._base_client import ActivityInput, activity_payload
+from ._exceptions import ClaimLost
 from .types import ActivityClaim, ActivityMode, ActivityModeName, ActivityResult, StoredActivity
 
 if TYPE_CHECKING:
@@ -19,9 +21,20 @@ logger = logging.getLogger("entrove")
 
 
 class _ClaimHandle:
-    def __init__(self, external_id: str, mode: ActivityMode | ActivityModeName | None, claim: ActivityClaim) -> None:
+    def __init__(
+        self,
+        external_id: str,
+        lease_seconds: int,
+        mode: ActivityMode | ActivityModeName | None,
+        token: str,
+        claim: ActivityClaim,
+    ) -> None:
         self.external_id = external_id
+        self._lease_seconds = lease_seconds
+        # The lease's claim token: kept off the public surface so it can't leak into logs or another worker.
+        self._token = token
         self._claim = claim
+        self._lost = False
         # The stored mode wins: the server sets it once, when the activity is created.
         chosen = claim.activity.mode if claim.activity.mode is not None else mode
         self._mode = None if chosen is None else str(chosen)
@@ -42,6 +55,28 @@ class _ClaimHandle:
         """True only if this worker claimed the turn: run it only then."""
         return self._claim.result == "claimed"
 
+    def __repr__(self) -> str:
+        return f"{type(self).__name__}(external_id={self.external_id!r}, result={self.result!r})"
+
+    def _check_open(self, action: str) -> None:
+        if not self.ok:
+            raise RuntimeError(f"cannot {action} a claim that came back {self.result!r}")
+        if self._lost:
+            raise RuntimeError(f"cannot {action} a lost claim")
+        if self._finished:
+            raise RuntimeError(f"cannot {action} a finished claim")
+
+    def _renew_args(self) -> dict[str, Any]:
+        self._check_open("renew")
+        return {"lease_seconds": self._lease_seconds, "claim_token": self._token}
+
+    def _after_renew(self, claim: ActivityClaim) -> ActivityClaim:
+        if claim.result != "claimed":
+            self._lost = True
+            raise ClaimLost(self.external_id, claim.result)
+        self._claim = claim
+        return claim
+
     def _status_item(self, status: str) -> dict[str, Any]:
         item: dict[str, Any] = {"externalId": self.external_id, "status": status}
         if self._mode is not None:
@@ -49,10 +84,7 @@ class _ClaimHandle:
         return item
 
     def _finish_item(self, activity: ActivityInput) -> dict[str, Any]:
-        if not self.ok:
-            raise RuntimeError(f"cannot finish a claim that came back {self.result!r}")
-        if self._finished:
-            raise RuntimeError("this claim is already finished")
+        self._check_open("finish")
         if isinstance(activity, Mapping):
             activity = {"externalId": self.external_id, **activity}
         item = activity_payload(activity)
@@ -66,14 +98,15 @@ class _ClaimHandle:
         return result
 
     def _needs_failed_post(self) -> bool:
-        return self.ok and not self._finished
+        # After a lost claim the activity is another worker's, so posting `failed` would clobber its lease.
+        return self.ok and not self._finished and not self._lost
 
 
 class Claim(_ClaimHandle):
     """The handle `Entrove.claim()` yields: run the turn only if `ok`, then `finish()` it."""
 
-    def __init__(self, client: EntroveClient, external_id: str, mode: Any, claim: ActivityClaim) -> None:
-        super().__init__(external_id, mode, claim)
+    def __init__(self, client: EntroveClient, *args: Any) -> None:
+        super().__init__(*args)
         self._client = client
 
     def finish(self, activity: ActivityInput) -> ActivityResult:
@@ -81,16 +114,19 @@ class Claim(_ClaimHandle):
         item = self._finish_item(activity)
         return self._after_finish(self._client.post_activity(item))
 
-    def renew(self) -> ActivityResult:
-        """Post `pending` again, restarting the lease for a long turn."""
-        return self._client.post_activity(self._status_item("pending"))
+    def renew(self) -> ActivityClaim:
+        """Claim the turn again under this claim's token, restarting the lease; raises `ClaimLost` if it was taken over.
+
+        Also a cheap check before a write outside Entrove, such as replying to the customer.
+        """
+        return self._after_renew(self._client.claim_activity(self.external_id, **self._renew_args()))
 
 
 class AsyncClaim(_ClaimHandle):
     """The handle `AsyncEntrove.claim()` yields: run the turn only if `ok`, then `await finish()` it."""
 
-    def __init__(self, client: AsyncEntroveClient, external_id: str, mode: Any, claim: ActivityClaim) -> None:
-        super().__init__(external_id, mode, claim)
+    def __init__(self, client: AsyncEntroveClient, *args: Any) -> None:
+        super().__init__(*args)
         self._client = client
 
     async def finish(self, activity: ActivityInput) -> ActivityResult:
@@ -98,9 +134,12 @@ class AsyncClaim(_ClaimHandle):
         item = self._finish_item(activity)
         return self._after_finish(await self._client.post_activity(item))
 
-    async def renew(self) -> ActivityResult:
-        """Post `pending` again, restarting the lease for a long turn."""
-        return await self._client.post_activity(self._status_item("pending"))
+    async def renew(self) -> ActivityClaim:
+        """Claim the turn again under this claim's token, restarting the lease; raises `ClaimLost` if it was taken over.
+
+        Also a cheap check before a write outside Entrove, such as replying to the customer.
+        """
+        return self._after_renew(await self._client.claim_activity(self.external_id, **self._renew_args()))
 
 
 def _log_masked(err: BaseException) -> None:
@@ -116,8 +155,11 @@ def claim_context(
     mode: ActivityMode | ActivityModeName | None,
     occurred_at: datetime | None,
 ) -> Iterator[Claim]:
-    result = client.claim_activity(external_id, lease_seconds=lease_seconds, mode=mode, occurred_at=occurred_at)
-    handle = Claim(client, external_id, mode, result)
+    token = uuid.uuid4().hex
+    result = client.claim_activity(
+        external_id, lease_seconds=lease_seconds, mode=mode, occurred_at=occurred_at, claim_token=token
+    )
+    handle = Claim(client, external_id, lease_seconds, mode, token, result)
     try:
         yield handle
     except BaseException:
@@ -139,8 +181,11 @@ async def aclaim_context(
     mode: ActivityMode | ActivityModeName | None,
     occurred_at: datetime | None,
 ) -> AsyncIterator[AsyncClaim]:
-    result = await client.claim_activity(external_id, lease_seconds=lease_seconds, mode=mode, occurred_at=occurred_at)
-    handle = AsyncClaim(client, external_id, mode, result)
+    token = uuid.uuid4().hex
+    result = await client.claim_activity(
+        external_id, lease_seconds=lease_seconds, mode=mode, occurred_at=occurred_at, claim_token=token
+    )
+    handle = AsyncClaim(client, external_id, lease_seconds, mode, token, result)
     try:
         yield handle
     except BaseException:

@@ -13,6 +13,7 @@ from entrove import (
     ActivityRequest,
     ActivityResult,
     BatchCounts,
+    ClaimLost,
     IntentSearchResult,
     InternalServerError,
     ItemError,
@@ -176,16 +177,31 @@ def test_fake_claim_finish_posts_once_under_the_claimed_id():
     assert [p["externalId"] for p in fake.posted] == ["t1"]
 
 
-def test_fake_claim_renew_restarts_the_lease():
+def test_fake_claim_renew_reclaims_with_its_hidden_token():
     now = T0
     fake = FakeEntrove(clock=lambda: now)
     with fake.claim("t1", lease_seconds=300) as handle:
         now = T1
-        handle.renew()
-        assert fake.get_activity("t1").updated_at == T1
-        assert fake.claim_activity("t1", lease_seconds=300).result == "held"
+        assert handle.renew().result == "claimed"
+        assert handle.activity.updated_at == fake.get_activity("t1").updated_at == T1
+        assert fake.claim_activity("t1", lease_seconds=300).result == "held"  # a rival
         handle.finish({"status": "done"})
-    assert fake.posted[0] == {"externalId": "t1", "status": "pending", "mode": "live"}
+    token = fake.claims[0]["claimToken"]
+    assert fake.claims[1]["claimToken"] == token
+    assert token not in repr(handle) and all(token not in repr(getattr(handle, n)) for n in dir(handle) if n[0] != "_")
+    assert [p["status"] for p in fake.posted] == ["done"]
+
+
+def test_fake_claim_renew_after_a_takeover_raises_claim_lost():
+    now = T0
+    fake = FakeEntrove(clock=lambda: now)
+    with pytest.raises(ClaimLost) as exc:
+        with fake.claim("t1", lease_seconds=300) as handle:
+            now = T0 + timedelta(seconds=300)
+            assert fake.claim_activity("t1", lease_seconds=300).result == "claimed"  # another worker takes over
+            handle.renew()
+    assert exc.value.result == "held"
+    assert fake.posted == []  # no `failed` over the other worker's lease
 
 
 def test_async_fake_claim_marks_a_failed_turn():
