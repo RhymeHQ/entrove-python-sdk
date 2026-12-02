@@ -5,7 +5,7 @@ from datetime import UTC, datetime
 import pytest
 from pydantic import ValidationError
 
-from rhyme import (
+from entrove import (
     Activity,
     ActivityMode,
     ActivityRequest,
@@ -27,7 +27,7 @@ from rhyme import (
     WorkflowStep,
     WorkflowVersion,
 )
-from rhyme.types import INT32_MAX
+from entrove.types import INT32_MAX
 
 
 def test_workflow_one_of():

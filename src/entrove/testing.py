@@ -1,4 +1,4 @@
-"""Stand-ins for `rhyme.Rhyme` and `rhyme.AsyncRhyme` that record what would be sent, for testing code that reports
+"""Stand-ins for `entrove.Entrove` and `entrove.AsyncEntrove` that record what would be sent, for testing code that reports
 activities and runs workflows.
 
 The fakes build each request body exactly as the real clients do, record it and return a canned response. They don't
@@ -151,20 +151,20 @@ class _Recorder:
             raise err
 
 
-class FakeRhyme(_Recorder):
-    """Recording `Rhyme`: see `batches`, `posted`, `me_calls`, `intent_searches` and `workflow_requests`.
+class FakeEntrove(_Recorder):
+    """Recording `Entrove`: see `batches`, `posted`, `me_calls`, `intent_searches` and `workflow_requests`.
 
     Script responses with `intents` and `workflows`, and the next call with `error`, `result` or `intent_search_result`.
     """
 
-    def __enter__(self) -> FakeRhyme:
+    def __enter__(self) -> FakeEntrove:
         return self
 
     def __exit__(self, *exc: object) -> None:
         self.close()
 
     def close(self) -> None:
-        """Does nothing; here so the fake can stand in for `Rhyme` in a `with` block."""
+        """Does nothing; here so the fake can stand in for `Entrove` in a `with` block."""
 
     def me(self) -> Me:
         return self._me()
@@ -192,20 +192,20 @@ class FakeRhyme(_Recorder):
         return self._get_workflow(intent_id, tools, version)
 
 
-class AsyncFakeRhyme(_Recorder):
-    """Recording `AsyncRhyme`: see `batches`, `posted`, `me_calls`, `intent_searches` and `workflow_requests`.
+class AsyncFakeEntrove(_Recorder):
+    """Recording `AsyncEntrove`: see `batches`, `posted`, `me_calls`, `intent_searches` and `workflow_requests`.
 
     Script responses with `intents` and `workflows`, and the next call with `error`, `result` or `intent_search_result`.
     """
 
-    async def __aenter__(self) -> AsyncFakeRhyme:
+    async def __aenter__(self) -> AsyncFakeEntrove:
         return self
 
     async def __aexit__(self, *exc: object) -> None:
         await self.aclose()
 
     async def aclose(self) -> None:
-        """Does nothing; here so the fake can stand in for `AsyncRhyme` in an `async with` block."""
+        """Does nothing; here so the fake can stand in for `AsyncEntrove` in an `async with` block."""
 
     async def me(self) -> Me:
         return self._me()

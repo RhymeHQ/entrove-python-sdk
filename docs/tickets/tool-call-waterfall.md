@@ -26,7 +26,7 @@ All additive and optional, so existing callers are unaffected.
 A small helper so agents don't compute offsets by hand. Something like:
 
 ```python
-from rhyme import ToolTrace
+from entrove import ToolTrace
 
 trace = ToolTrace()  # starts the clock; pass started_at= to align with occurred_at
 

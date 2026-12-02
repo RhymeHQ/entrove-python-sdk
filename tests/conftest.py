@@ -9,7 +9,7 @@ from typing import Any
 import httpx2
 import pytest
 
-from rhyme import AsyncRhyme, Intent, Rhyme, WorkflowPrompt
+from entrove import AsyncEntrove, Entrove, Intent, WorkflowPrompt
 
 BASE_URL = "https://api.example.test/api/agent/v1"
 API_KEY = "rhyme_ak1_00000000_secret"
@@ -40,12 +40,12 @@ class Transport:
 
 
 class Blocking:
-    """Runs an `AsyncRhyme`'s coroutine methods to completion, so one test body covers both clients.
+    """Runs an `AsyncEntrove`'s coroutine methods to completion, so one test body covers both clients.
 
     Every call runs on the same event loop, as in real use: an `httpx2.AsyncClient` must not move between loops.
     """
 
-    def __init__(self, client: AsyncRhyme, runner: asyncio.Runner):
+    def __init__(self, client: AsyncEntrove, runner: asyncio.Runner):
         self._client = client
         self._runner = runner
 
@@ -160,7 +160,7 @@ def sleeps() -> list[float]:
 
 @pytest.fixture(params=["sync", "async"])
 def make_client(request, sleeps):
-    """Builds a `Rhyme`, or an `AsyncRhyme` wrapped in `Blocking`, over a scripted transport."""
+    """Builds a `Entrove`, or an `AsyncEntrove` wrapped in `Blocking`, over a scripted transport."""
 
     async def async_sleep(delay: float) -> None:
         sleeps.append(delay)
@@ -173,9 +173,11 @@ def make_client(request, sleeps):
         mock = httpx2.MockTransport(transport)
         if request.param == "sync":
             http = httpx2.Client(transport=mock)
-            return Rhyme(api_key=API_KEY, base_url=BASE_URL, http_client=http, sleep=sleeps.append, **kwargs), transport
+            return Entrove(
+                api_key=API_KEY, base_url=BASE_URL, http_client=http, sleep=sleeps.append, **kwargs
+            ), transport
         http = httpx2.AsyncClient(transport=mock)
-        client = AsyncRhyme(api_key=API_KEY, base_url=BASE_URL, http_client=http, sleep=async_sleep, **kwargs)
+        client = AsyncEntrove(api_key=API_KEY, base_url=BASE_URL, http_client=http, sleep=async_sleep, **kwargs)
         return Blocking(client, runner), transport
 
     return _make

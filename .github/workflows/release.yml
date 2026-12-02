@@ -22,3 +22,11 @@ jobs:
       - run: uv run pytest
       - run: uv build
       - run: uv publish --trusted-publishing always
+      # rhyme-sdk, the pre-rename package, gets one last release with v0.2.0 and is then archived. It needs
+      # entrove-sdk 0.2.0, so it goes up after it.
+      - name: Publish rhyme-sdk's last release
+        if: github.ref_name == 'v0.2.0'
+        run: |
+          test "$(uv version --short --package rhyme-sdk)" = "0.2.0"
+          uv build --package rhyme-sdk --out-dir dist-rhyme
+          uv publish --trusted-publishing always dist-rhyme/*

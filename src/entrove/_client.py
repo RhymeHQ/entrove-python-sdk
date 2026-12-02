@@ -34,8 +34,8 @@ from .types import (
 )
 
 
-class RhymeClient(Protocol):
-    """What `Rhyme` and `rhyme.testing.FakeRhyme` both provide; annotate with this to accept either."""
+class EntroveClient(Protocol):
+    """What `Entrove` and `entrove.testing.FakeEntrove` both provide; annotate with this to accept either."""
 
     def me(self) -> Me: ...
 
@@ -57,8 +57,8 @@ class RhymeClient(Protocol):
     ) -> WorkflowPrompt: ...
 
 
-class Rhyme(BaseClient):
-    """Client for the Rhyme Agent API (`GET /me`, `POST /activities`, intents and workflows)."""
+class Entrove(BaseClient):
+    """Client for the Entrove Agent API (`GET /me`, `POST /activities`, intents and workflows)."""
 
     def __init__(
         self,
@@ -75,7 +75,7 @@ class Rhyme(BaseClient):
         self._http = http_client or httpx2.Client()
         self._sleep = sleep
 
-    def __enter__(self) -> Rhyme:
+    def __enter__(self) -> Entrove:
         return self
 
     def __exit__(self, *exc: object) -> None:

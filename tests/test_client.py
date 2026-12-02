@@ -8,23 +8,23 @@ import httpx2
 import pytest
 from conftest import API_KEY, BASE_URL, batch_body, respond, workflow_body
 
-from rhyme import (
+from entrove import (
     Activity,
     ActivityRequest,
     ActivityStatus,
     APIConnectionError,
     APIStatusError,
     APITimeoutError,
-    AsyncRhyme,
+    AsyncEntrove,
     AuthenticationError,
     BadRequestError,
     ConflictError,
+    Entrove,
+    EntroveError,
     InternalServerError,
     NotFoundError,
     PermissionDeniedError,
     RateLimitError,
-    Rhyme,
-    RhymeError,
     ToolDefinition,
     WorkflowPrompt,
     WorkflowRef,
@@ -36,9 +36,9 @@ def _activity(**kwargs) -> Activity:
 
 
 def test_config_from_env(monkeypatch):
-    monkeypatch.setenv("RHYME_API_KEY", API_KEY)
-    monkeypatch.setenv("RHYME_BASE_URL", BASE_URL + "/")
-    client = Rhyme()
+    monkeypatch.setenv("ENTROVE_API_KEY", API_KEY)
+    monkeypatch.setenv("ENTROVE_BASE_URL", BASE_URL + "/")
+    client = Entrove()
     assert client.base_url == BASE_URL
 
 
@@ -51,18 +51,18 @@ def test_config_from_env(monkeypatch):
     ],
 )
 def test_config_errors(monkeypatch, kwargs, match):
-    monkeypatch.delenv("RHYME_API_KEY", raising=False)
-    monkeypatch.delenv("RHYME_BASE_URL", raising=False)
-    with pytest.raises(RhymeError, match=match):
-        Rhyme(**kwargs)
+    monkeypatch.delenv("ENTROVE_API_KEY", raising=False)
+    monkeypatch.delenv("ENTROVE_BASE_URL", raising=False)
+    with pytest.raises(EntroveError, match=match):
+        Entrove(**kwargs)
 
 
 def test_http_allowed_for_localhost():
-    assert Rhyme(api_key=API_KEY, base_url="http://localhost:8080/api/agent/v1").base_url.startswith("http://")
+    assert Entrove(api_key=API_KEY, base_url="http://localhost:8080/api/agent/v1").base_url.startswith("http://")
 
 
 def test_repr_hides_key():
-    assert API_KEY not in repr(Rhyme(api_key=API_KEY, base_url=BASE_URL))
+    assert API_KEY not in repr(Entrove(api_key=API_KEY, base_url=BASE_URL))
 
 
 def test_post_activities_sends_camel_case_and_omits_unset(make_client):
@@ -75,7 +75,7 @@ def test_post_activities_sends_camel_case_and_omits_unset(make_client):
     assert call.method == "POST"
     assert str(call.url) == f"{BASE_URL}/activities"
     assert call.headers["Authorization"] == f"Bearer {API_KEY}"
-    assert call.headers["User-Agent"].startswith("rhyme-python/")
+    assert call.headers["User-Agent"].startswith("entrove-python/")
     assert transport.body() == {
         "activities": [
             {
@@ -213,7 +213,7 @@ def test_retry_after_from_body_is_parsed_from_string_and_float(make_client, slee
 @pytest.mark.parametrize("results", [(), ("created", "created")])
 def test_post_activity_needs_exactly_one_result(make_client, results):
     client, _ = make_client(respond(200, batch_body(*results)))
-    with pytest.raises(RhymeError, match="results for 1 activity"):
+    with pytest.raises(EntroveError, match="results for 1 activity"):
         client.post_activity(_activity())
 
 
@@ -258,38 +258,38 @@ def test_redirect_not_followed(make_client):
 
 def test_non_json_success_body(make_client):
     client, _ = make_client(respond(200))
-    with pytest.raises(RhymeError, match="non-JSON"):
+    with pytest.raises(EntroveError, match="non-JSON"):
         client.me()
 
 
 def test_close_only_owned_http_client():
-    owned = Rhyme(api_key=API_KEY, base_url=BASE_URL)
+    owned = Entrove(api_key=API_KEY, base_url=BASE_URL)
     owned.close()
     assert owned._http.is_closed
 
     http = httpx2.Client()
-    with Rhyme(api_key=API_KEY, base_url=BASE_URL, http_client=http):
+    with Entrove(api_key=API_KEY, base_url=BASE_URL, http_client=http):
         pass
     assert not http.is_closed
 
 
 def test_async_close_only_owned_http_client():
     async def run() -> None:
-        owned = AsyncRhyme(api_key=API_KEY, base_url=BASE_URL)
+        owned = AsyncEntrove(api_key=API_KEY, base_url=BASE_URL)
         await owned.aclose()
         assert owned._http.is_closed
 
         http = httpx2.AsyncClient()
-        async with AsyncRhyme(api_key=API_KEY, base_url=BASE_URL, http_client=http):
+        async with AsyncEntrove(api_key=API_KEY, base_url=BASE_URL, http_client=http):
             pass
         assert not http.is_closed
 
     asyncio.run(run())
 
 
-def test_unexpected_success_body_raises_rhyme_error(make_client):
+def test_unexpected_success_body_raises_entrove_error(make_client):
     client, _ = make_client(respond(200, {"counts": "nope"}))
-    with pytest.raises(RhymeError, match="unexpected body"):
+    with pytest.raises(EntroveError, match="unexpected body"):
         client.post_activity(_activity())
 
 
@@ -307,7 +307,7 @@ def test_retry_is_logged(make_client, caplog):
         respond(500, {"code": "internal_error"}, headers={"X-Request-Id": "req_r"}),
         respond(200, batch_body("created")),
     )
-    with caplog.at_level(logging.INFO, logger="rhyme"):
+    with caplog.at_level(logging.INFO, logger="entrove"):
         client.post_activity(_activity())
     [record] = caplog.records
     assert "Retrying POST /activities" in record.getMessage() and "req_r" in record.getMessage()
@@ -353,7 +353,7 @@ def test_search_intents(make_client, strategy):
     assert call.method == "POST"
     assert str(call.url) == f"{BASE_URL}/intents/search"
     assert call.headers["Authorization"] == f"Bearer {API_KEY}"
-    assert call.headers["User-Agent"].startswith("rhyme-python/")
+    assert call.headers["User-Agent"].startswith("entrove-python/")
     assert transport.body() == {"summary": SUMMARY}
     assert result.request_id == "req_s"
     assert result.strategy == strategy
@@ -390,7 +390,7 @@ def test_search_intents_retries_when_unavailable(make_client, sleeps, caplog):
         ),
         respond(200, _intent_search_body()),
     )
-    with caplog.at_level(logging.DEBUG, logger="rhyme"):
+    with caplog.at_level(logging.DEBUG, logger="entrove"):
         assert client.search_intents(SUMMARY).total_intents == 140
     assert sleeps == [2.0]
     assert transport.body(0) == transport.body(1)

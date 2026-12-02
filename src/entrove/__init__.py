@@ -1,8 +1,8 @@
-"""Python client for the Rhyme Agent API."""
+"""Python client for the Entrove Agent API."""
 
-from ._async_client import AsyncRhyme, AsyncRhymeClient
+from ._async_client import AsyncEntrove, AsyncEntroveClient
 from ._base_client import DEFAULT_MAX_RETRIES, DEFAULT_TIMEOUT, WORKFLOW_TIMEOUT
-from ._client import Rhyme, RhymeClient
+from ._client import Entrove, EntroveClient
 from ._exceptions import (
     APIConnectionError,
     APIStatusError,
@@ -10,13 +10,13 @@ from ._exceptions import (
     AuthenticationError,
     BadRequestError,
     ConflictError,
+    EntroveError,
     InternalServerError,
     NotFoundError,
     PayloadTooLargeError,
     PermissionDeniedError,
     PostAllError,
     RateLimitError,
-    RhymeError,
     UnsupportedMediaTypeError,
 )
 from .types import (
@@ -74,13 +74,16 @@ __all__ = [
     "ActivityResult",
     "ActivityStatus",
     "AgentRule",
-    "AsyncRhyme",
-    "AsyncRhymeClient",
+    "AsyncEntrove",
+    "AsyncEntroveClient",
     "AuthenticationError",
     "BadRequestError",
     "BatchCounts",
     "ConflictError",
     "DroppedActivity",
+    "Entrove",
+    "EntroveClient",
+    "EntroveError",
     "Intent",
     "IntentRef",
     "IntentSearchResult",
@@ -98,9 +101,6 @@ __all__ = [
     "RateLimitError",
     "Reference",
     "ResolvedLinks",
-    "Rhyme",
-    "RhymeClient",
-    "RhymeError",
     "StepRef",
     "StepRule",
     "ToolCall",

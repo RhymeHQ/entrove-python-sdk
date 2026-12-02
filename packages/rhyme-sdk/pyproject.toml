@@ -1,0 +1,31 @@
+# The pre-rename package's last release (0.2.0), after which it is archived on PyPI. `pip install -U rhyme-sdk` moves
+# existing users onto `entrove-sdk`: it ships only the deprecated `rhyme` alias, and allows any later 0.x `entrove-sdk`
+# so those users can keep upgrading it. The release workflow publishes it for the v0.2.0 tag only.
+[project]
+name = "rhyme-sdk"
+version = "0.2.0"
+description = "Deprecated: renamed to entrove-sdk. Installs entrove-sdk and a `rhyme` import alias for it."
+readme = "README.md"
+license = "Apache-2.0"
+license-files = ["LICENSE"]
+authors = [{ name = "Entrove" }]
+requires-python = ">=3.12"
+dependencies = ["entrove-sdk>=0.2.0,<1"]
+classifiers = [
+    "Development Status :: 7 - Inactive",
+    "Programming Language :: Python :: 3",
+    "Typing :: Typed",
+]
+
+[project.urls]
+Homepage = "https://github.com/RhymeHQ/entrove-python-sdk"
+
+[build-system]
+requires = ["uv_build>=0.9,<0.14"]
+build-backend = "uv_build"
+
+[tool.uv.build-backend]
+module-name = "rhyme"
+
+[tool.uv.sources]
+entrove-sdk = { workspace = true }

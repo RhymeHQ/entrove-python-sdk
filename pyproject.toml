@@ -1,11 +1,11 @@
 [project]
-name = "rhyme-sdk"
+name = "entrove-sdk"
 version = "0.2.0"
-description = "Python client for the Rhyme Agent API"
+description = "Python client for the Entrove Agent API"
 readme = "README.md"
 license = "Apache-2.0"
 license-files = ["LICENSE"]
-authors = [{ name = "Rhyme" }]
+authors = [{ name = "Entrove" }]
 requires-python = ">=3.12"
 dependencies = [
     "httpx2>=2,<3",
@@ -22,22 +22,30 @@ classifiers = [
 ]
 
 [project.urls]
-Homepage = "https://github.com/RhymeHQ/rhyme-python-sdk"
-Issues = "https://github.com/RhymeHQ/rhyme-python-sdk/issues"
-Changelog = "https://github.com/RhymeHQ/rhyme-python-sdk/blob/main/CHANGELOG.md"
+Homepage = "https://github.com/RhymeHQ/entrove-python-sdk"
+Issues = "https://github.com/RhymeHQ/entrove-python-sdk/issues"
+Changelog = "https://github.com/RhymeHQ/entrove-python-sdk/blob/main/CHANGELOG.md"
 
 [build-system]
 requires = ["uv_build>=0.9,<0.14"]
 build-backend = "uv_build"
 
 [tool.uv.build-backend]
-module-name = "rhyme"
+module-name = "entrove"
+
+# packages/rhyme-sdk is the deprecated pre-rename package: a `rhyme` alias that depends on this one.
+[tool.uv.workspace]
+members = ["packages/rhyme-sdk"]
+
+[tool.uv.sources]
+rhyme-sdk = { workspace = true }
 
 [dependency-groups]
 dev = [
     "pre-commit>=4",
     "pyright>=1.1.414",
     "pytest>=8",
+    "rhyme-sdk",
     "ruff>=0.14",
 ]
 
@@ -49,12 +57,12 @@ line-length = 120
 select = ["E4", "E7", "E9", "F", "I", "UP", "B", "ANN001", "ANN201", "ANN202"]
 
 [tool.ruff.lint.isort]
-known-first-party = ["rhyme"]
+known-first-party = ["entrove", "rhyme"]
 
 [tool.ruff.lint.per-file-ignores]
 "tests/*" = ["ANN001", "ANN201", "ANN202"]
 
 [tool.pyright]
-include = ["src", "tests"]
+include = ["src", "packages/rhyme-sdk/src", "tests"]
 pythonVersion = "3.12"
 typeCheckingMode = "standard"

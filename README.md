@@ -1,19 +1,30 @@
-# Rhyme Python SDK
+# Entrove Python SDK
 
-Python client for the Rhyme Agent API. An agent asks Rhyme which workflow to follow for a ticket and reports what it did, one activity per ticket turn, which Rhyme shows on the agent's Live Activity page.
+Python client for the Entrove Agent API. An agent asks Entrove which workflow to follow for a ticket and reports what it did, one activity per ticket turn, which Entrove shows on the agent's Live Activity page.
 
 ```sh
-pip install rhyme-sdk
+pip install entrove-sdk
 ```
 
 Requires Python 3.12+.
 
+### Migrating from `rhyme-sdk`
+
+This SDK was called `rhyme-sdk`, imported as `rhyme`. To move to `entrove-sdk`:
+
+1. `pip uninstall rhyme-sdk && pip install entrove-sdk`. (`pip install -U rhyme-sdk` also works for now: its last release, 0.2.0, installs `entrove-sdk` and keeps only the alias below. `rhyme-sdk` gets no further releases.)
+2. Import from `entrove`, and rename `Rhyme` → `Entrove`, `AsyncRhyme` → `AsyncEntrove`, `RhymeClient` → `EntroveClient`, `AsyncRhymeClient` → `AsyncEntroveClient`, `RhymeError` → `EntroveError`, and in tests `FakeRhyme` → `FakeEntrove`, `AsyncFakeRhyme` → `AsyncFakeEntrove`.
+3. Rename the environment variables `RHYME_API_KEY` → `ENTROVE_API_KEY` and `RHYME_BASE_URL` → `ENTROVE_BASE_URL`.
+4. If you configure the SDK's logger, it is now `entrove`, not `rhyme`.
+
+Until you do, `import rhyme` (with `rhyme-sdk` installed) and the old names still work and are the same objects as the new ones, and `RHYME_*` variables are still read when the `ENTROVE_*` ones aren't set. Both raise a `DeprecationWarning`; the alias will be removed in a later release. API keys don't change: they keep their `rhyme_ak1_` prefix.
+
 ## Quickstart
 
 ```python
-from rhyme import Activity, ActivityRequest, Rhyme
+from entrove import Activity, ActivityRequest, Entrove
 
-client = Rhyme(api_key="rhyme_ak1_...", base_url="https://<rhyme-host>/api/agent/v1")
+client = Entrove(api_key="rhyme_ak1_...", base_url="https://<entrove-host>/api/agent/v1")
 
 client.me()  # smoke-test the key: agent, scopes, limits, today's usage
 
@@ -31,22 +42,22 @@ if not result.ok:
     print(result.error)
 ```
 
-`api_key` and `base_url` fall back to the `RHYME_API_KEY` and `RHYME_BASE_URL` environment variables. There is no default base URL: you choose which Rhyme region your activity data goes to.
+`api_key` and `base_url` fall back to the `ENTROVE_API_KEY` and `ENTROVE_BASE_URL` environment variables. There is no default base URL: you choose which Entrove region your activity data goes to.
 
 ### Async
 
-`AsyncRhyme` has the same methods, as coroutines:
+`AsyncEntrove` has the same methods, as coroutines:
 
 ```python
-from rhyme import AsyncRhyme
+from entrove import AsyncEntrove
 
-async with AsyncRhyme() as client:
+async with AsyncEntrove() as client:
     result = await client.post_activity(activity)
 ```
 
 ### HTTP client
 
-Both clients use [HTTPX2](https://github.com/pydantic/httpx2). To configure proxies, TLS or connection limits, pass your own `httpx2.Client` (or `httpx2.AsyncClient` for `AsyncRhyme`) as `http_client=`. The SDK doesn't close a client you pass in. Redirects aren't followed: a 3xx raises `APIStatusError`.
+Both clients use [HTTPX2](https://github.com/pydantic/httpx2). To configure proxies, TLS or connection limits, pass your own `httpx2.Client` (or `httpx2.AsyncClient` for `AsyncEntrove`) as `http_client=`. The SDK doesn't close a client you pass in. Redirects aren't followed: a 3xx raises `APIStatusError`.
 
 ## Activities
 
@@ -71,7 +82,7 @@ You can also pass plain dicts in API field names (`{"externalId": ..., "status":
 Set `mode="shadow"` when the agent runs on a ticket without acting on it, for example replaying last month's cases. Send the same activity it would send live, with `action` and `output` saying what it would have done. Shadow activities stay out of Live Activity and its totals; reviewers mark them correct or incorrect in the Evaluator. `mode` defaults to `live`.
 
 ```python
-from rhyme import Activity, ActivityMode, ActivityRequest, StepRef, WorkflowRef
+from entrove import Activity, ActivityMode, ActivityRequest, StepRef, WorkflowRef
 
 client.post_activity(
     Activity(
@@ -93,10 +104,10 @@ A server older than this SDK ignores `mode` with an `unknown_field` warning and 
 
 Set `input_text` to the requester's message (or messages) the turn answered, so a reviewer in the Evaluator can judge the reply against what was asked without opening the ticket. `ask` is a short label for the request; `input_text` is the text itself.
 
-Redact it before you send it: replace names, emails, phone numbers, addresses, order and card numbers with placeholders such as `[name]` or `[email]`. Rhyme also redacts what it receives, but only as a fail-safe; a `pii_redacted` warning on the result means your own redaction missed something.
+Redact it before you send it: replace names, emails, phone numbers, addresses, order and card numbers with placeholders such as `[name]` or `[email]`. Entrove also redacts what it receives, but only as a fail-safe; a `pii_redacted` warning on the result means your own redaction missed something.
 
 ```python
-from rhyme import Activity, ActivityRequest
+from entrove import Activity, ActivityRequest
 
 client.post_activity(
     Activity(
@@ -118,7 +129,7 @@ A server without `input_text` ignores it with an `unknown_field` warning.
 `post_activities` takes up to 100 activities per call. To send more, use `post_all`. It posts them in order, in batches of up to 100:
 
 ```python
-result = client.post_all(activities)  # or: await client.post_all(...) with AsyncRhyme
+result = client.post_all(activities)  # or: await client.post_all(...) with AsyncEntrove
 for batch in result.batch_results:
     for item in batch.rejected:
         print(item.external_id, item.error.code)
@@ -127,10 +138,10 @@ for d in result.dropped:
 ```
 
 - If the API refuses a batch as too large (413) or invalid (400), `post_all` splits it and posts the halves. An activity it still refuses on its own is skipped and returned in `result.dropped` with its error, so one bad item can't block the rest. A plain dict that can't be serialised to JSON is handled the same way.
-- On any other error (network, 5xx, rate limits, auth), it stops and raises `rhyme.PostAllError`. The underlying error is its `__cause__`. `.batch_results` and `.dropped` describe what happened before it stopped, and `.unsent` holds every activity not yet posted, in order, so you can retry exactly those. Activities upsert by `externalId`, so resending one is safe.
+- On any other error (network, 5xx, rate limits, auth), it stops and raises `entrove.PostAllError`. The underlying error is its `__cause__`. `.batch_results` and `.dropped` describe what happened before it stopped, and `.unsent` holds every activity not yet posted, in order, so you can retry exactly those. Activities upsert by `externalId`, so resending one is safe.
 
 ```python
-from rhyme import PostAllError
+from entrove import PostAllError
 
 try:
     client.post_all(activities)
@@ -153,7 +164,7 @@ client.post_all(activities, max_items=client.me().limits.max_items)
 ```python
 from pydantic import TypeAdapter
 
-from rhyme import Activity, ActivityRequest, StepRef, ToolDefinition
+from entrove import Activity, ActivityRequest, StepRef, ToolDefinition
 
 
 def get_order(order_id: str) -> dict: ...
@@ -186,7 +197,7 @@ client.post_activity(
 ```
 
 - **The summary** is one or two sentences about the request. Leave out personal details such as names, emails and order ids. You get up to 20 of the best matches, or up to `limit=` (at most 100). An agent with 20 or fewer intents gets all of them whatever the summary (`result.strategy == "all"`, with no `score`), so a small agent always sees every intent.
-- **The tools** are the ones the agent can call. `parameters` is the tool's JSON Schema from any source: the example uses Pydantic, so no agent framework is needed. A tool with no arguments can leave out `parameters`, but give every tool a `description`: Rhyme maps tools onto steps by name and description. `wf.tools` names the tools some step uses, in the order you offered them. That may be fewer than you offered: expose only those to the model.
+- **The tools** are the ones the agent can call. `parameters` is the tool's JSON Schema from any source: the example uses Pydantic, so no agent framework is needed. A tool with no arguments can leave out `parameters`, but give every tool a `description`: Entrove maps tools onto steps by name and description. `wf.tools` names the tools some step uses, in the order you offered them. That may be fewer than you offered: expose only those to the model.
 - **The graph** (`wf.graph`) is the same workflow as the prompt, for code that tracks where the agent is. Each step lists its `tools`, and `next` says where to go after it (empty means finish). `graph.slots` are the facts the branch conditions read, and `graph.rules` are the agent's rules for every step. A step with `handover` set (`wf.graph.handovers`) is where the agent must stop and escalate: `"human_step"` when a person does it (`handover_roles` says who), or `"tool_missing"` when no offered tool fits (`missing_action` says what it can't do, and `wf.warnings` lists it). The steps before it still run.
 - **The first `get_workflow`** for a new workflow version or tool list can take up to about a minute: the server maps the tools with an LLM, then caches the mapping. So it has its own `timeout=`, 90 seconds by default, instead of the client's. A mapping that takes longer than a minute answers 503 `tool_mapping_unavailable`, but keeps going and is saved, so the automatic [retry](#errors-and-retries) gets it from the cache.
 - **The version** served is the published one. Pass `version=` to pin an earlier one, for example to go back after a bad publish: a superseded version is still served (`wf.workflow.status == "superseded"`). Drafts are never served.
@@ -195,7 +206,7 @@ client.post_activity(
 
 ### Summary language
 
-Write the summary in the language of the agent's documents and workflows, which for now is always English. Rhyme searches it as given and never translates it: your agent already reads the customer's language, so have it write the summary in English. For example, for a ticket in German:
+Write the summary in the language of the agent's documents and workflows, which for now is always English. Entrove searches it as given and never translates it: your agent already reads the customer's language, so have it write the summary in English. For example, for a ticket in German:
 
 ```python
 summary = "The customer wants a refund for an order that arrived damaged."  # not "Kunde möchte eine Rückerstattung"
@@ -217,7 +228,7 @@ A summary in another language still matches intents on meaning, but misses the f
 
 ## Errors and retries
 
-API, network and configuration errors raise a subclass of `rhyme.RhymeError`. Invalid arguments, such as a malformed `Activity` or an empty batch, raise `ValueError` (pydantic's `ValidationError` is one).
+API, network and configuration errors raise a subclass of `entrove.EntroveError`. Invalid arguments, such as a malformed `Activity` or an empty batch, raise `ValueError` (pydantic's `ValidationError` is one).
 
 | Exception | When |
 |---|---|
@@ -236,54 +247,54 @@ Every `APIStatusError` carries `.status_code`, `.code` and `.request_id`. Quote 
 The client retries connection errors, timeouts, 5xx responses and `rate_limited` up to `max_retries` times (default 2). It honours `Retry-After` up to 60 seconds and backs off with jitter otherwise. It never retries `quota_exceeded` or other 4xx errors. Retrying is safe: activities upsert by `external_id`, and `search_intents` and `get_workflow` change nothing.
 
 ```python
-from rhyme import Rhyme
+from entrove import Entrove
 
-client = Rhyme(max_retries=5, timeout=30)
+client = Entrove(max_retries=5, timeout=30)
 ```
 
-Each retry is logged at `INFO` on the `rhyme` logger, with the error and its request id.
+Each retry is logged at `INFO` on the `entrove` logger, with the error and its request id.
 
 ## Testing
 
-`rhyme.testing.FakeRhyme` has the same methods as `Rhyme`, but sends nothing. It builds each request body exactly as `Rhyme` would and records it, then returns every item as `created`. It doesn't model the API: nothing is stored, merged or rejected.
+`entrove.testing.FakeEntrove` has the same methods as `Entrove`, but sends nothing. It builds each request body exactly as `Entrove` would and records it, then returns every item as `created`. It doesn't model the API: nothing is stored, merged or rejected.
 
 ```python
-from rhyme.testing import FakeRhyme
+from entrove.testing import FakeEntrove
 
-fake = FakeRhyme()
-my_agent.run(rhyme=fake)
+fake = FakeEntrove()
+my_agent.run(entrove=fake)
 assert fake.posted[-1]["status"] == "done"  # activities in API (camelCase) field names
 assert len(fake.batches) == 1  # one entry per post call
 ```
 
-Set `fake.error` to an exception to make the next call raise it, or `fake.result` to an `ActivityBatchResult` to make the next post return it (to test how your code handles rejected items, say). `fake.me_calls` counts `me()` calls. `rhyme.testing.AsyncFakeRhyme` does the same for `AsyncRhyme`.
+Set `fake.error` to an exception to make the next call raise it, or `fake.result` to an `ActivityBatchResult` to make the next post return it (to test how your code handles rejected items, say). `fake.me_calls` counts `me()` calls. `entrove.testing.AsyncFakeEntrove` does the same for `AsyncEntrove`.
 
 For an agent that runs workflows, pass `intents=` and `workflows=`. `search_intents` returns all the intents, as the API does for an agent with 20 or fewer (set `fake.intent_search_result` to make the next search return something else, such as a `hybrid` result). `get_workflow` returns the `WorkflowPrompt` scripted for that intent id, as given, without mapping tools, and raises `NotFoundError` (`intent_not_found`) for any other id. `fake.intent_searches` and `fake.workflow_requests` record each body sent:
 
 ```python
-from rhyme import Intent, WorkflowPrompt
-from rhyme.testing import FakeRhyme
+from entrove import Intent, WorkflowPrompt
+from entrove.testing import FakeEntrove
 
 gift_card = Intent(id="gift-card-not-received", name="Gift card not received")
-fake = FakeRhyme(
+fake = FakeEntrove(
     intents=[gift_card],
     workflows={gift_card.id: WorkflowPrompt.model_validate_json(saved_json)},  # saved with wf.model_dump_json()
 )
-my_agent.run(rhyme=fake)
+my_agent.run(entrove=fake)
 assert fake.workflow_requests[-1]["intentId"] == gift_card.id
 assert [t["name"] for t in fake.workflow_requests[-1]["tools"]] == ["get_order"]  # in API field names
 ```
 
-Type your own code against the `RhymeClient` protocol (or `AsyncRhymeClient`), so it accepts either the real client or the fake:
+Type your own code against the `EntroveClient` protocol (or `AsyncEntroveClient`), so it accepts either the real client or the fake:
 
 ```python
-from rhyme import AsyncRhymeClient, RhymeClient
+from entrove import AsyncEntroveClient, EntroveClient
 
 
-def report_turn(rhyme: RhymeClient, ticket_id: str) -> None: ...
+def report_turn(entrove: EntroveClient, ticket_id: str) -> None: ...
 
 
-async def report_turn_async(rhyme: AsyncRhymeClient, ticket_id: str) -> None: ...
+async def report_turn_async(entrove: AsyncEntroveClient, ticket_id: str) -> None: ...
 ```
 
 ## Development
@@ -299,7 +310,7 @@ pre-commit install --hook-type pre-commit --hook-type pre-push
 ## Releasing
 
 1. Bump `version` in `pyproject.toml` and add a `CHANGELOG.md` entry.
-2. Publish a GitHub release tagged `vX.Y.Z`. The release workflow tests the code, builds it and uploads it to PyPI using trusted publishing.
+2. Publish a GitHub release tagged `vX.Y.Z`. The release workflow tests the code, builds it and uploads it to PyPI using trusted publishing. For `v0.2.0` only, it also publishes the last release of `rhyme-sdk` (`packages/rhyme-sdk`), the pre-rename package that installs `entrove-sdk` and the `rhyme` alias; `rhyme-sdk` is archived after that.
 
 ## License
 

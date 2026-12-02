@@ -5,7 +5,7 @@ import asyncio
 import pytest
 from conftest import intent, workflow_prompt
 
-from rhyme import (
+from entrove import (
     Activity,
     ActivityBatchResult,
     ActivityRequest,
@@ -17,11 +17,11 @@ from rhyme import (
     NotFoundError,
     ToolDefinition,
 )
-from rhyme.testing import AsyncFakeRhyme, FakeRhyme
+from entrove.testing import AsyncFakeEntrove, FakeEntrove
 
 
 def test_fake_records_payloads_as_the_client_sends_them():
-    fake = FakeRhyme()
+    fake = FakeEntrove()
     fake.post_activity(
         Activity(external_id="t1", status="done", action="reply", request=ActivityRequest(source="zd", id="1"))
     )
@@ -37,7 +37,7 @@ def test_fake_records_payloads_as_the_client_sends_them():
 
 
 def test_fake_returns_created_for_every_item_by_default():
-    result = FakeRhyme().post_activities([Activity(external_id=f"t{i}", status="done") for i in range(3)])
+    result = FakeEntrove().post_activities([Activity(external_id=f"t{i}", status="done") for i in range(3)])
     assert [r.result for r in result.results] == ["created"] * 3
     assert [r.external_id for r in result.results] == ["t0", "t1", "t2"]
     assert result.counts.created == 3 and result.rejected == []
@@ -45,7 +45,7 @@ def test_fake_returns_created_for_every_item_by_default():
 
 
 def test_fake_returns_a_scripted_result_once():
-    fake = FakeRhyme()
+    fake = FakeEntrove()
     scripted = ActivityBatchResult(
         request_id="req_x",
         counts=BatchCounts(received=1, created=0, updated=0, stale=0, rejected=1),
@@ -58,7 +58,7 @@ def test_fake_returns_a_scripted_result_once():
 
 
 def test_fake_raises_a_scripted_error_once_without_recording():
-    fake = FakeRhyme()
+    fake = FakeEntrove()
     fake.error = InternalServerError("boom", status_code=500)
     with pytest.raises(InternalServerError):
         fake.post_activity(Activity(external_id="t1", status="done"))
@@ -69,18 +69,18 @@ def test_fake_raises_a_scripted_error_once_without_recording():
 
 def test_fake_checks_batch_size_like_the_client():
     with pytest.raises(ValueError):
-        FakeRhyme().post_activities([])
+        FakeEntrove().post_activities([])
 
 
 def test_fake_me():
-    fake = FakeRhyme()
+    fake = FakeEntrove()
     assert "activities:write" in fake.me().key.scopes
     assert fake.me_calls == 1
 
 
 def test_fake_search_intents_returns_every_intent():
     intents = [intent("gift-card-not-received"), intent("refund-request")]
-    fake = FakeRhyme(intents=intents)
+    fake = FakeEntrove(intents=intents)
     result = fake.search_intents("  Customer wants a refund ", limit=5)
     assert result.strategy == "all"
     assert result.total_intents == 2
@@ -91,12 +91,12 @@ def test_fake_search_intents_returns_every_intent():
 
 
 def test_fake_search_intents_with_no_intents():
-    result = FakeRhyme().search_intents("Customer wants a refund")
+    result = FakeEntrove().search_intents("Customer wants a refund")
     assert result.intents == [] and result.total_intents == 0
 
 
 def test_fake_search_intents_returns_a_scripted_result_once():
-    fake = FakeRhyme(intents=[intent()])
+    fake = FakeEntrove(intents=[intent()])
     scripted = IntentSearchResult(
         request_id="req_x",
         strategy="hybrid",
@@ -111,7 +111,7 @@ def test_fake_search_intents_returns_a_scripted_result_once():
 
 def test_fake_get_workflow_records_the_request_and_returns_the_scripted_prompt():
     wf = workflow_prompt()
-    fake = FakeRhyme(workflows={"gift-card-not-received": wf})
+    fake = FakeEntrove(workflows={"gift-card-not-received": wf})
     tools = [
         ToolDefinition(name="get_order", description="Look up an order", parameters={"type": "object"}),
         {"name": "send_reply", "description": "Reply", "parameters": {}},
@@ -132,7 +132,7 @@ def test_fake_get_workflow_records_the_request_and_returns_the_scripted_prompt()
 
 
 def test_fake_get_workflow_for_an_unknown_intent_raises_not_found():
-    fake = FakeRhyme(workflows={"gift-card-not-received": workflow_prompt()})
+    fake = FakeEntrove(workflows={"gift-card-not-received": workflow_prompt()})
     with pytest.raises(NotFoundError) as exc:
         fake.get_workflow("refund-request")
     assert exc.value.status_code == 404
@@ -146,7 +146,7 @@ def test_fake_get_workflow_for_an_unknown_intent_raises_not_found():
     ids=["search_intents", "get_workflow"],
 )
 def test_fake_raises_a_scripted_error_once_on_intent_and_workflow_calls(call):
-    fake = FakeRhyme(intents=[intent()], workflows={"gift-card-not-received": workflow_prompt()})
+    fake = FakeEntrove(intents=[intent()], workflows={"gift-card-not-received": workflow_prompt()})
     fake.error = InternalServerError("boom", status_code=500)
     with pytest.raises(InternalServerError):
         call(fake)
@@ -172,7 +172,7 @@ def test_fake_raises_a_scripted_error_once_on_intent_and_workflow_calls(call):
     ids=["blank-summary", "limit-0", "empty-id", "version-0", "duplicate-tools", "too-many-tools"],
 )
 def test_fake_checks_intent_and_workflow_arguments_like_the_client(call):
-    fake = FakeRhyme(workflows={"gift-card-not-received": workflow_prompt()})
+    fake = FakeEntrove(workflows={"gift-card-not-received": workflow_prompt()})
     with pytest.raises(ValueError):
         call(fake)
     assert fake.intent_searches == [] and fake.workflow_requests == []
@@ -180,7 +180,7 @@ def test_fake_checks_intent_and_workflow_arguments_like_the_client(call):
 
 def test_async_fake_intents_and_workflows():
     wf = workflow_prompt()
-    fake = AsyncFakeRhyme(intents=[intent()], workflows={"gift-card-not-received": wf})
+    fake = AsyncFakeEntrove(intents=[intent()], workflows={"gift-card-not-received": wf})
 
     async def run() -> None:
         assert (await fake.search_intents("Customer wants a refund")).intents == [intent()]
@@ -192,11 +192,11 @@ def test_async_fake_intents_and_workflows():
 
 
 def test_fakes_work_as_context_managers_like_the_clients():
-    with FakeRhyme() as fake:
+    with FakeEntrove() as fake:
         assert fake.me_calls == 0
 
     async def run() -> None:
-        async with AsyncFakeRhyme() as afake:
+        async with AsyncFakeEntrove() as afake:
             assert (await afake.me()).key.scopes
 
     asyncio.run(run())

@@ -4,45 +4,45 @@ import asyncio
 
 from conftest import API_KEY, BASE_URL, intent, workflow_prompt
 
-from rhyme import AsyncRhyme, AsyncRhymeClient, Rhyme, RhymeClient
-from rhyme.testing import AsyncFakeRhyme, FakeRhyme
+from entrove import AsyncEntrove, AsyncEntroveClient, Entrove, EntroveClient
+from entrove.testing import AsyncFakeEntrove, FakeEntrove
 
 # Type-checked in CI (pyright): if a client drifts from its protocol, these assignments fail.
-_real: RhymeClient = Rhyme(api_key=API_KEY, base_url=BASE_URL)
-_fake: RhymeClient = FakeRhyme()
-_async_real: AsyncRhymeClient = AsyncRhyme(api_key=API_KEY, base_url=BASE_URL)
-_async_fake: AsyncRhymeClient = AsyncFakeRhyme()
+_real: EntroveClient = Entrove(api_key=API_KEY, base_url=BASE_URL)
+_fake: EntroveClient = FakeEntrove()
+_async_real: AsyncEntroveClient = AsyncEntrove(api_key=API_KEY, base_url=BASE_URL)
+_async_fake: AsyncEntroveClient = AsyncFakeEntrove()
 
 
-def _report(client: RhymeClient) -> str:
+def _report(client: EntroveClient) -> str:
     return client.post_activity({"externalId": "t1", "status": "done", "action": "reply"}).result
 
 
-async def _async_report(client: AsyncRhymeClient) -> str:
+async def _async_report(client: AsyncEntroveClient) -> str:
     return (await client.post_activity({"externalId": "t1", "status": "done", "action": "reply"})).result
 
 
-def _choose(client: RhymeClient) -> list[str]:
+def _choose(client: EntroveClient) -> list[str]:
     chosen = client.search_intents("Customer wants a refund").intents[0]
     return client.get_workflow(chosen.id, tools=[], timeout=30.0).tools
 
 
-async def _async_choose(client: AsyncRhymeClient) -> list[str]:
+async def _async_choose(client: AsyncEntroveClient) -> list[str]:
     chosen = (await client.search_intents("Customer wants a refund")).intents[0]
     return (await client.get_workflow(chosen.id, tools=[], timeout=30.0)).tools
 
 
 def test_fake_usable_where_client_expected():
-    assert _report(FakeRhyme()) == "created"
+    assert _report(FakeEntrove()) == "created"
 
 
 def test_async_fake_usable_where_client_expected():
-    fake = AsyncFakeRhyme()
+    fake = AsyncFakeEntrove()
     assert asyncio.run(_async_report(fake)) == "created"
     assert fake.posted[0]["status"] == "done"
 
 
 def test_fakes_serve_intents_and_workflows_where_client_expected():
     intents, workflows = [intent()], {"gift-card-not-received": workflow_prompt()}
-    assert _choose(FakeRhyme(intents=intents, workflows=workflows)) == ["get_order"]
-    assert asyncio.run(_async_choose(AsyncFakeRhyme(intents=intents, workflows=workflows))) == ["get_order"]
+    assert _choose(FakeEntrove(intents=intents, workflows=workflows)) == ["get_order"]
+    assert asyncio.run(_async_choose(AsyncFakeEntrove(intents=intents, workflows=workflows))) == ["get_order"]
