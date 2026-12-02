@@ -43,12 +43,13 @@ def interpret(workflow: WorkflowPrompt, registry: ToolRegistry[Any]) -> Executio
             if name in mapped:
                 step_for_tool.setdefault(name, step.key)
 
+    terminal = tuple(sorted(t for t in registry.final_actions if t in mapped))
     return ExecutionPlan(
         workflow=workflow,
         tools=frozenset(t for t in mapped if t in registry.model_tools),
         step_for_tool=step_for_tool,
-        terminal=tuple(sorted(t for t in registry.final_actions if t in mapped)),
+        terminal=terminal,
         notes=tuple(notes),
-        # Nothing implied: with no mapped tool the agent has, there is no loop.
-        stop_reason=None if mapped else "no_tool_bound",
+        # Nothing implied: with no mapped tool the agent has, or no final action to end on, there is no loop.
+        stop_reason="no_tool_bound" if not mapped else None if terminal else "no_final_action",
     )

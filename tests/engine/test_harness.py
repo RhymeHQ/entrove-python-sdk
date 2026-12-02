@@ -66,15 +66,22 @@ def test_the_validator_retries_and_the_fallbacks(flow, deps, profile, scripted, 
     assert deps.calls == ["enforce", "commit", "record"]
 
 
-def test_a_workflow_with_no_mapped_tool_stops_before_the_loop(flow, deps, profile, scripted):
-    unmapped = flow.model_copy(update={"tools": ["issue_voucher"]})
+@pytest.mark.parametrize(
+    ("tools", "reason", "notes"),
+    [
+        (["issue_voucher"], "no_tool_bound", ["unknown_tool:issue_voucher"]),
+        (["lookup"], "no_final_action", None),  # tools mapped, but no final action: the loop could never end
+    ],
+)
+def test_a_workflow_with_no_mapped_tool_stops_before_the_loop(flow, deps, profile, scripted, tools, reason, notes):
+    unmapped = flow.model_copy(update={"tools": tools})
     model, offered = scripted(OK)
 
     result = _turn(unmapped, deps, model, profile)
 
     assert offered == []
-    assert result.terminal == profile.registry.final_actions["hand_off"](reason="no_tool_bound")
-    assert result.activity.metadata == {"workflow_notes": ["unknown_tool:issue_voucher"]}
+    assert result.terminal == profile.registry.final_actions["hand_off"](reason=reason)
+    assert result.activity.metadata == ({"workflow_notes": notes} if notes else None)
     assert deps.calls == ["enforce", "commit", "record"]
     # With no workflow at all, as stop_turn: the activity is the fallback's, with no workflow or step.
     stopped = asyncio.run(stop_turn("no_intent", deps, external_id="t:1", profile=profile)).activity
