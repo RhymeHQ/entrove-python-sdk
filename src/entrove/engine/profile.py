@@ -29,21 +29,32 @@ class Check:
 MAX_FRAMES = 20
 
 
-def error_frames(error: BaseException) -> list[str]:
-    """Return the exception's innermost stack frames as `file:line:function`; never its message, locals or arguments.
+# Packages the loop runs inside: their frames would crowd the agent's own out of the kept ones.
+_LIBRARY_PACKAGES = frozenset(
+    {"pydantic_ai", "pydantic_graph", "pydantic", "pydantic_core", "httpx", "httpcore", "anyio", "asyncio"}
+)
 
-    `file` is package-relative (after site-packages/ or src/), else the basename.
+
+def error_frames(error: BaseException) -> list[str]:
+    """Return the exception's stack frames as `file:line:function`; never its message, locals or arguments.
+
+    `file` is package-relative (after site-packages/ or src/), else the basename. Library frames the loop runs
+    inside are dropped, except the one that raised, and the innermost `MAX_FRAMES` of the rest are kept.
     """
     frames: list[str] = []
-    for f in traceback.extract_tb(error.__traceback__)[-MAX_FRAMES:]:
+    extracted = traceback.extract_tb(error.__traceback__)
+    for i, f in enumerate(extracted):
         parts = PurePath(f.filename).parts
         anchor = next(
             (len(parts) - i for i, p in enumerate(reversed(parts)) if p in ("site-packages", "src")),
             None,
         )
-        file = "/".join(parts[anchor:]) if anchor and anchor < len(parts) else PurePath(f.filename).name
-        frames.append(f"{file}:{f.lineno or 0}:{f.name}")
-    return frames
+        rel = parts[anchor:] if anchor and anchor < len(parts) else (PurePath(f.filename).name,)
+        library = rel[0] in _LIBRARY_PACKAGES or (len(parts) > 1 and parts[-2] == "asyncio")
+        if library and i < len(extracted) - 1:
+            continue
+        frames.append(f"{'/'.join(rel)}:{f.lineno or 0}:{f.name}")
+    return frames[-MAX_FRAMES:]
 
 
 @dataclass

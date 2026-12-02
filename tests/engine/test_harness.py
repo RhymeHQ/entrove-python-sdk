@@ -126,3 +126,24 @@ def test_usage_names_a_model_whose_name_the_sdk_would_reject(flow, deps, profile
     result = _turn(flow, deps, model, profile)
 
     assert [u.model for u in result.activity.usage or []] == ["function:_lambda_:"]
+
+
+def test_error_frames_keep_the_agents_own_frames_over_library_internals():
+    from entrove.engine.profile import MAX_FRAMES, error_frames
+
+    # A chain like a tool failing deep inside pydantic_ai: the agent's frames, then many library frames.
+    scope: dict[str, object] = {}
+    src = "def lib{n}():\n    lib{m}()\n"
+    for n in range(40):
+        exec(compile(src.format(n=n, m=n + 1), "/venv/site-packages/pydantic_ai/_agent_graph.py", "exec"), scope)
+    exec(
+        compile("def lib40():\n    raise ValueError('x')\n", "/venv/site-packages/pydantic_ai/models.py", "exec"), scope
+    )
+    exec(compile("def run_tool():\n    lib0()\n", "/venv/site-packages/my_agent/tools.py", "exec"), scope)
+    with pytest.raises(ValueError) as raised:
+        scope["run_tool"]()  # type: ignore[operator]
+    frames = error_frames(raised.value)
+
+    assert len(frames) <= MAX_FRAMES
+    assert "my_agent/tools.py:2:run_tool" in frames  # the agent's own frame survives
+    assert frames[-1] == "pydantic_ai/models.py:2:lib40"  # and the raise site
