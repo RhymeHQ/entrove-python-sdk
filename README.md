@@ -301,7 +301,23 @@ assert fake.posted[-1]["status"] == "done"  # activities in API (camelCase) fiel
 assert len(fake.batches) == 1  # one entry per post call
 ```
 
-Set `fake.error` to an exception to make the next call raise it, or `fake.result` to an `ActivityBatchResult` to make the next post return it without storing anything (to test how your code handles rejected items, say). `fake.me_calls` counts `me()` calls.
+Set `fake.error` to an exception to make the next call raise it, or `fake.result` to an `ActivityBatchResult` to make the next post return it without storing anything (to test how your code handles rejected items, say). `fake.me_calls` counts `me()` calls. `entrove.testing.AsyncFakeEntrove` does the same for `AsyncEntrove`.
+
+For an agent that runs workflows, pass `intents=` and `workflows=`. `search_intents` returns all the intents, as the API does for an agent with 20 or fewer (set `fake.intent_search_result` to make the next search return something else, such as a `hybrid` result). `get_workflow` returns the `WorkflowPrompt` scripted for that intent id, as given, without mapping tools, and raises `NotFoundError` (`intent_not_found`) for any other id. `fake.intent_searches` and `fake.workflow_requests` record each body sent:
+
+```python
+from entrove import Intent, WorkflowPrompt
+from entrove.testing import FakeEntrove
+
+gift_card = Intent(id="gift-card-not-received", name="Gift card not received")
+fake = FakeEntrove(
+    intents=[gift_card],
+    workflows={gift_card.id: WorkflowPrompt.model_validate_json(saved_json)},  # saved with wf.model_dump_json()
+)
+my_agent.run(entrove=fake)
+assert fake.workflow_requests[-1]["intentId"] == gift_card.id
+assert [t["name"] for t in fake.workflow_requests[-1]["tools"]] == ["get_order"]  # in API field names
+```
 
 `claim_activity` follows the same lease and claim-token rule against `fake.activities`, with `updated_at` from `fake.clock`, and `fake.claims` records each body sent. To test that your agent skips a turn another worker holds, post that worker's `pending` first; to test a takeover, post it with the clock set back:
 
