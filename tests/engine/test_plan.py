@@ -6,7 +6,8 @@ def test_the_plan_is_the_mapped_subset_with_steps_from_the_graph(flow, profile):
 
     assert plan.workflow is flow
     assert plan.tools == {"lookup", "send"}
-    assert plan.terminal == ("hand_off", "reply")
+    assert plan.terminal == ("hand_off", "reply")  # every final action, mapped or not
+    assert interpret(flow.model_copy(update={"tools": ["lookup"]}), profile.registry).terminal == plan.terminal
     assert plan.step_for_tool == {"lookup": "find", "send": "act", "reply": "act", "hand_off": "review"}
     assert (plan.notes, plan.stop_reason) == ((), None)
     # A tool listed by two steps belongs to the first.

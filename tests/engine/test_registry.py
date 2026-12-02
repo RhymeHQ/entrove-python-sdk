@@ -4,23 +4,29 @@ import sys
 
 import pytest
 from pydantic import BaseModel, ValidationError
+from pydantic_ai import RunContext
 
 from entrove.engine import ExecutionPlan, Refusal, ToolRegistry, traced_step
 from entrove.engine.registry import call_step
 
 
 def test_final_actions_and_the_manifest_break_on_agent_forges_limits():
-    class Big(BaseModel):
+    class Reply(BaseModel):
         pass
 
-    Big.__doc__ = "x" * 2001
     registry = ToolRegistry()
     with pytest.raises(ValidationError):
-        registry.register_terminal("Reply", Big, status="done")  # not an activity's action
-    registry.register_terminal("reply", Big, status="done")
+        registry.register_terminal("Reply", Reply, status="done")  # not an activity's action
+    registry.register_terminal("reply", Reply, status="done")
 
+    async def big(ctx: RunContext[None]) -> str:
+        return ""
+
+    big.__doc__ = "x" * 2001
+    registry.tool()(big)
     with pytest.raises(ValidationError, match="description"):
         registry.manifest()
+    assert "reply" not in {t.name for t in ToolRegistry().manifest()}  # final actions are never in it
 
 
 def test_traced_step_traces_the_agents_own_steps_to_their_workflow_step(flow, deps):

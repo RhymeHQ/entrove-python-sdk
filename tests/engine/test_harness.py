@@ -24,8 +24,8 @@ def test_a_turn_runs_the_fetched_workflow_to_a_validated_final_action(flow, deps
 
     result = _turn(workflow, deps, model, profile)
 
-    # The manifest the caller sends and the model's tool list are both sorted by name.
-    assert [t["name"] for t in entrove.workflow_requests[0]["tools"]] == ["hand_off", "lookup", "reply", "send"]
+    # The manifest holds the tools agent-forge maps, not the final actions; both lists are sorted by name.
+    assert [t["name"] for t in entrove.workflow_requests[0]["tools"]] == ["lookup", "send"]
     assert offered[0] == ["lookup", "send", "hand_off", "reply"]
     assert result.terminal == profile.registry.final_actions["reply"](body="Here is how to fix it.")
     activity = result.activity
@@ -66,25 +66,20 @@ def test_the_validator_retries_and_the_fallbacks(flow, deps, profile, scripted, 
     assert deps.calls == ["enforce", "commit", "record"]
 
 
-@pytest.mark.parametrize(
-    ("tools", "reason", "notes"),
-    [
-        (["issue_voucher"], "no_tool_bound", ["unknown_tool:issue_voucher"]),
-        (["lookup"], "no_final_action", None),  # tools mapped, but no final action: the loop could never end
-    ],
-)
-def test_a_workflow_with_no_mapped_tool_stops_before_the_loop(flow, deps, profile, scripted, tools, reason, notes):
-    unmapped = flow.model_copy(update={"tools": tools})
+def test_the_final_actions_are_always_offered_even_when_no_tool_is_mapped(flow, deps, profile, scripted):
+    unmapped = flow.model_copy(update={"tools": ["issue_voucher"]})
     model, offered = scripted(OK)
 
     result = _turn(unmapped, deps, model, profile)
 
-    assert offered == []
-    assert result.terminal == profile.registry.final_actions["hand_off"](reason=reason)
-    assert result.activity.metadata == ({"workflow_notes": notes} if notes else None)
+    # The final actions are the turn's gate, so the loop runs and can end on its own.
+    assert offered == [["hand_off", "reply"]]
+    assert result.terminal == profile.registry.final_actions["reply"](body="Here is how to fix it.")
+    assert (result.activity.metadata or {}).get("workflow_notes") == ["unknown_tool:issue_voucher"]
     assert deps.calls == ["enforce", "commit", "record"]
     # With no workflow at all, as stop_turn: the activity is the fallback's, with no workflow or step.
-    stopped = asyncio.run(stop_turn("no_intent", deps, external_id="t:1", profile=profile)).activity
+    fresh = type(deps)()
+    stopped = asyncio.run(stop_turn("no_intent", fresh, external_id="t:1", profile=profile)).activity
     assert stopped.to_api() == {
         "externalId": "t:1",
         "status": "handed_over",

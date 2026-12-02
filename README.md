@@ -387,7 +387,7 @@ async def handle(entrove: AsyncEntroveClient, external_id: str, text: str, model
 await handle(AsyncEntrove(), "zendesk:4822:1", "My gift card never arrived.", model)
 ```
 
-**What the agent implements.** Per-turn deps: any object with `plan: ExecutionPlan | None` and `trace: list[ToolCall]`, new for each turn. A `ToolRegistry` of its tools (`@registry.tool()`, on an `async def` taking `ctx: RunContext[Deps]` and reading only `ctx.deps`) and final actions (`register_terminal(name, output, status=...)`, where `name` is a valid activity `action` and `status` is the activity's status when the turn ends on it). `TOOLS.manifest()` is the `list[ToolDefinition]` to pass to `get_workflow`, sorted by name like the model's tool list. And an `AgentProfile`:
+**What the agent implements.** Per-turn deps: any object with `plan: ExecutionPlan | None` and `trace: list[ToolCall]`, new for each turn. A `ToolRegistry` of its tools (`@registry.tool()`, on an `async def` taking `ctx: RunContext[Deps]` and reading only `ctx.deps`) and final actions (`register_terminal(name, output, status=...)`, where `name` is a valid activity `action` and `status` is the activity's status when the turn ends on it). `TOOLS.manifest()` is the `list[ToolDefinition]` to pass to `get_workflow`: the tools, sorted by name like the model's tool list, and not the final actions, which are always offered. And an `AgentProfile`:
 
 | Field | What it is |
 |---|---|
@@ -397,14 +397,14 @@ await handle(AsyncEntrove(), "zendesk:4822:1", "My gift card never arrived.", mo
 | `enforce(deps, plan, result)` | Async. Runs after validation and can't reject. It may replace `result.terminal`. |
 | `commit(deps, plan, result)` | Async. Makes the writes. |
 | `record(deps, result)` | Async. Completes `result.activity` and stores or sends it. It also runs for a failed turn, with the activity `failed`. |
-| `fallback_action(code)` | The final action when the run can't end on its own. `code` is `step_cap`, a `Refusal`'s code, the failed checks' codes joined by commas, or a stop reason: `no_tool_bound` or `no_final_action`. |
+| `fallback_action(code)` | The final action when the run can't end on its own. `code` is `step_cap`, a `Refusal`'s code, the failed checks' codes joined by commas, or the reason `stop_turn` was given. |
 | `usage_limits` | Pydantic AI `UsageLimits` for the loop. Reaching them ends the turn as `fallback_action("step_cap")`. |
 
 What the hooks decide beyond the final action (proposals, writes made, skips) is the agent's to keep on its deps. `await traced_step(deps, func, *args)` traces one of the agent's own steps that is not a tool, such as an intake step; to run a registered tool that way, pass `HarnessContext(deps)` as its `ctx`.
 
 **How a turn runs.** `await run_turn(workflow, deps, external_id=..., profile=profile, model=model)` returns a `TurnResult`: the turn's `activity`, an `Activity` under `external_id`, and `terminal`, the final action it ended on. An invalid `external_id` raises `ValueError` before anything runs.
 
-1. **Interpret.** `interpret(workflow, registry)` makes an `ExecutionPlan`. Of the workflow's mapped `tools`, only those the agent has are in play; each tool's step is the first step that lists it. Mapped tools the agent doesn't have, and steps with no tool, become `notes` (`unknown_tool:<name>`, `tool_missing:<step>`). If none of the mapped tools is the agent's, the turn stops with `no_tool_bound`; if some are but none of them is a final action, so the loop could never end, it stops with `no_final_action`. Either way no model runs.
+1. **Interpret.** `interpret(workflow, registry)` makes an `ExecutionPlan`. Of the workflow's mapped `tools`, only those the agent has are in play; each tool's step is the first step that lists it. Mapped tools the agent doesn't have, and steps with no tool, become `notes` (`unknown_tool:<name>`, `tool_missing:<step>`). Every final action is always in play, mapped or not: they are how a turn ends, so the loop can always end on its own, even when nothing was mapped.
 2. **Loop.** A Pydantic AI agent runs with the workflow's prompt as instructions, the plan's tools (scoped and traced to their step) and its final actions as output tools. A proposed final action goes through the validator; failed checks go back to the model at most twice across all final actions, then the turn ends as `fallback_action` with the last failure's codes. A tool that raises `Refusal(code, reason)` gets the reason back as a retry, and once its retries run out the turn ends as `fallback_action(code)`.
 3. **No loop.** When the plan stops, or there is no workflow (`await stop_turn(reason, deps, profile=profile)`), the turn ends as `fallback_action(reason)`, validated once.
 4. **After the loop.** `enforce`, then `commit`, then `record`.

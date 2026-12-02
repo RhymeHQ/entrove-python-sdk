@@ -9,7 +9,6 @@ from typing import Any, Protocol
 
 from pydantic import BaseModel, PrivateAttr, TypeAdapter
 from pydantic_ai import ModelRetry, RunContext
-from pydantic_ai._output import ObjectOutputProcessor
 from pydantic_ai.tools import ToolDefinition
 from pydantic_ai.toolsets import AbstractToolset, FunctionToolset, ToolsetTool, WrapperToolset
 
@@ -140,15 +139,10 @@ class ToolRegistry[DepsT: EngineDeps]:
             raise ValueError(f"tool {name} registered twice")
 
     def manifest(self) -> list[sdk.ToolDefinition]:
-        """Every tool and final action, sorted by name, for `get_workflow`; the SDK's validation enforces the limits."""
-        defs = [t.tool_def for t in self._toolset.tools.values()]
-        for name, output in self.final_actions.items():
-            # As the loop's ToolOutput(output, name=name) builds the output tool.
-            obj = ObjectOutputProcessor(output=output).object_def
-            defs.append(ToolDefinition(name=name, parameters_json_schema=obj.json_schema, description=obj.description))
+        """The model's tools, sorted by name, for `get_workflow`: not the final actions, which are always offered."""
         return [
             sdk.ToolDefinition(name=d.name, description=d.description or "", parameters=d.parameters_json_schema)
-            for d in sorted(defs, key=lambda d: d.name)
+            for d in sorted((t.tool_def for t in self._toolset.tools.values()), key=lambda d: d.name)
         ]
 
     @property
