@@ -235,6 +235,20 @@ def test_numeric_ids_are_ids_not_pii(make_client, request_id):
     assert client.post_activity(_activity(request=ActivityRequest(source="zendesk", id=request_id))).ok
 
 
+def test_code_shaped_ids_are_ids_not_pii(make_client):
+    # `[code]` is masked in text, but it isn't an id kind: an id shaped like a gift card code is sent as given.
+    client, transport = make_client(respond(200, batch_body("created")))
+    activity = Activity(
+        external_id="GCSYN-7Q4F-9K2M-X3PL",
+        status="done",
+        request=ActivityRequest(source="zendesk", id="AB12-CD34-EF56"),
+        intent="gift card code 4821",
+    )
+
+    assert client.post_activity(activity).ok
+    assert transport.body() == {"activities": [activity.to_api()]}
+
+
 # --- the allowlist --------------------------------------------------------------------------------------------------
 
 # Every string in a request body that is sent as given, and why. Anything else must be a redaction slot, so a new

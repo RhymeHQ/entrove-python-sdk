@@ -518,5 +518,170 @@
     "detector": "address",
     "input": "version 3 Test Drive",
     "expected": "version 3 Test Drive"
+  },
+  {
+    "detector": "code",
+    "input": "The card code printed below is GCSYN-7Q4F-9K2M-X3PL",
+    "expected": "The card code printed below is [code]"
+  },
+  {
+    "detector": "code",
+    "input": "your PIN for the new card is 4821",
+    "expected": "your PIN for the new card is [code]"
+  },
+  {
+    "detector": "code",
+    "input": "Your gift card code, as requested, is 7KQ2-9XPM. Thanks!",
+    "expected": "Your gift card code, as requested, is [code]. Thanks!"
+  },
+  {
+    "detector": "code",
+    "input": "the voucher you were sent reads ABCD-EFGH-JKLM",
+    "expected": "the voucher you were sent reads [code]"
+  },
+  {
+    "detector": "code",
+    "input": "your gift card number is 1234567812345678",
+    "expected": "your gift card number is [code]"
+  },
+  {
+    "detector": "code",
+    "input": "the OTP we texted you: 552 301",
+    "expected": "the OTP we texted you: [code]"
+  },
+  {
+    "detector": "code",
+    "input": "Ihr Gutscheincode für die neue Karte lautet 7KQ2-9XPM",
+    "expected": "Ihr Gutscheincode für die neue Karte lautet [code]"
+  },
+  {
+    "detector": "code",
+    "input": "Le code de votre carte cadeau, valable un an, est 4821 7730",
+    "expected": "Le code de votre carte cadeau, valable un an, est [code]"
+  },
+  {
+    "detector": "code",
+    "input": "El código de tu nueva tarjeta regalo, por favor, es 9X4K-22PQ",
+    "expected": "El código de tu nueva tarjeta regalo, por favor, es [code]"
+  },
+  {
+    "detector": "code",
+    "input": "il codice della tua carta è 48213",
+    "expected": "il codice della tua carta è [code]"
+  },
+  {
+    "detector": "code",
+    "input": "Your code for order 12345 is 4821",
+    "expected": "Your code for order 12345 is [code]"
+  },
+  {
+    "detector": "code",
+    "input": "Please redeem GCSYN-7Q4F-9K2M-X3PL at checkout",
+    "expected": "Please redeem [code] at checkout"
+  },
+  {
+    "detector": "code",
+    "input": "Here you go: AB12-CD34-EF56.",
+    "expected": "Here you go: [code]."
+  },
+  {
+    "detector": "code",
+    "input": "use abc123-def456-ghi789 when asked",
+    "expected": "use [code] when asked"
+  },
+  {
+    "detector": "code",
+    "input": "Customer pasted 7HG2-99KX-Q3PL and 1A2B-3C4D-5E6F",
+    "expected": "Customer pasted [code] and [code]"
+  },
+  {
+    "detector": "code",
+    "input": "Delivered on 2026-12-02, order ORD-889214",
+    "expected": "Delivered on 2026-12-02, order ORD-889214"
+  },
+  {
+    "detector": "code",
+    "input": "Ticket 550e8400-e29b-41d4-a716-446655440000 reopened",
+    "expected": "Ticket 550e8400-e29b-41d4-a716-446655440000 reopened"
+  },
+  {
+    "detector": "code",
+    "input": "Activity zd:123:456 synced",
+    "expected": "Activity zd:123:456 synced"
+  },
+  {
+    "detector": "code",
+    "input": "A state-of-the-art client, v1.2.3 released",
+    "expected": "A state-of-the-art client, v1.2.3 released"
+  },
+  {
+    "detector": "code",
+    "input": "the gift card code is valid",
+    "expected": "the gift card code is valid"
+  },
+  {
+    "detector": "code",
+    "input": "your PIN is here",
+    "expected": "your PIN is here"
+  },
+  {
+    "detector": "code",
+    "input": "the zip code on file is 90210",
+    "expected": "the zip code on file is 90210"
+  },
+  {
+    "detector": "code",
+    "input": "the error code returned was 5003",
+    "expected": "the error code returned was 5003"
+  },
+  {
+    "detector": "code",
+    "input": "promo code for this week is SPRING2024",
+    "expected": "promo code for this week is SPRING2024"
+  },
+  {
+    "detector": "code",
+    "input": "Please do a code review of build 4821",
+    "expected": "Please do a code review of build 4821"
+  },
+  {
+    "detector": "code",
+    "input": "Order 4929123456789012 shipped",
+    "expected": "Order 4929123456789012 shipped"
+  },
+  {
+    "detector": "code",
+    "input": "Ticket 1234567812345678 and order ORD-889214 closed",
+    "expected": "Ticket 1234567812345678 and order ORD-889214 closed"
+  },
+  {
+    "detector": "code",
+    "input": "Gift card code sent. Order 48213 shipped",
+    "expected": "Gift card code sent. Order 48213 shipped"
+  },
+  {
+    "detector": "code",
+    "input": "the gift card\norder 48213 shipped",
+    "expected": "the gift card\norder 48213 shipped"
+  },
+  {
+    "detector": "code",
+    "input": "The gift card worth 1000 EUR arrived",
+    "expected": "The gift card worth 1000 EUR arrived"
+  },
+  {
+    "detector": "code",
+    "input": "Ref SKU-1234-XL and COVID-19 and x86-64-bit",
+    "expected": "Ref SKU-1234-XL and COVID-19 and x86-64-bit"
+  },
+  {
+    "detector": "code",
+    "input": "Your code is [code] and the card [card] for [phone]",
+    "expected": "Your code is [code] and the card [card] for [phone]"
+  },
+  {
+    "detector": "code",
+    "input": "Invoices INV-2024-0042 and ORD-2026-000123 paid",
+    "expected": "Invoices INV-2024-0042 and ORD-2026-000123 paid"
   }
 ]

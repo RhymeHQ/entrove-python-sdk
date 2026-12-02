@@ -1,9 +1,10 @@
 """Rule-based detectors for dates of birth, national ids and addresses: no model, no network.
 
 They run in the pattern pass, after `_pii`'s rules, and write agent-forge's placeholders (`[dob]`, `[id]`,
-`[address]`), plus the SDK's own `[code]` for PINs, passwords, vouchers and one-time codes. Each is conservative: a date is a date of birth only after a birth keyword, an id must pass its check
-digit or format rules, a passport number needs a passport keyword, and an address needs a house number next to a street
-word. No rule can match a placeholder, so redacting twice changes nothing.
+`[address]`), plus the SDK's own `[code]` for PINs, passwords, vouchers and one-time codes. Each is conservative: a
+date is a date of birth only after a birth keyword, an id must pass its check digit or format rules, a passport number
+needs a passport keyword, an address needs a house number next to a street word, and a code needs a code keyword
+earlier in its sentence or the dash-grouped shape of a gift card code. No rule can match a placeholder, so redacting twice changes nothing.
 """
 
 from __future__ import annotations
@@ -217,6 +218,70 @@ def _code_ok(m: re.Match[str]) -> bool:
     return 4 <= len(bare) <= 32 and (any(c.isdigit() for c in bare) or bare.isupper())
 
 
+# A keyword further back in the same sentence: "The card code printed below is GCSYN-7Q4F". The value may be the sixth
+# word after the keyword at the most, and the window ends at ".", "!" or "?" before a space, or at a line break.
+_WINDOW_WORDS = 6
+_KEYWORD = re.compile(rf"(?<![\w\[])(?i:{_CODE_WORDS}|{_PASSWORD_WORDS})(?!\w)")
+_SENTENCE_END = re.compile(r"[.!?](?=\s|$)|\n")
+# Not part of a longer word, number, path, id or placeholder ("v1.2.3", "zd:123:456", "#48213", "$1000", "[code]").
+_WINDOW_VALUE = re.compile(
+    r"(?<![\w\[\]./:@#$€£+-])(\d{1,8}(?: \d{2,8})+|[A-Za-z0-9]+(?:-[A-Za-z0-9]+)*)(?![\w\]-])(?![.,:/@]\w)"
+)
+# "1000 EUR", "50%": an amount, not a code.
+_AMOUNT_AFTER = re.compile(r"[^\S\n]*(?:[%$€£]|(?i:eur|usd|gbp|chf|dollars?|euros?|pounds?)(?!\w))")
+# "your code for order 12345 is 4821": the value right after one of these is a reference, kept; the window goes on.
+_REFERENCE_WORDS = frozenset("order ticket invoice case line tracking ref bestellung commande pedido ordine".split())
+# "code review 4821": the keyword names something else.
+_NOT_A_CODE_AFTER = re.compile(r"\s*(?i:review(?:s|ed|er|ers|ing)?|base|block|snippet)(?!\w)")
+
+
+def _window_values(text: str) -> list[tuple[int, int]]:
+    """The spans of code-like values within the window after each code or password keyword."""
+    spans: list[tuple[int, int]] = []
+    for keyword in _KEYWORD.finditer(text):
+        before = text[: keyword.start()].split()
+        if (before and before[-1].lower() in _NOT_SECRET) or _NOT_A_CODE_AFTER.match(text, keyword.end()):
+            continue
+        end = m.start() if (m := _SENTENCE_END.search(text, keyword.end())) else len(text)
+        for value in _WINDOW_VALUE.finditer(text, keyword.end(), end):
+            words = [w.strip(".,;:!?()\"'“”«»").lower() for w in text[keyword.end() : value.start()].split()]
+            words = [w for w in words if any(c.isalnum() for c in w)]
+            # "gift card, error code 5003": a code that isn't secret ends the window.
+            if len(words) >= _WINDOW_WORDS or any(w in _NOT_SECRET for w in words):
+                break
+            if words and words[-1] in _REFERENCE_WORDS:
+                continue
+            if _looks_like_code(value[0]) and not _AMOUNT_AFTER.match(text, value.end()):
+                spans.append(value.span())
+    return sorted(set(spans))
+
+
+def _looks_like_code(token: str) -> bool:
+    """4–32 letters and digits with a digit in them, or capitals grouped by dashes: not "valid", "here" or "OTP"."""
+    bare = token.replace(" ", "").replace("-", "")
+    return 4 <= len(bare) <= 32 and (any(c.isdigit() for c in bare) or ("-" in token and bare.isupper()))
+
+
+def _redact_code_windows(text: str) -> tuple[str, bool]:
+    spans = _window_values(text)
+    for start, end in reversed(spans):
+        text = text[:start] + "[code]" + text[end:]
+    return text, bool(spans)
+
+
+# No keyword needed: three or more dash-separated groups of 3–6 letters and digits, with digits in two groups at least
+# and letters in two groups at least ("GCSYN-7Q4F-9K2M-X3PL", "AB12-CD34-EF56"). Dates, UUIDs, order ids such as
+# "ORD-889214" and "ORD-2026-000123", "state-of-the-art", versions and ids with ":" don't have that shape.
+_SHAPED_CODE = re.compile(r"(?<![\w\[\]./:@#+-])[A-Za-z0-9]{3,6}(?:-[A-Za-z0-9]{3,6}){2,}(?![\w-])(?![.:/@]\w)")
+
+
+def _shaped_code_ok(m: re.Match[str]) -> bool:
+    groups = m[0].split("-")
+    return (
+        sum(any(c.isdigit() for c in g) for g in groups) >= 2 and sum(any(c.isalpha() for c in g) for g in groups) >= 2
+    )
+
+
 # --- the rules, in order ----------------------------------------------------------------------------------------------
 
 type _Check = Callable[[re.Match[str]], bool]
@@ -237,6 +302,7 @@ _RULES: list[tuple[HeuristicKind, re.Pattern[str], _Check | None, int]] = [
     ("address", _ZIP_AFTER_STATE, None, 2),
     ("code", _CODE, _code_ok, 2),
     ("code", _PASSWORD, None, 2),
+    ("code", _SHAPED_CODE, _shaped_code_ok, 0),
 ]
 
 
@@ -255,6 +321,9 @@ def redact_heuristics(text: str) -> tuple[str, set[HeuristicKind]]:
             return m[0][:start] + f"[{kind}]" + m[0][end:]
 
         text = pattern.sub(replace, text)
+    text, found = _redact_code_windows(text)
+    if found:
+        kinds.add("code")
     return text, kinds
 
 
