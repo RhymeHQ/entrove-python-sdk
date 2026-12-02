@@ -20,12 +20,17 @@ MAX_INTENT_RESULTS = 100
 MAX_SUMMARY_LENGTH = 2000
 MAX_TOOL_DESCRIPTION_LENGTH = 2000
 MAX_TOOL_PARAMETERS_BYTES = 16 * 1024
+MAX_TOOL_CALLS = 500
+MAX_MODEL_CALLS = 500
 # The server stores integers as Postgres `integer`.
 INT32_MAX = 2**31 - 1
 
 MetadataScalar = str | int | float | bool | None
 MetadataValue = MetadataScalar | list[MetadataScalar]
 ToolName = Annotated[str, Field(pattern=r"^[A-Za-z0-9_][A-Za-z0-9._:/-]{0,99}$")]
+ModelName = Annotated[str, Field(pattern=r"^[A-Za-z0-9][A-Za-z0-9._:/@-]{0,99}$")]
+Count = Annotated[int, Field(ge=0, le=INT32_MAX)]
+CallId = Annotated[str, Field(min_length=1, max_length=200)]
 
 
 class _Request(BaseModel):
@@ -138,7 +143,7 @@ class Reference(_Request):
 
 
 class ModelUsage(_Request):
-    model: str = Field(pattern=r"^[A-Za-z0-9][A-Za-z0-9._:/@-]{0,99}$")
+    model: ModelName
     input_tokens: int = Field(ge=0, le=INT32_MAX)
     output_tokens: int = Field(ge=0, le=INT32_MAX)
     cached_input_tokens: int | None = Field(default=None, ge=0, le=INT32_MAX)
@@ -153,11 +158,33 @@ class ModelUsage(_Request):
 
 
 class ToolCall(_Request):
+    """One tool call. `offset_ms` is from the activity's `occurred_at` (the turn's start) to the call's start."""
+
     name: ToolName
     ok: bool | None = None
-    duration_ms: int | None = Field(default=None, ge=0, le=INT32_MAX)
+    duration_ms: Count | None = None
+    offset_ms: Count | None = None
+    step: CallId | None = None  # the workflow step key the call ran in
+    id: CallId | None = None  # unique across the activity's `tools` and `model_calls`
+    parent_id: CallId | None = None  # the `id` of the call this one ran inside
 
-    _reject_null = _not_null("ok", "duration_ms")
+    _reject_null = _not_null("ok", "duration_ms", "offset_ms", "step", "id", "parent_id")
+
+
+class ModelCall(_Request):
+    """One model request, timed like a `ToolCall`, with its own token counts. `usage` keeps the per-model totals."""
+
+    model: ModelName
+    offset_ms: Count
+    duration_ms: Count
+    step: CallId | None = None
+    id: CallId | None = None
+    parent_id: CallId | None = None
+    input_tokens: Count | None = None
+    output_tokens: Count | None = None
+    cached_input_tokens: Count | None = None
+
+    _reject_null = _not_null("step", "id", "parent_id", "input_tokens", "output_tokens", "cached_input_tokens")
 
 
 class Activity(_Request):
@@ -187,12 +214,32 @@ class Activity(_Request):
     duration_ms: int | None = Field(default=None, ge=0, le=INT32_MAX)
     references: list[Reference] | None = Field(default=None, max_length=20)
     usage: list[ModelUsage] | None = Field(default=None, max_length=20)
-    tools: list[ToolCall] | None = Field(default=None, max_length=500)
+    tools: list[ToolCall] | None = Field(default=None, max_length=MAX_TOOL_CALLS)
+    model_calls: list[ModelCall] | None = Field(default=None, max_length=MAX_MODEL_CALLS)
     metadata: dict[str, MetadataValue] | None = None
 
     _reject_null = _not_null(
-        "mode", "action", "occurred_at", "request", "workflow", "step", "intent", "references", "metadata"
+        "mode",
+        "action",
+        "occurred_at",
+        "request",
+        "workflow",
+        "step",
+        "intent",
+        "references",
+        "model_calls",
+        "metadata",
     )
+
+    @model_validator(mode="after")
+    def _call_ids(self) -> Self:
+        calls = [*(self.tools or []), *(self.model_calls or [])]
+        ids = [c.id for c in calls if c.id is not None]
+        if len(ids) != len(set(ids)):
+            raise ValueError("call ids must be unique across tools and model_calls")
+        if any(c.parent_id is not None and c.parent_id not in ids for c in calls):
+            raise ValueError("parent_id must be the id of a call in tools or model_calls")
+        return self
 
 
 class ToolDefinition(_Request):

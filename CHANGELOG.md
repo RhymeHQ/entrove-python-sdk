@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.3.0 (unreleased)
+
+- Tool call waterfall. `ToolCall` gains `offset_ms` (from the activity's `occurred_at`), `step`, `id` and `parent_id`; the new `ModelCall` and `Activity.model_calls` (up to 500) time each model request, with its own token counts. `Activity` refuses ids repeated across `tools` and `model_calls` and a `parent_id` naming no call in them. `occurred_at` now means the start of the turn, with `duration_ms` the whole turn.
+- `ToolTrace` records them: `trace.call(name, step=...)` and `trace.model_call(model, step=...)` time a block (`with` or `async with`, concurrency-safe) on a monotonic clock from `trace.started_at`, record `ok=False` when the block raises, and keep the first 500 of each with a warning.
+- **Don't send the new fields to a server that predates them**: it rejects the activity rather than ignoring them. Wait until agent-forge's waterfall contract is deployed.
+
 ## 0.2.0 (2026-12-02)
 
 - Renamed to Entrove: the package is `entrove-sdk`, imported as `entrove`, with `Entrove`, `AsyncEntrove`, `EntroveClient`, `AsyncEntroveClient`, `EntroveError`, `FakeEntrove` and `AsyncFakeEntrove`. The environment variables are `ENTROVE_API_KEY` and `ENTROVE_BASE_URL`, the logger is `entrove` and the User-Agent is `entrove-python/<version>`. `RHYME_*` variables still work with a `DeprecationWarning`. `rhyme-sdk` 0.2.0, its last release before it is archived, is a deprecated package that installs `entrove-sdk` (any 0.x from 0.2.0) and a `rhyme` alias for it, so `pip install -U rhyme-sdk` keeps old code working (`import rhyme` and the old names, with a `DeprecationWarning`). The alias will be removed in a later release. See the README's migration steps.
