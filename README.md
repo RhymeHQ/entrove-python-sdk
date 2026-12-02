@@ -130,22 +130,30 @@ A server without `input_text` ignores it with an `unknown_field` warning.
 
 ### Claiming a ticket
 
-When several workers can pick up the same ticket turn, claim it first. `claim_activity` atomically makes the activity `pending` with a lease, unless another worker's lease is still fresh or the turn has finished. Run the turn only on `claimed`, then finish with a normal post:
+When several workers can pick up the same ticket turn, claim it first. `claim()` atomically makes the activity `pending` with a lease, unless another worker's lease is still fresh or the turn has finished, and gives you a handle for the turn:
 
 ```python
 from entrove import Activity
 
-claim = client.claim_activity("zendesk:4822:1", lease_seconds=300)  # longer than a turn takes
-if claim.result == "claimed":
-    run_turn()
-    client.post_activity(Activity(external_id="zendesk:4822:1", status="done"))
+with client.claim("zendesk:4822:1", lease_seconds=300) as claim:  # a lease longer than a turn takes
+    if claim.ok:
+        output = run_turn()
+        claim.finish(Activity(external_id="zendesk:4822:1", status="done", output=output))
 ```
 
-- `claimed`: the turn is yours. The activity was new, `failed`, or `pending` with an `updated_at` older than the lease. It is now `pending` with `updated_at` set to now.
-- `held`: another worker's `pending` is within its lease. Nothing changes.
-- `finished`: the activity is `done`, `handed_over` or `no_action`. Nothing changes.
+- **Run the turn only if `claim.ok`**, which is true when `claim.result` is `claimed`. `held` means another worker's `pending` is within its lease, and `finished` means the activity is `done`, `handed_over` or `no_action`. On either of those, the block should do nothing, and leaving it posts nothing.
+- **`claim.finish(activity)`** posts the turn's final activity under the claimed external id. A plain dict can leave out `externalId`; a different id raises `ValueError`, and a second `finish` raises `RuntimeError`.
+- **If the block raises, or returns without finishing**, leaving it posts `failed` for the turn, so the next worker can claim it at once instead of waiting out the lease. The block's exception still propagates; if posting `failed` also fails, that error is only logged, by type, on the `entrove` logger.
+- **`claim.renew()`** posts `pending` again, restarting the lease during a long turn.
+- **`claim.activity`** is the activity after the claim, the same as `get_activity` returns.
 
-`mode=` and `occurred_at=` set those fields when the claim creates the activity, as on a post. If a claim's response is lost and the client [retries](#errors-and-retries) it, the retry can come back `held` against your own claim. The turn then waits up to one lease before it can be claimed again, and never runs twice. To renew a lease during a long turn, post `pending` again. `claim.activity` is the activity after the claim, the same as `get_activity` returns.
+`AsyncEntrove.claim()` works the same way with `async with`, and `await claim.finish(...)` and `await claim.renew()`.
+
+A turn is `claimed` when its activity is new, `failed`, or `pending` with an `updated_at` older than the lease; it is then `pending` with `updated_at` set to now. `mode=` and `occurred_at=` set those fields when the claim creates the activity, as on a post.
+
+`claim()` is built on `claim_activity()`, the low-level call. It returns the same `ActivityClaim` (`result` and `activity`) and posts nothing else, so a turn you claim with it is yours to finish with `post_activity`.
+
+If a claim's response is lost and the client [retries](#errors-and-retries) it, the retry can come back `held` against your own claim. The turn then waits up to one lease before it can be claimed again, and never runs twice.
 
 ### Batching
 
@@ -308,7 +316,7 @@ assert fake.workflow_requests[-1]["intentId"] == gift_card.id
 assert [t["name"] for t in fake.workflow_requests[-1]["tools"]] == ["get_order"]  # in API field names
 ```
 
-`claim_activity` follows the same lease rule against `fake.activities`, with `updated_at` from `fake.clock`, and `fake.claims` records each body sent. To test that your agent skips a turn another worker holds, post that worker's `pending` first; to test a takeover, post it with the clock set back:
+`claim()` and `claim_activity()` follow the same lease rule against `fake.activities`, with `updated_at` from `fake.clock`. `fake.claims` records each claim sent, and `fake.posted` shows a claim's final, `pending` or `failed` posts. To test that your agent skips a turn another worker holds, post that worker's `pending` first; to test a takeover, post it with the clock set back:
 
 ```python
 from datetime import UTC, datetime, timedelta

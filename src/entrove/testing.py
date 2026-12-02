@@ -12,6 +12,7 @@ from __future__ import annotations
 import itertools
 import uuid
 from collections.abc import Callable, Iterable, Mapping
+from contextlib import AbstractAsyncContextManager, AbstractContextManager
 from datetime import UTC, datetime, timedelta
 from typing import Any
 
@@ -26,6 +27,7 @@ from ._base_client import (
     only_result,
     workflow_request,
 )
+from ._claim import AsyncClaim, Claim, aclaim_context, claim_context
 from ._exceptions import NotFoundError
 from ._post_all import apost_all, post_all
 from .types import (
@@ -292,6 +294,16 @@ class FakeEntrove(_Recorder):
     ) -> ActivityClaim:
         return self._claim(external_id, lease_seconds, mode, occurred_at)
 
+    def claim(
+        self,
+        external_id: str,
+        *,
+        lease_seconds: int,
+        mode: ActivityMode | ActivityModeName | None = None,
+        occurred_at: datetime | None = None,
+    ) -> AbstractContextManager[Claim]:
+        return claim_context(self, external_id, lease_seconds, mode, occurred_at)
+
     def search_intents(self, summary: str, *, limit: int | None = None) -> IntentSearchResult:
         return self._search_intents(summary, limit)
 
@@ -346,6 +358,16 @@ class AsyncFakeEntrove(_Recorder):
         occurred_at: datetime | None = None,
     ) -> ActivityClaim:
         return self._claim(external_id, lease_seconds, mode, occurred_at)
+
+    def claim(
+        self,
+        external_id: str,
+        *,
+        lease_seconds: int,
+        mode: ActivityMode | ActivityModeName | None = None,
+        occurred_at: datetime | None = None,
+    ) -> AbstractAsyncContextManager[AsyncClaim]:
+        return aclaim_context(self, external_id, lease_seconds, mode, occurred_at)
 
     async def search_intents(self, summary: str, *, limit: int | None = None) -> IntentSearchResult:
         return self._search_intents(summary, limit)

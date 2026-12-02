@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import asyncio
+from contextlib import nullcontext
 from datetime import UTC, datetime, timedelta
 
 import pytest
@@ -81,29 +82,84 @@ def test_fake_get_activity_raises_not_found_and_rejected_items_are_not_stored():
     assert exc.value.code == "activity_not_found"
 
 
+def _turn(handle, fake, block):
+    """What an agent's `with` block does with its claim."""
+    if not handle.ok:
+        return
+    if block == "finish":
+        handle.finish({"status": "done", "summary": "Replied"})
+    elif block.startswith("raise"):
+        if block == "raise-and-the-failed-post-fails":
+            fake.error = InternalServerError("boom", status_code=500)
+        raise ValueError("the turn broke")
+
+
 @pytest.mark.parametrize(
-    ("before", "age", "result"),
+    ("before", "age", "result", "block", "posts"),
     [
-        (None, None, "claimed"),
-        ("pending", timedelta(seconds=299), "held"),
-        ("pending", timedelta(seconds=300), "claimed"),
-        ("failed", timedelta(0), "claimed"),
-        ("no_action", timedelta(0), "finished"),
+        (None, timedelta(0), "claimed", "finish", ["done"]),
+        ("pending", timedelta(seconds=299), "held", "finish", []),
+        ("pending", timedelta(seconds=300), "claimed", "raise", ["failed"]),
+        ("failed", timedelta(0), "claimed", "return", ["failed"]),
+        ("no_action", timedelta(0), "finished", "finish", []),
+        (None, timedelta(0), "claimed", "raise-and-the-failed-post-fails", []),
     ],
-    ids=["new", "held", "takeover-after-expiry", "failed", "finished"],
+    ids=["new", "held", "takeover-after-expiry", "failed", "finished", "failed-post-fails"],
 )
-def test_fake_claim_follows_the_lease_rule(before, age, result):
+def test_fake_claim_follows_the_lease_rule_and_marks_unfinished_turns_failed(before, age, result, block, posts):
     now = T0
     fake = FakeEntrove(clock=lambda: now)
     if before is not None:
         fake.post_activity({"externalId": "t1", "status": before})
-        now = T0 + age
-    claim = fake.claim_activity("t1", lease_seconds=300, mode="shadow")
-    assert claim.result == result
+    now = T0 + age
+    seen = len(fake.posted)
+    with pytest.raises(ValueError, match="the turn broke") if block.startswith("raise") else nullcontext():
+        with fake.claim("t1", lease_seconds=300, mode="shadow") as handle:
+            _turn(handle, fake, block)
+
+    assert (handle.result, handle.ok) == (result, result == "claimed")
     status, updated_at = ("pending", now) if result == "claimed" else (before, T0)
-    assert (claim.activity.status, claim.activity.updated_at) == (status, updated_at)
-    assert fake.get_activity("t1").updated_at == updated_at
+    assert (handle.activity.status, handle.activity.updated_at) == (status, updated_at)
     assert fake.claims == [{"externalId": "t1", "leaseSeconds": 300, "mode": "shadow"}]
+    assert [p["status"] for p in fake.posted[seen:]] == posts
+    if posts == ["failed"]:
+        assert fake.posted[-1] == {"externalId": "t1", "status": "failed", "mode": handle.activity.mode}  # stored mode
+
+
+def test_fake_claim_finish_posts_once_under_the_claimed_id():
+    fake = FakeEntrove()
+    with fake.claim("t1", lease_seconds=300) as handle:
+        with pytest.raises(ValueError):
+            handle.finish(Activity(external_id="t2", status="done"))
+        assert handle.finish(Activity(external_id="t1", status="done")).result == "updated"
+        with pytest.raises(RuntimeError):
+            handle.finish({"status": "done"})
+    assert [p["externalId"] for p in fake.posted] == ["t1"]
+
+
+def test_fake_claim_renew_restarts_the_lease():
+    now = T0
+    fake = FakeEntrove(clock=lambda: now)
+    with fake.claim("t1", lease_seconds=300) as handle:
+        now = T1
+        handle.renew()
+        assert fake.get_activity("t1").updated_at == T1
+        assert fake.claim_activity("t1", lease_seconds=300).result == "held"
+        handle.finish({"status": "done"})
+    assert fake.posted[0] == {"externalId": "t1", "status": "pending", "mode": "live"}
+
+
+def test_async_fake_claim_marks_a_failed_turn():
+    fake = AsyncFakeEntrove()
+
+    async def run() -> None:
+        async with fake.claim("t1", lease_seconds=300) as handle:
+            assert handle.ok
+            raise ValueError("the turn broke")
+
+    with pytest.raises(ValueError):
+        asyncio.run(run())
+    assert fake.posted == [{"externalId": "t1", "status": "failed", "mode": "live"}]
 
 
 def test_fake_returns_a_scripted_result_once():

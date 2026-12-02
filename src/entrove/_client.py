@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import time
 from collections.abc import Callable, Iterable
+from contextlib import AbstractContextManager
 from datetime import datetime
 from typing import Any, Protocol
 
@@ -27,6 +28,7 @@ from ._base_client import (
     transport_error,
     workflow_request,
 )
+from ._claim import Claim, claim_context
 from ._post_all import post_all
 from .types import (
     MAX_BATCH,
@@ -64,6 +66,15 @@ class EntroveClient(Protocol):
         mode: ActivityMode | ActivityModeName | None = None,
         occurred_at: datetime | None = None,
     ) -> ActivityClaim: ...
+
+    def claim(
+        self,
+        external_id: str,
+        *,
+        lease_seconds: int,
+        mode: ActivityMode | ActivityModeName | None = None,
+        occurred_at: datetime | None = None,
+    ) -> AbstractContextManager[Claim]: ...
 
     def search_intents(self, summary: str, *, limit: int | None = None) -> IntentSearchResult: ...
 
@@ -150,6 +161,21 @@ class Entrove(BaseClient):
         """
         path, body = claim_request(external_id, lease_seconds, mode, occurred_at)
         return parse_activity_claim(self._request("POST", path, body), path)
+
+    def claim(
+        self,
+        external_id: str,
+        *,
+        lease_seconds: int,
+        mode: ActivityMode | ActivityModeName | None = None,
+        occurred_at: datetime | None = None,
+    ) -> AbstractContextManager[Claim]:
+        """Claim the turn for the `with` block; see `Claim`.
+
+        Run the turn only if the handle is `ok`, and end it with `finish()`. If the block raises, or returns without
+        finishing a turn it claimed, exit posts `failed` so the next worker can retry at once.
+        """
+        return claim_context(self, external_id, lease_seconds, mode, occurred_at)
 
     def search_intents(self, summary: str, *, limit: int | None = None) -> IntentSearchResult:
         """The intents to choose from for a request summary (`workflows:read`).
