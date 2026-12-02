@@ -28,6 +28,8 @@ def test_offsets_durations_and_failures_from_one_clock():
     with trace.call("refund") as call:
         clock.now += 0.01
         call.ok = False
+    with trace.call("not_run") as dropped:
+        dropped.discard()
     clock.now += 0.04
     assert trace.model_calls == [
         ModelCall(model="m", offset_ms=0, duration_ms=200, step="find", input_tokens=10, output_tokens=2)

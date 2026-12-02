@@ -47,6 +47,10 @@ class CallSpan:
     async def __aenter__(self) -> Self:
         return self.__enter__()
 
+    def discard(self) -> None:
+        """Leave this call out of the trace, as if it never ran."""
+        self._trace._discard(self)
+
     async def __aexit__(
         self, exc_type: type[BaseException] | None, exc: BaseException | None, tb: TracebackType | None
     ) -> None:
@@ -123,7 +127,9 @@ class ToolTrace:
 
     def _begin(self, span: CallSpan) -> None:
         spans, cap, kind = (
-            (self._tools, MAX_TOOL_CALLS, "tool calls") if span.name else (self._models, MAX_MODEL_CALLS, "model calls")
+            (self._tools, MAX_TOOL_CALLS, "tool calls")
+            if span.model is None
+            else (self._models, MAX_MODEL_CALLS, "model calls")
         )
         with self._lock:
             span._start = self._clock()
@@ -133,6 +139,11 @@ class ToolTrace:
             warn, self._warned = kind not in self._warned, self._warned | {kind}
         if warn:
             warnings.warn(f"ToolTrace keeps the first {cap} {kind}; later ones are not recorded", stacklevel=3)
+
+    def _discard(self, span: CallSpan) -> None:
+        with self._lock:
+            for spans in (self._tools, self._models):
+                spans[:] = [s for s in spans if s is not span]
 
     def _end(self, span: CallSpan) -> None:
         span._duration_ms = max(0, round((self._clock() - span._start) * 1000))
