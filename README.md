@@ -126,7 +126,7 @@ A server without `input_text` ignores it with an `unknown_field` warning.
 
 ### Redacting PII before sending
 
-`entrove.redaction` redacts activities on the agent's side, before they are sent. `RedactingEntrove` and `AsyncRedactingEntrove` take the same arguments and have the same methods as `Entrove` and `AsyncEntrove`. Every post (`post_activity`, `post_activities` and `post_all`) sends `redact_activity(activity)` instead of the activity, so the agent needs no redaction code of its own:
+`entrove.redaction` redacts on the agent's side, before anything is sent. `RedactingEntrove` and `AsyncRedactingEntrove` take the same arguments and have the same methods as `Entrove` and `AsyncEntrove`, plus `redactor=`. Every post (`post_activity`, `post_activities` and `post_all`) sends a redacted copy of each activity, and `search_intents` sends a redacted summary, so the agent needs no redaction code of its own:
 
 ```python
 from entrove.redaction import AsyncRedactingEntrove
@@ -135,10 +135,34 @@ async with AsyncRedactingEntrove() as client:  # in place of AsyncEntrove()
     result = await client.post_activity(activity)
 ```
 
-- **What's redacted:** the text fields (`requester`, `ask`, `summary`, `outcome`, `escalation_reason`, `output`, `input_text`), each reference's `ref` and every string in `metadata`. Ids, enums, tool names, usage and URLs in `request` and `references` are sent as given. Your activity isn't changed: a redacted copy is sent.
-- **How:** by pattern only. Emails (domain included), phone numbers, card numbers (Luhn-checked, so order and ticket numbers survive), IBANs (checksum-checked), URLs and IPv4 addresses become `[email]`, `[phone]`, `[card]`, `[iban]`, `[url]` and `[ip]`. Text over the server's limit is then cut to fit, ending in `…`, never inside a placeholder. `redact_text` and `redact_activity` are there if you need them directly.
-- **What it misses:** names, street addresses, dates of birth and national ids. Entrove's own DLP redacts what it receives as the fail-safe. A `pii_redacted` warning on a result means it found something the client missed; the client logs it at `WARNING` on the `entrove.redaction` logger with the `external_id`, field and kinds only, never the text.
-- **When Entrove's DLP is down,** it refuses writes with `503 redaction_unavailable`. The client retries as usual. If the retries fail too, the error is raised and the batch is logged as dropped on `entrove.redaction`, with its ids and the error code only.
+- **What's redacted:** the text fields (`requester`, `ask`, `summary`, `outcome`, `escalation_reason`, `output`, `input_text`), each reference's `ref`, every string in `metadata`, and the `search_intents` summary. Ids, enums, tool names, usage and URLs in `request` and `references` are sent as given. Your activity isn't changed: a redacted copy is sent.
+- **Patterns, always:** emails (domain included), phone numbers, card numbers (Luhn-checked, so order and ticket numbers survive), IBANs (checksum-checked), URLs and IPv4 addresses become `[email]`, `[phone]`, `[card]`, `[iban]`, `[url]` and `[ip]`. `redact_text` and `redact_activity` are there if you need them directly.
+- **Then a redactor, if you pass one,** for what patterns miss: names, street addresses, dates of birth and national ids. It is called once per batch with every non-empty text part, after the patterns, and text over the server's limit is cut to fit only after both, ending in `…`, never inside a placeholder. Without one, only patterns run, and the client says so once at `INFO` on the `entrove.redaction` logger.
+- **If the redactor fails,** activities are still posted, but without `requester`, `ask`, `output` and `input_text`; the other fields go pattern-redacted. That's logged at `WARNING` with the `external_id`s and the error class only. `search_intents` raises `RedactionUnavailable` (an `EntroveError`) instead of sending the summary. Neither ever includes the text.
+- **Entrove redacts what it receives too,** as the fail-safe. A `pii_redacted` warning on a result means it found something the client missed; the client logs it at `WARNING` on `entrove.redaction` with the `external_id`, field and kinds only. When Entrove's DLP is down it refuses writes with `503 redaction_unavailable`; the client retries as usual, and if the retries fail too, the error is raised and the batch is logged as dropped, with its ids and the error code only.
+
+#### Google DLP
+
+`GoogleDlpRedactor` (and `AsyncGoogleDlpRedactor` for the async client) masks with Google Cloud DLP, using the same info types and placeholders as Entrove's own fail-safe: `[name]`, `[address]`, `[dob]`, `[id]` (passports and national ids), and contact and payment details. Install the extra, which adds `google-auth`:
+
+```bash
+pip install 'entrove-sdk[dlp]'
+```
+
+```python
+from entrove.redaction import AsyncGoogleDlpRedactor, AsyncRedactingEntrove
+
+async with (
+    AsyncGoogleDlpRedactor("my-gcp-project", "europe-west1") as dlp,
+    AsyncRedactingEntrove(redactor=dlp) as client,
+):
+    result = await client.post_activity(activity)
+```
+
+- **Where:** DLP runs in your own GCP project, at the location you give, so text is processed there and never leaves your boundary unredacted. The location must be a region, such as `europe-west1` or `europe-west4` for EU data; `global` or an empty location is refused with an `EntroveError`.
+- **Credentials:** Application Default Credentials, with the DLP API enabled in the project and the `DLP User` role. Pass `credentials=` to use others.
+- **Environment:** `GoogleDlpRedactor.from_env()` reads `ENTROVE_DLP_PROJECT` and `ENTROVE_DLP_LOCATION`. The clients never read them on their own.
+- **Requests:** all the parts go in as few `content:deidentify` requests as fit under 400 KB. Quota and server errors are retried twice; `timeout=` (10 s) is per request. The client doesn't close the redactor: use it in a `with` block or call `close()` (`aclose()`).
 
 ### Batching
 
