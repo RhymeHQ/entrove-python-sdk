@@ -9,7 +9,7 @@ from collections.abc import Callable
 from dataclasses import dataclass
 from typing import Literal
 
-from ._heuristics import redact_heuristics
+from ._heuristics import national_ids, redact_heuristics
 
 type PiiKind = Literal["email", "phone", "card", "iban", "url", "ip", "dob", "id", "address", "code"]
 
@@ -75,3 +75,23 @@ def redact_text(text: str) -> Redacted:
         text = pattern.sub(replace, text)
     text, found = redact_heuristics(text)
     return Redacted(text, frozenset(kinds | found))
+
+
+# What can't be masked in an id without breaking it, so an activity with one in an id is not sent.
+_UNMASKABLE: set[PiiKind] = {"email", "phone", "card", "iban"}
+
+
+def holds_unmaskable_pii(text: str) -> bool:
+    """Whether an id holds an email, phone, card or IBAN number, or a national id.
+
+    A match made of digits alone is taken for a numeric ticket or order id, which may happen to pass a Luhn or NIR check
+    or look like a national phone number; a phone written with `+`, spaces or dashes still counts.
+    """
+    found = [
+        m[0]
+        for kind, pattern, valid in _RULES
+        if kind in _UNMASKABLE
+        for m in pattern.finditer(text)
+        if valid is None or valid(m[0])
+    ]
+    return any(not match.isdigit() for match in found + national_ids(text))

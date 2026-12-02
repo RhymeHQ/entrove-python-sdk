@@ -14,7 +14,7 @@ from .._async_client import AsyncEntrove
 from .._base_client import DEFAULT_MAX_RETRIES, DEFAULT_TIMEOUT, ActivityInput
 from .._client import Entrove
 from .._exceptions import APIConnectionError, APIStatusError, EntroveError
-from ..types import Activity, ActivityBatchResult, IntentSearchResult
+from ..types import MAX_BATCH, Activity, ActivityBatchResult, ActivityResult, BatchCounts, IntentSearchResult, ItemError
 from ._activity import FREE_TEXT, ActivityText
 from ._pii import redact_text
 from ._redactor import AsyncRedactor, RedactionUnavailable, Redactor
@@ -72,8 +72,7 @@ def _rebuilt(
     return [item.build() for item in items]
 
 
-def _redacted(activities: Iterable[ActivityInput], redactor: Redactor | None) -> list[Activity]:
-    items = _taken_apart(activities)
+def _redacted(items: list[ActivityText], redactor: Redactor | None) -> list[Activity]:
     todo = _to_redact(items) if redactor else []
     masked: list[str] | Exception = []
     if redactor and todo:
@@ -84,8 +83,7 @@ def _redacted(activities: Iterable[ActivityInput], redactor: Redactor | None) ->
     return _rebuilt(items, todo, masked)
 
 
-async def _aredacted(activities: Iterable[ActivityInput], redactor: AsyncRedactor | None) -> list[Activity]:
-    items = _taken_apart(activities)
+async def _aredacted(items: list[ActivityText], redactor: AsyncRedactor | None) -> list[Activity]:
     todo = _to_redact(items) if redactor else []
     masked: list[str] | Exception = []
     if redactor and todo:
@@ -94,6 +92,62 @@ async def _aredacted(activities: Iterable[ActivityInput], redactor: AsyncRedacto
         except Exception as e:
             masked = e
     return _rebuilt(items, todo, masked)
+
+
+REFUSED_CODE = "redaction_refused"
+_REFUSED_MESSAGE = "Contains personal data and can't be masked"
+
+
+class _Batch:
+    """A batch taken apart: the activities to send, and those refused for PII in an id, by their index."""
+
+    def __init__(self, activities: Iterable[ActivityInput]) -> None:
+        items = _taken_apart(activities)
+        if not 1 <= len(items) <= MAX_BATCH:
+            raise ValueError(f"post_activities takes 1 to {MAX_BATCH} activities, got {len(items)}")
+        self.size = len(items)
+        self.refused: dict[int, ActivityResult] = {}
+        self.to_send: list[ActivityText] = []
+        self.sent_at: list[int] = []
+        for index, item in enumerate(items):
+            field = item.refused_field()
+            if field is None:
+                self.to_send.append(item)
+                self.sent_at.append(index)
+                continue
+            external_id = item.data["external_id"]
+            # The external id itself may be what holds the PII, so it isn't logged then.
+            logger.warning(
+                "Refused to send activity %s: %s contains personal data that can't be masked",
+                f"at index {index}" if field == "externalId" else external_id,
+                field,
+            )
+            self.refused[index] = ActivityResult(
+                index=index,
+                external_id=external_id,
+                result="rejected",
+                error=ItemError(code=REFUSED_CODE, field=field, message=_REFUSED_MESSAGE),
+                retryable=False,
+            )
+
+    def merged(self, sent: ActivityBatchResult | None) -> ActivityBatchResult:
+        """The server's result with the refused items put back, in the original order, indexes and counts."""
+        if sent is not None and not self.refused:
+            return sent
+        results = dict(self.refused)
+        for result in sent.results if sent else []:
+            index = self.sent_at[result.index] if 0 <= result.index < len(self.sent_at) else result.index
+            results[index] = result.model_copy(update={"index": index})
+        counts = sent.counts if sent else BatchCounts(received=0, created=0, updated=0, stale=0, rejected=0)
+        refused = len(self.refused)
+        counts = counts.model_copy(
+            update={"received": counts.received + refused, "rejected": counts.rejected + refused}
+        )
+        return ActivityBatchResult(
+            request_id=sent.request_id if sent else "",
+            counts=counts,
+            results=[results[i] for i in sorted(results)],
+        )
 
 
 def _unavailable(err: Exception) -> RedactionUnavailable:
@@ -190,15 +244,22 @@ class RedactingEntrove(Entrove):
         return super().search_intents(_summary(summary, self.redactor), limit=limit)
 
     def post_activities(self, activities: Iterable[ActivityInput]) -> ActivityBatchResult:
-        """Redact 1–100 activities and upsert them; see `Entrove.post_activities`."""
-        clean = _redacted(activities, self.redactor)
+        """Redact 1–100 activities and upsert them; see `Entrove.post_activities`.
+
+        An activity with PII in an id field (`externalId`, `request.id`, `intent`, workflow and step keys, tool names)
+        isn't sent: it comes back rejected with the code `redaction_refused`, among the server's results.
+        """
+        split = _Batch(activities)
+        if not split.to_send:
+            return split.merged(None)
+        clean = _redacted(split.to_send, self.redactor)
         try:
             batch = super().post_activities(clean)
         except EntroveError as err:
             _log_dropped(clean, err)
             raise
         _log_server_redactions(batch)
-        return batch
+        return split.merged(batch)
 
 
 class AsyncRedactingEntrove(AsyncEntrove):
@@ -232,11 +293,14 @@ class AsyncRedactingEntrove(AsyncEntrove):
 
     async def post_activities(self, activities: Iterable[ActivityInput]) -> ActivityBatchResult:
         """Redact 1–100 activities and upsert them; see `AsyncEntrove.post_activities`."""
-        clean = await _aredacted(activities, self.redactor)
+        split = _Batch(activities)
+        if not split.to_send:
+            return split.merged(None)
+        clean = await _aredacted(split.to_send, self.redactor)
         try:
             batch = await super().post_activities(clean)
         except EntroveError as err:
             _log_dropped(clean, err)
             raise
         _log_server_redactions(batch)
-        return batch
+        return split.merged(batch)

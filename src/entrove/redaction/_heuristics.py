@@ -256,3 +256,14 @@ def redact_heuristics(text: str) -> tuple[str, set[HeuristicKind]]:
 
         text = pattern.sub(replace, text)
     return text, kinds
+
+
+def national_ids(text: str) -> list[str]:
+    """Every national id or passport number in `text` that passes its checks."""
+    return [
+        m[group]
+        for kind, pattern, check, group in _RULES
+        if kind == "id"
+        for m in pattern.finditer(text)
+        if check is None or check(m)
+    ]

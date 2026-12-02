@@ -18,7 +18,7 @@ def test_redacts_each_text_field(field):
     assert getattr(redact_activity(_activity(**{field: f"to {EMAIL}"})), field) == "to [email]"
 
 
-def test_redacts_references_and_metadata_only_and_leaves_the_original_alone():
+def test_redacts_references_urls_and_metadata_only_and_leaves_the_original_alone():
     url = f"https://support.example.com/tickets?requester={EMAIL}"
     activity = _activity(
         ask=None,
@@ -33,9 +33,12 @@ def test_redacts_references_and_metadata_only_and_leaves_the_original_alone():
 
     assert activity.to_api() == original
     # Unset fields stay unset and null stays null: a null clears the stored value.
+    # URLs keep their scheme, host and path; query values and the fragment are redacted.
+    clean_url = "https://support.example.com/tickets?requester=%5Bemail%5D"
     assert clean == {
         **original,
-        "references": [{"system": "Zendesk", "ref": "ticket from [email]", "url": url}],
+        "request": {"source": "zendesk", "id": "4111111111111111", "url": clean_url},
+        "references": [{"system": "Zendesk", "ref": "ticket from [email]", "url": clean_url}],
         "metadata": {"note": "cc [email]", "contacts": ["[email]", "[phone]", 3, None], "ok": True},
     }
 
