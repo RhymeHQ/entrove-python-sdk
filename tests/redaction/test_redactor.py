@@ -13,7 +13,7 @@ from entrove import Activity, EntroveError, Reference
 from entrove.redaction import AsyncRedactingEntrove, RedactingEntrove, RedactionUnavailable
 
 EMAIL = "jane.doe@example.com"
-# What the fake redactor "finds": stands in for DLP's names, addresses, dates of birth and national ids.
+# What the fake redactor "finds": stands in for a context redactor such as spaCy NER.
 FINDINGS = {"Jane Doe": "[name]", "12 Rue de Rivoli": "[address]", "1 April 1990": "[dob]", "AB123456C": "[id]"}
 INTENTS = {"requestId": "req_s", "strategy": "search", "totalIntents": 0, "intents": []}
 
@@ -126,7 +126,7 @@ def test_no_text_parts_means_no_redactor_call(make):
 @pytest.mark.parametrize(
     ("redactor", "error"),
     [
-        (FakeRedactor(fail=RedactionUnavailable("DLP failed")), "RedactionUnavailable"),
+        (FakeRedactor(fail=RedactionUnavailable("NER failed")), "RedactionUnavailable"),
         (FakeRedactor(fail=TimeoutError("Jane Doe")), "TimeoutError"),
         (FakeRedactor(result=[]), "RedactionUnavailable"),
     ],
@@ -176,7 +176,7 @@ def test_search_intents_sends_the_redacted_summary(make):
 
 
 @pytest.mark.parametrize(
-    "fail", [RedactionUnavailable("DLP failed"), ValueError("Jane Doe")], ids=["unavailable", "any"]
+    "fail", [RedactionUnavailable("NER failed"), ValueError("Jane Doe")], ids=["unavailable", "any"]
 )
 def test_search_intents_raises_rather_than_send_unredacted_text(make, fail):
     client, transport = make(FakeRedactor(fail=fail))

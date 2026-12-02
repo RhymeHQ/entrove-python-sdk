@@ -141,29 +141,6 @@ async with AsyncRedactingEntrove() as client:  # in place of AsyncEntrove()
 - **If the redactor fails,** activities are still posted, but without `requester`, `ask`, `output` and `input_text`; the other fields go pattern-redacted. That's logged at `WARNING` with the `external_id`s and the error class only. `search_intents` raises `RedactionUnavailable` (an `EntroveError`) instead of sending the summary. Neither ever includes the text.
 - **Entrove redacts what it receives too,** as the fail-safe. A `pii_redacted` warning on a result means it found something the client missed; the client logs it at `WARNING` on `entrove.redaction` with the `external_id`, field and kinds only. When Entrove's DLP is down it refuses writes with `503 redaction_unavailable`; the client retries as usual, and if the retries fail too, the error is raised and the batch is logged as dropped, with its ids and the error code only.
 
-#### Google DLP
-
-`GoogleDlpRedactor` (and `AsyncGoogleDlpRedactor` for the async client) masks with Google Cloud DLP, using the same info types and placeholders as Entrove's own fail-safe: `[name]`, `[address]`, `[dob]`, `[id]` (passports and national ids), and contact and payment details. Install the extra, which adds `google-auth`:
-
-```bash
-pip install 'entrove-sdk[dlp]'
-```
-
-```python
-from entrove.redaction import AsyncGoogleDlpRedactor, AsyncRedactingEntrove
-
-async with (
-    AsyncGoogleDlpRedactor("my-gcp-project", "europe-west1") as dlp,
-    AsyncRedactingEntrove(redactor=dlp) as client,
-):
-    result = await client.post_activity(activity)
-```
-
-- **Where:** DLP runs in your own GCP project, at the location you give, so text is processed there and never leaves your boundary unredacted. The location must be a region, such as `europe-west1` or `europe-west4` for EU data; `global` or an empty location is refused with an `EntroveError`.
-- **Credentials:** Application Default Credentials, with the DLP API enabled in the project and the `DLP User` role. Pass `credentials=` to use others.
-- **Environment:** `GoogleDlpRedactor.from_env()` reads `ENTROVE_DLP_PROJECT` and `ENTROVE_DLP_LOCATION`. The clients never read them on their own.
-- **Requests:** all the parts go in as few `content:deidentify` requests as fit under 400 KB. Quota and server errors are retried twice; `timeout=` (10 s) is per request. The client doesn't close the redactor: use it in a `with` block or call `close()` (`aclose()`).
-
 ### Batching
 
 `post_activities` takes up to 100 activities per call. To send more, use `post_all`. It posts them in order, in batches of up to 100:

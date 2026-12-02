@@ -158,7 +158,7 @@ class RedactingEntrove(Entrove):
     """An `Entrove` that redacts every activity it posts and every summary it searches.
 
     It takes the same arguments as `Entrove`, plus `redactor`: run after the patterns over every text part, such as a
-    `GoogleDlpRedactor`. Without one only patterns are redacted. `post_activity` and `post_all` both send through
+    `SpacyRedactor`. Without one only patterns are redacted. `post_activity` and `post_all` both send through
     `post_activities`, so redacting there covers every post. If the redactor fails, activities are sent without their
     free text and `search_intents` raises `RedactionUnavailable`. The client doesn't close the redactor.
     """
