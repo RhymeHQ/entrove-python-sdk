@@ -85,45 +85,98 @@ def test_fake_get_activity_raises_not_found_and_rejected_items_are_not_stored():
 
 
 @pytest.mark.parametrize(
-    ("before", "age", "token", "result"),
+    ("before", "age", "lease", "token", "result"),
     [
-        (None, timedelta(0), "b", "claimed"),
-        ("pending", timedelta(seconds=299), "b", "held"),
-        ("claim", timedelta(seconds=300), "b", "claimed"),
-        ("failed", timedelta(0), "b", "claimed"),
-        ("no_action", timedelta(0), "b", "finished"),
-        ("claim", timedelta(seconds=299), "a", "claimed"),
-        ("claim", timedelta(seconds=299), "b", "held"),
-        ("claim", timedelta(0), "a", "claimed"),
+        (None, 0, 300, "b", "claimed"),
+        ("pending", 0, 300, "b", "claimed"),
+        ("claim", 300, 300, "b", "claimed"),
+        ("failed", 0, 300, "b", "claimed"),
+        ("no_action", 0, 300, "b", "finished"),
+        ("claim", 299, 300, "a", "claimed"),
+        ("claim", 299, 300, "b", "held"),
+        ("claim", 0, 300, "a", "claimed"),
+        ("claim", 30, 10, "b", "held"),
+        ("claim-then-post", 300, 300, "b", "claimed"),
     ],
     ids=[
         "new",
-        "held",
+        "posted-pending-has-no-lease",
         "takeover-after-expiry",
         "failed",
         "finished",
         "same-token-renews",
         "other-token-held",
         "retry-after-lost-response",
+        "short-lease-cant-cut-the-holders",
+        "a-post-doesnt-renew-the-lease",
     ],
 )
-def test_fake_claim_follows_the_lease_and_token_rule(before, age, token, result):
+def test_fake_claim_follows_the_lease_and_token_rule(before, age, lease, token, result):
     now = T0
     fake = FakeEntrove(clock=lambda: now)
-    if before == "claim":
-        fake.claim_activity("t1", lease_seconds=300, claim_token="a")  # a lease held under token "a"
+    if before in ("claim", "claim-then-post"):
+        fake.claim_activity("t1", lease_seconds=300, claim_token="a")  # a 300 s lease held under token "a"
     elif before is not None:
         fake.post_activity({"externalId": "t1", "status": before})
-    now = T0 + age
-    claim = fake.claim_activity("t1", lease_seconds=300, mode="shadow", claim_token=token)
+    if before == "claim-then-post":
+        now = T0 + timedelta(seconds=200)
+        fake.post_activity({"externalId": "t1", "status": "pending", "claimToken": "a"})
+    written = now
+    now = T0 + timedelta(seconds=age)
+    claim = fake.claim_activity("t1", lease_seconds=lease, mode="shadow", claim_token=token)
     assert claim.result == result
-    assert fake.claims[-1] == {"externalId": "t1", "leaseSeconds": 300, "mode": "shadow", "claimToken": token}
+    assert fake.claims[-1] == {"externalId": "t1", "leaseSeconds": lease, "mode": "shadow", "claimToken": token}
     stored_status = before if before in ("failed", "no_action") else "pending"
-    status, updated_at = ("pending", now) if result == "claimed" else (stored_status, T0)
+    status, updated_at = ("pending", now) if result == "claimed" else (stored_status, written)
     assert (claim.activity.status, claim.activity.updated_at) == (status, updated_at)
     assert fake.get_activity("t1").updated_at == updated_at
     if result == "claimed":  # the lease is now under this token, so any other is held
         assert fake.claim_activity("t1", lease_seconds=300, claim_token=f"not-{token}").result == "held"
+
+
+@pytest.mark.parametrize(
+    ("posts", "age", "results", "stored"),
+    [
+        ([{"status": "done"}], 0, ["not_held"], "pending"),
+        ([{"status": "done", "claimToken": "b"}], 0, ["not_held"], "pending"),
+        ([{"status": "pending", "claimToken": "a"}, {"status": "done"}], 0, ["updated", "not_held"], "pending"),
+        ([{"status": "failed", "claimToken": "a"}, {"status": "pending"}], 0, ["updated", "updated"], "pending"),
+        ([{"status": "done"}], 300, ["updated"], "done"),
+    ],
+    ids=["no-token", "other-token", "holders-pending-keeps-the-lease", "leaving-pending-clears-it", "lease-ran-out"],
+)
+def test_fake_posts_need_the_live_leases_claim_token(posts, age, results, stored):
+    now = T0
+    fake = FakeEntrove(clock=lambda: now)
+    fake.claim_activity("t1", lease_seconds=300, claim_token="a")
+    now = T0 + timedelta(seconds=age)
+    batch = fake.post_activities([{"externalId": "t1", **p} for p in posts])
+    assert [r.result for r in batch.results] == results
+    assert [r.result for r in batch.rejected] == [r for r in results if r == "not_held"]  # not written: not ok
+    assert fake.get_activity("t1").status == stored
+
+
+@pytest.mark.parametrize(
+    ("status", "age", "token", "result"),
+    [
+        ("pending", 0, "a", "released"),
+        ("pending", 0, "b", "not_held"),
+        ("pending", 300, "a", "not_held"),
+        ("failed", 0, "a", "not_held"),
+        ("done", 0, "a", "finished"),
+    ],
+    ids=["holder", "other-token", "lease-ran-out", "failed", "final"],
+)
+def test_fake_release_ends_only_the_live_holders_lease(status, age, token, result):
+    now = T0
+    fake = FakeEntrove(clock=lambda: now)
+    fake.claim_activity("t1", lease_seconds=300, claim_token="a")
+    if status != "pending":
+        fake.post_activity({"externalId": "t1", "status": status, "claimToken": "a"})
+    now = T0 + timedelta(seconds=age)
+    assert fake.release_claim("t1", claim_token=token).result == result
+    if result == "released":  # the next claim gets it at once
+        assert fake.claim_activity("t1", lease_seconds=300, claim_token="b").result == "claimed"
 
 
 def _turn(handle, fake, block):
@@ -136,12 +189,18 @@ def _turn(handle, fake, block):
         assert handle.release().result == "released"
         with pytest.raises(RuntimeError):
             handle.finish({"status": "done"})
-    elif block == "lost":
+    elif block in ("lost", "finish-not-held", "raise-when-taken-over"):
         fake.clock = lambda: T0 + timedelta(seconds=300)
         assert fake.claim_activity("t1", lease_seconds=300).result == "claimed"  # another worker takes over
+        if block == "raise-when-taken-over":
+            raise ValueError("the turn broke")
         with pytest.raises(ClaimLost):
-            handle.renew()
-    elif block == "finish-rejected":
+            handle.renew() if block == "lost" else handle.finish({"status": "done"})
+    elif block == "finish-raises":
+        fake.error = InternalServerError("boom", status_code=500)
+        with pytest.raises(InternalServerError):
+            handle.finish({"status": "done"})
+    elif block.startswith("finish-rejected"):
         fake.result = ActivityBatchResult(
             request_id="req_x",
             counts=BatchCounts(received=1, created=0, updated=0, stale=0, rejected=1),
@@ -150,6 +209,8 @@ def _turn(handle, fake, block):
             ],
         )
         assert not handle.finish({"status": "done"}).ok
+        if block == "finish-rejected-and-the-failed-post-fails":
+            fake.error = InternalServerError("boom", status_code=500)
     elif block == "return-and-the-release-fails":
         fake.error = InternalServerError("boom", status_code=500)
     elif block.startswith("raise"):
@@ -159,18 +220,22 @@ def _turn(handle, fake, block):
 
 
 @pytest.mark.parametrize(
-    ("before", "age", "result", "block", "posts", "released"),
+    ("before", "age", "result", "block", "posts", "released", "stored"),
     [
-        (None, timedelta(0), "claimed", "finish", ["done"], False),
-        ("pending", timedelta(seconds=299), "held", "finish", [], False),
-        ("pending", timedelta(seconds=300), "claimed", "raise", ["failed"], False),
-        ("failed", timedelta(0), "claimed", "return", [], True),
-        ("no_action", timedelta(0), "finished", "finish", [], False),
-        (None, timedelta(0), "claimed", "raise-and-the-failed-post-fails", [], False),
-        (None, timedelta(0), "claimed", "release", [], True),
-        (None, timedelta(0), "claimed", "lost", [], False),
-        (None, timedelta(0), "claimed", "return-and-the-release-fails", [], False),
-        (None, timedelta(0), "claimed", "finish-rejected", ["done", "failed"], False),
+        (None, 0, "claimed", "finish", ["done"], False, "done"),
+        ("claim", 299, "held", "finish", [], False, "pending"),
+        ("claim", 300, "claimed", "raise", ["failed"], False, "failed"),
+        ("failed", 0, "claimed", "return", [], True, "pending"),
+        ("no_action", 0, "finished", "finish", [], False, "no_action"),
+        (None, 0, "claimed", "raise-and-the-failed-post-fails", [], False, "pending"),
+        (None, 0, "claimed", "release", [], True, "pending"),
+        (None, 0, "claimed", "lost", [], False, "pending"),
+        (None, 0, "claimed", "return-and-the-release-fails", [], False, "pending"),
+        (None, 0, "claimed", "finish-rejected", ["done", "failed"], False, "failed"),
+        (None, 0, "claimed", "finish-rejected-and-the-failed-post-fails", ["done"], False, "pending"),
+        (None, 0, "claimed", "finish-raises", ["failed"], False, "failed"),
+        (None, 0, "claimed", "finish-not-held", ["done"], False, "pending"),
+        (None, 0, "claimed", "raise-when-taken-over", ["failed"], False, "pending"),
     ],
     ids=[
         "new",
@@ -183,31 +248,46 @@ def _turn(handle, fake, block):
         "lost",
         "release-fails",
         "finish-rejected",
+        "finish-rejected-and-failed-post-fails",
+        "finish-raised",
+        "finish-not-held-is-lost",
+        "failed-post-not-held-is-ignored",
     ],
 )
 def test_fake_claim_exit_marks_raised_turns_failed_and_releases_unfinished_ones(
-    before, age, result, block, posts, released
+    before, age, result, block, posts, released, stored
 ):
     now = T0
     fake = FakeEntrove(clock=lambda: now)
-    if before is not None:
+    if before == "claim":
+        fake.claim_activity("t1", lease_seconds=300, claim_token="other")  # another worker's lease
+    elif before is not None:
         fake.post_activity({"externalId": "t1", "status": before})
-    now = T0 + age
+    now = T0 + timedelta(seconds=age)
     seen = len(fake.posted)
     with pytest.raises(ValueError, match="the turn broke") if block.startswith("raise") else nullcontext():
         with fake.claim("t1", lease_seconds=300, mode="shadow", request=TICKET) as handle:
             _turn(handle, fake, block)
 
     assert (handle.result, handle.ok) == (result, result == "claimed")
-    assert fake.claims[0]["request"] == TICKET
+    mine = fake.claims[1 if before == "claim" else 0]
+    assert mine["request"] == TICKET
     if before is None:  # the claim created the activity, so it keeps the ticket
         assert (fake.get_activity("t1").model_extra or {})["request"] == TICKET
-    assert [p["status"] for p in fake.posted[seen:]] == posts
+    # Every status post carries the claim's token, so it is written only while the claim holds the lease.
+    assert [(p["status"], p["claimToken"]) for p in fake.posted[seen:]] == [(s, mine["claimToken"]) for s in posts]
     if posts[-1:] == ["failed"]:
         mode = handle.activity.mode  # the stored mode
-        assert fake.posted[-1] == {"externalId": "t1", "status": "failed", "mode": mode, "request": TICKET}
+        assert fake.posted[-1] == {
+            "externalId": "t1",
+            "status": "failed",
+            "claimToken": mine["claimToken"],
+            "mode": mode,
+            "request": TICKET,
+        }
+    assert fake.get_activity("t1").status == stored
     # One release at most, under the claim's own token; then another worker can claim the turn at once.
-    assert fake.releases == ([{"externalId": "t1", "claimToken": fake.claims[0]["claimToken"]}] if released else [])
+    assert fake.releases == ([{"externalId": "t1", "claimToken": mine["claimToken"]}] if released else [])
     if released:
         assert fake.claim_activity("t1", lease_seconds=300).result == "claimed"
 
@@ -262,7 +342,7 @@ def test_async_fake_claim_marks_a_raised_turn_failed_and_releases_a_returned_one
 
     with pytest.raises(ValueError) if raises else nullcontext():
         asyncio.run(run())
-    assert fake.posted == ([{"externalId": "t1", "status": "failed", "mode": "live"}] if raises else [])
+    assert [(p["status"], p["mode"]) for p in fake.posted] == ([("failed", "live")] if raises else [])
     assert [r["externalId"] for r in fake.releases] == ([] if raises else ["t1"])
 
 

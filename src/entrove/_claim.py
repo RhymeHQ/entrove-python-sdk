@@ -1,5 +1,8 @@
 """`claim()`: run one ticket turn under a claimed lease, marking it `failed` if the turn raises and releasing it if
-the turn returns without finishing."""
+the turn returns without finishing.
+
+Every status post the handle makes carries its claim token, so the server writes it only while this claim holds the
+lease (or no live lease holds the activity), and answers `not_held` otherwise."""
 
 from __future__ import annotations
 
@@ -49,8 +52,9 @@ class _ClaimHandle:
         chosen = claim.activity.mode if claim.activity.mode is not None else mode
         self._mode = None if chosen is None else str(chosen)
         self._finished = False
-        # A `finish()` the server rejected: the turn ran but went unrecorded, so exit posts `failed`, not a release.
-        self._finish_rejected = False
+        # A `finish()` tried without success (rejected, or it raised): the turn ran but may be unrecorded, so exit
+        # posts `failed`, not a release. Set before the post, cleared once it succeeds.
+        self._finish_failed = False
         self._released = False
         # The ticket, in API names, for the exit's `failed` post; `finish()` posts the caller's own activity instead.
         self._ticket = None if request is None else request.to_api()
@@ -104,7 +108,7 @@ class _ClaimHandle:
         return release
 
     def _status_item(self, status: str) -> dict[str, Any]:
-        item: dict[str, Any] = {"externalId": self.external_id, "status": status}
+        item: dict[str, Any] = {"externalId": self.external_id, "status": status, "claimToken": self._token}
         if self._mode is not None:
             item["mode"] = self._mode
         if self._ticket is not None:
@@ -118,12 +122,17 @@ class _ClaimHandle:
         item = activity_payload(activity)
         if item.get("externalId") != self.external_id:
             raise ValueError(f"finish() posts under the claimed external id {self.external_id!r}")
-        return item
+        self._finish_failed = True  # until the post succeeds: one that raises still counts as tried
+        return {**item, "claimToken": self._token}
 
     def _after_finish(self, result: ActivityResult) -> ActivityResult:
+        if result.result == "not_held":
+            # Another worker's lease holds the turn: nothing was written, and exit must post nothing over it.
+            self._lost = True
+            raise ClaimLost(self.external_id, result.result)
         # A rejected final post leaves the turn unrecorded, so exit still marks it `failed`.
         self._finished = result.ok
-        self._finish_rejected = not result.ok
+        self._finish_failed = not result.ok
         return result
 
     def _held(self) -> bool:
@@ -139,7 +148,10 @@ class Claim(_ClaimHandle):
         self._client = client
 
     def finish(self, activity: ActivityInput) -> ActivityResult:
-        """Post the turn's final activity under the claimed external id (a mapping may leave out `externalId`)."""
+        """Post the turn's final activity under the claimed external id (a mapping may leave out `externalId`).
+
+        Sent with the claim's token; raises `ClaimLost` if another worker's lease holds the turn (`not_held`).
+        """
         item = self._finish_item(activity)
         return self._after_finish(self._client.post_activity(item))
 
@@ -163,7 +175,10 @@ class AsyncClaim(_ClaimHandle):
         self._client = client
 
     async def finish(self, activity: ActivityInput) -> ActivityResult:
-        """Post the turn's final activity under the claimed external id (a mapping may leave out `externalId`)."""
+        """Post the turn's final activity under the claimed external id (a mapping may leave out `externalId`).
+
+        Sent with the claim's token; raises `ClaimLost` if another worker's lease holds the turn (`not_held`).
+        """
         item = self._finish_item(activity)
         return self._after_finish(await self._client.post_activity(item))
 
@@ -182,6 +197,12 @@ class AsyncClaim(_ClaimHandle):
 def _log_masked(action: str, err: BaseException) -> None:
     # Only the type: the error's text can carry request content, and the turn's own exception is what matters.
     logger.warning("Could not %s an unfinished claim: %s", action, type(err).__name__)
+
+
+def _check_failed_post(result: ActivityResult) -> None:
+    # `not_held`: another worker's lease holds the turn now, so not writing `failed` over it is right.
+    if result.result == "not_held":
+        logger.warning("Did not mark an unfinished claim failed: not_held")
 
 
 @contextmanager
@@ -206,12 +227,15 @@ def claim_context(
         # Record the failure; `failed` can be claimed again at once.
         if handle._held():
             try:
-                client.post_activity(handle._status_item("failed"))
+                _check_failed_post(client.post_activity(handle._status_item("failed")))
             except Exception as post_err:
                 _log_masked("mark failed", post_err)
         raise
-    if handle._held() and handle._finish_rejected:
-        client.post_activity(handle._status_item("failed"))
+    if handle._held() and handle._finish_failed:
+        try:
+            _check_failed_post(client.post_activity(handle._status_item("failed")))
+        except Exception as post_err:
+            _log_masked("mark failed", post_err)
     # Returned without trying to finish: hand the turn back untouched.
     elif handle._held():
         try:
@@ -242,12 +266,15 @@ async def aclaim_context(
         # Record the failure; `failed` can be claimed again at once.
         if handle._held():
             try:
-                await client.post_activity(handle._status_item("failed"))
+                _check_failed_post(await client.post_activity(handle._status_item("failed")))
             except Exception as post_err:
                 _log_masked("mark failed", post_err)
         raise
-    if handle._held() and handle._finish_rejected:
-        await client.post_activity(handle._status_item("failed"))
+    if handle._held() and handle._finish_failed:
+        try:
+            _check_failed_post(await client.post_activity(handle._status_item("failed")))
+        except Exception as post_err:
+            _log_masked("mark failed", post_err)
     # Returned without trying to finish: hand the turn back untouched.
     elif handle._held():
         try:

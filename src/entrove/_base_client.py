@@ -43,6 +43,7 @@ from .types import (
     ReleaseRequest,
     StoredActivity,
     ToolDefinition,
+    check_external_id,
 )
 
 logger = logging.getLogger("entrove")
@@ -137,7 +138,7 @@ def activity_path(external_id: str) -> str:
     """The path for `GET /activities/{externalId}`, with the id URL-encoded."""
     if not external_id:
         raise ValueError("external_id must not be empty")
-    return f"/activities/{quote(external_id, safe='')}"
+    return f"/activities/{quote(check_external_id(external_id), safe='')}"
 
 
 def parse_stored_activity(data: Any, path: str) -> StoredActivity:

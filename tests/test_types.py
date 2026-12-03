@@ -63,6 +63,8 @@ def test_activity_rejects_unknown_fields_and_bad_ids():
     with pytest.raises(ValidationError):
         Activity(external_id="has space", status="done")
     with pytest.raises(ValidationError):
+        Activity(external_id="..", status="done")  # only dots: a path segment that names another route
+    with pytest.raises(ValidationError):
         Activity(external_id="a", status="done", action="DraftReply")
 
 

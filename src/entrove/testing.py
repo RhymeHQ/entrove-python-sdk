@@ -1,12 +1,21 @@
 """Stand-ins for `entrove.Entrove` and `entrove.AsyncEntrove` that record what would be sent, for testing code that reports
 activities and runs workflows.
 
-The fakes build each request body exactly as the real clients do and record it. Posts upsert by `externalId` as the
-API does (`created`, `updated`, or `stale` for a `pending` or `failed` after a final status), `claim_activity`
-follows the API's lease and claim-token rule against the same store and `clock`, and `release_claim` ends the lease of
-the token that holds it, leaving the activity `pending` and claimable at once; a claim that creates an activity
-keeps its `request`. Nothing else is modelled: no other field is stored or merged,
-`search_intents` returns all of `intents`, and `get_workflow` returns the `workflows` entry as is (it doesn't map tools).
+The fakes build each request body exactly as the real clients do and record it, and follow the API's lease rule
+against the same store and `clock`:
+
+- Posts upsert by `externalId`: `created`, `updated`, or `stale` for a `pending` or `failed` after a final status.
+  While a claim's lease is live on a `pending` activity, an item without its `claimToken` is `not_held` and not
+  written. A post never sets or renews a lease, and one that moves the activity out of `pending` clears it.
+- A claim that wins (`claimed`) stores its token and a lease of its own `lease_seconds` from now. Another token is
+  `held` until that lease runs out, whatever its own `lease_seconds`; an activity posted as `pending`, or released,
+  has no lease and is claimable at once.
+- `release_claim` ends the live lease of the token that holds it (`released`); otherwise it is `not_held`, or
+  `finished` for a done, handed_over or no_action activity.
+
+A claim that creates an activity keeps its `request`. Nothing else is modelled: no other field is stored or merged
+(so a takeover of a `failed` activity has no per-run fields to reset), `search_intents` returns all of `intents`, and
+`get_workflow` returns the `workflows` entry as is (it doesn't map tools).
 """
 
 from __future__ import annotations
@@ -88,10 +97,9 @@ class _Recorder:
         self.claims: list[dict[str, Any]] = []
         # One entry per `release_claim` call: the external id (`externalId`) and the body as sent, in API names.
         self.releases: list[dict[str, Any]] = []
-        # The claim token of each activity's current lease, as the server keeps it (never returned).
-        self._claim_tokens: dict[str, str] = {}
-        # Activities whose lease was released: still `pending`, but claimable at once until claimed again.
-        self._released: set[str] = set()
+        # Each claimed activity's lease, as the server keeps it (never returned): its claim token and when it ends.
+        # None of an activity's: no lease, so claimable at once.
+        self._leases: dict[str, tuple[str, datetime]] = {}
         # The activities posted or claimed so far, by `externalId`, as `get_activity` returns them (apart from `request_id`).
         self.activities: dict[str, StoredActivity] = {}
         # Stamps `updated_at` (and `occurred_at` when a new activity has none); pass your own to age a claim.
@@ -136,7 +144,7 @@ class _Recorder:
             result, self.result = self.result, None
             return result
         results = [self._upsert(i, item) for i, item in enumerate(items)]
-        outcomes = [r.result for r in results]
+        outcomes = [r.result for r in results]  # `not_held` is counted only in `received`, as the API does
         return ActivityBatchResult(
             request_id=self._request_id(),
             counts=BatchCounts(
@@ -163,6 +171,8 @@ class _Recorder:
 
         now = self.clock()
         stored = self.activities.get(external_id)
+        if stored is not None and self._live_lease(external_id, now) not in (None, item.get("claimToken")):
+            return ActivityResult(index=index, external_id=external_id, result="not_held")
         if stored is None:
             occurred_at = item.get("occurredAt")
             stored = StoredActivity(
@@ -180,6 +190,8 @@ class _Recorder:
         else:
             stored = stored.model_copy(update={"status": status, "updated_at": now})
             result = "updated"
+        if stored.status != ActivityStatus.PENDING:
+            self._leases.pop(external_id, None)
         self.activities[external_id] = stored
         return ActivityResult(
             index=index, external_id=external_id, result=result, activity_id=stored.id, resolved=ResolvedLinks()
@@ -215,19 +227,13 @@ class _Recorder:
             result = "claimed"
         elif stored.status in _FINAL:
             result = "finished"
-        elif (
-            stored.status == ActivityStatus.PENDING
-            and now - stored.updated_at < timedelta(seconds=lease_seconds)
-            and self._claim_tokens.get(external_id) != token
-            and external_id not in self._released
-        ):
+        elif self._live_lease(external_id, now) not in (None, token):
             result = "held"
         else:
             stored = stored.model_copy(update={"status": ActivityStatus.PENDING, "updated_at": now})
             result = "claimed"
         if result == "claimed":
-            self._claim_tokens[external_id] = token
-            self._released.discard(external_id)
+            self._leases[external_id] = (token, now + timedelta(seconds=lease_seconds))
         self.activities[external_id] = stored
         request_id = self._request_id()
         return ActivityClaim(
@@ -241,13 +247,20 @@ class _Recorder:
         stored = self._stored(external_id)
         if stored.status in _FINAL:
             result = "finished"
-        elif stored.status == ActivityStatus.PENDING and self._claim_tokens.get(external_id) == claim_token:
-            del self._claim_tokens[external_id]
-            self._released.add(external_id)
+        elif self._live_lease(external_id, self.clock()) == claim_token:
+            del self._leases[external_id]
             result = "released"
         else:
             result = "not_held"
         return ClaimRelease(request_id=self._request_id(), result=result)
+
+    def _live_lease(self, external_id: str, now: datetime) -> str | None:
+        """The claim token of the `pending` activity's lease, if it hasn't run out."""
+        stored = self.activities.get(external_id)
+        lease = self._leases.get(external_id)
+        if stored is None or stored.status != ActivityStatus.PENDING or lease is None or lease[1] <= now:
+            return None
+        return lease[0]
 
     def _get_activity(self, external_id: str) -> StoredActivity:
         self._raise_pending_error()

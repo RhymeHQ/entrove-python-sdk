@@ -31,6 +31,13 @@ ActionName = Annotated[str, Field(pattern=r"^[a-z][a-z0-9_]{0,63}$")]
 ClaimToken = Annotated[str, Field(pattern=r"^[A-Za-z0-9._:-]{1,100}$")]
 
 
+def check_external_id(external_id: str) -> str:
+    """Reject an id made only of dots (`.`, `..`): as a path segment it would name another route."""
+    if external_id and not external_id.strip("."):
+        raise ValueError("external_id must not be made only of dots")
+    return external_id
+
+
 class _Request(BaseModel):
     """A request body. Fields left unset keep their stored value; fields set to None clear it."""
 
@@ -192,10 +199,23 @@ class Activity(_Request):
     usage: list[ModelUsage] | None = Field(default=None, max_length=20)
     tools: list[ToolCall] | None = Field(default=None, max_length=500)
     metadata: dict[str, MetadataValue] | None = None
+    # The lease's claim token, for a turn claimed with `claim_activity`: while a claim's lease is live, the server
+    # writes a post only under its token and answers `not_held` otherwise. `Claim.finish()` sends its own.
+    claim_token: ClaimToken | None = None
 
     _reject_null = _not_null(
-        "mode", "action", "occurred_at", "request", "workflow", "step", "intent", "references", "metadata"
+        "mode",
+        "action",
+        "occurred_at",
+        "request",
+        "workflow",
+        "step",
+        "intent",
+        "references",
+        "metadata",
+        "claim_token",
     )
+    _external_id = field_validator("external_id")(check_external_id)
 
 
 class ToolDefinition(_Request):
@@ -237,6 +257,11 @@ class ResolvedLinks(_Response):
 
 
 class ActivityResult(_Response):
+    """One posted item's result: `created`, `updated`, `stale` (a `pending` or `failed` after a final status, left
+    unchanged), `rejected` (see `error`), or `not_held` (a live claim's lease holds the activity and the item didn't
+    carry its `claim_token`, so it was not written).
+    """
+
     index: int
     external_id: str | None = None
     result: str
@@ -248,8 +273,8 @@ class ActivityResult(_Response):
 
     @property
     def ok(self) -> bool:
-        """True unless the item was rejected (`stale` counts as ok: nothing needed writing)."""
-        return self.result != "rejected"
+        """True unless the item was `rejected` or `not_held` (`stale` counts as ok: nothing needed writing)."""
+        return self.result not in ("rejected", "not_held")
 
 
 class BatchCounts(_Response):
@@ -304,9 +329,10 @@ class ClaimRequest(_Request):
 class ActivityClaim(_Response):
     """What `claim_activity` did. Run the turn only on `claimed`.
 
-    `claimed`: the activity was new, `failed`, `pending` for longer than the lease, or `pending` under the same claim
-    token; it is now `pending`, yours, with a fresh `updated_at`. `held`: another claim token's lease is still fresh.
-    `finished`: it is done, handed over or no_action.
+    `claimed`: the activity was new, `failed`, `pending` with no live lease (posted as `pending`, released, or its
+    holder's lease ran out), or `pending` under the same claim token; it is now `pending` and yours, under a lease of
+    this claim's `lease_seconds` from now. `held`: another claim token's lease has not run out (whatever this call's
+    `lease_seconds`). `finished`: it is done, handed over or no_action.
     `activity` is the activity after the claim.
     """
 
@@ -325,8 +351,8 @@ class ClaimRelease(_Response):
     """What `release_claim` did.
 
     `released`: the claim token held the lease, which has now ended; the activity stays `pending` and can be claimed at
-    once. `not_held`: another claim token holds the lease, or there is no live claim. `finished`: it is done, handed
-    over or no_action.
+    once. `not_held`: another claim token holds the lease, there is no live claim, or the activity is `failed`.
+    `finished`: it is done, handed over or no_action.
     """
 
     request_id: str | None = None

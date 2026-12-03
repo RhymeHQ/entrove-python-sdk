@@ -69,9 +69,12 @@ def test_repr_hides_key():
 
 
 def test_post_activities_sends_camel_case_and_omits_unset(make_client):
-    client, transport = make_client(respond(200, batch_body("created")))
+    client, transport = make_client(respond(200, batch_body("created", "not_held")))
     result = client.post_activities(
-        [_activity(request=ActivityRequest(source="zendesk", id="1"), duration_ms=1200, summary=None)]
+        [
+            _activity(request=ActivityRequest(source="zendesk", id="1"), duration_ms=1200, summary=None),
+            _activity(claim_token="worker-1:turn-7"),
+        ]
     )
 
     call = transport.calls[0]
@@ -88,11 +91,12 @@ def test_post_activities_sends_camel_case_and_omits_unset(make_client):
                 "request": {"source": "zendesk", "id": "1"},
                 "durationMs": 1200,
                 "summary": None,
-            }
+            },
+            {"externalId": "zd:1:a", "status": "done", "action": "draft_reply", "claimToken": "worker-1:turn-7"},
         ]
     }
     assert result.counts.created == 1
-    assert result.rejected == []
+    assert [r.result for r in result.rejected] == ["not_held"]  # another worker's live claim: not written
 
 
 def test_mappings_are_sent_as_given(make_client):
@@ -157,6 +161,9 @@ def test_get_activity_encodes_the_id_and_flattens_the_body(make_client):
     assert isinstance(activity, StoredActivity)
     assert (activity.request_id, activity.status, activity.mode) == ("req_g", ActivityStatus.PENDING, None)
     assert activity.updated_at.microsecond == 123000 and activity.updated_at.tzinfo is not None
+    with pytest.raises(ValueError):
+        client.get_activity("..")  # only dots: a path segment that names another route, so never sent
+    assert len(transport.calls) == 1
 
 
 def _stored_activity_body() -> dict[str, Any]:
