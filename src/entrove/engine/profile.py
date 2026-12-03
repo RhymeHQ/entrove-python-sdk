@@ -8,6 +8,7 @@ from typing import Any
 
 from pydantic import BaseModel
 from pydantic_ai import UserContent
+from pydantic_ai.models import Model
 from pydantic_ai.usage import UsageLimits
 
 from ..types import Activity
@@ -50,11 +51,13 @@ def error_frames(error: BaseException) -> list[str]:
             None,
         )
         rel = parts[anchor:] if anchor and anchor < len(parts) else (PurePath(f.filename).name,)
-        # The stdlib's own machinery around a tool: asyncio, and the thread `asyncio.to_thread` runs it in.
+        # The stdlib's own machinery around a tool: asyncio, and the thread `asyncio.to_thread` runs it in; and
+        # traced_model's wrapper, as a library's.
         library = (
             rel[0] in _LIBRARY_PACKAGES
             or (len(parts) > 1 and parts[-2] == "asyncio")
             or tuple(parts[-3:-1]) == ("concurrent", "futures")
+            or tuple(rel[-3:]) == ("entrove", "engine", "_traced_model.py")
         )
         if library and i < len(extracted) - 1:
             continue
@@ -106,6 +109,12 @@ class AgentProfile[DepsT: EngineDeps]:
     # or the last rejected response's failed checks' codes.
     fallback_action: Callable[[str], BaseModel]
     usage_limits: UsageLimits
+    # Opt-in: the model that writes the activity's `step_summaries` after commit, within these limits. Its failure
+    # never fails the turn.
+    summary_model: Model | None = None
+    summary_timeout: float = 20.0  # seconds
+    summary_failure_timeout: float = 5.0  # seconds, on a failed turn, so recording it isn't held up
+    summary_max_tokens: int = 1024
 
     def __post_init__(self) -> None:
         if not self.registry.final_actions:

@@ -1,18 +1,23 @@
 """An agent's tool registry (tools and final actions), the tracing around its tools and steps, and its manifest."""
 
 import inspect
+import itertools
 import re
-import time
+import weakref
 from collections.abc import Callable
+from contextvars import ContextVar
 from dataclasses import dataclass
+from datetime import datetime
 from typing import Any, Protocol
 
-from pydantic import BaseModel, PrivateAttr, TypeAdapter
+from pydantic import BaseModel, TypeAdapter
 from pydantic_ai import ModelRetry, RunContext
 from pydantic_ai.tools import ToolDefinition
 from pydantic_ai.toolsets import AbstractToolset, FunctionToolset, ToolsetTool, WrapperToolset
 
 from .. import types as sdk
+from .._trace import ToolTrace, without_orphans
+from ._traced_model import CurrentCall, current_call
 from .plan import ExecutionPlan
 
 
@@ -24,17 +29,11 @@ class Refusal(ModelRetry):
         self.code = code
 
 
-class _TracedCall(sdk.ToolCall):
-    """A traced call, with the workflow step it served: the engine's own, never sent."""
-
-    _step: str | None = PrivateAttr(default=None)
-
-
 class EngineDeps(Protocol):
     """What the engine reads and writes on an agent's per-turn deps."""
 
     plan: ExecutionPlan | None
-    trace: list[sdk.ToolCall]  # the turn's calls in order, the activity's `tools`; never arguments or errors
+    trace: list[sdk.ToolCall]  # the turn's calls, the activity's `tools`; never arguments or errors
 
 
 @dataclass
@@ -44,17 +43,141 @@ class HarnessContext:
     deps: Any
 
 
-def trace_call(deps: EngineDeps, name: str, step: str | None, start: float, ok: bool) -> None:
-    """Append one call to the trace, its name made one the SDK accepts: a traced name must not fail a turn."""
-    name = re.sub(r"[^A-Za-z0-9._:/-]", "_", name).lstrip(".:/-")[:100] or "_"
-    call = _TracedCall(name=name, ok=ok, duration_ms=int((time.monotonic() - start) * 1000))
-    call._step = step
-    deps.trace.append(call)
+class _TurnClock(ToolTrace):
+    """A turn's clock, which also numbers its traced calls."""
+
+    def __init__(self, *, started_at: datetime | None) -> None:
+        super().__init__(started_at=started_at)
+        self.ids = itertools.count(1)
+        self.messages: list[Any] = []  # the loop's messages, once it runs
+
+
+_TURN_ATTR = "_entrove_turn_trace"
+# For deps that take no new attribute but can be weakly referenced: by id, checked against the live object, and
+# dropped when it is collected, so a reused id never gets another turn's clock.
+_turns: dict[int, tuple[weakref.ref[Any], _TurnClock]] = {}
+# For deps that take neither (`slots=True`, no `__weakref__`): in the task's context, which the turn's `traced_step`
+# and `run_turn` share, against the deps themselves.
+_held: ContextVar[tuple[Any, _TurnClock] | None] = ContextVar("entrove_turn_clock", default=None)
+
+
+def _clock(deps: Any) -> _TurnClock | None:
+    """Return the turn's clock if one was made, without making one."""
+    trace = getattr(deps, _TURN_ATTR, None)
+    if trace is None and (kept := _turns.get(id(deps))) and kept[0]() is deps:
+        trace = kept[1]
+    if trace is None and (held := _held.get()) and held[0] is deps:
+        trace = held[1]
+    return trace
+
+
+def turn_trace(deps: Any) -> _TurnClock:
+    """Return the turn's clock, made on first use and kept privately on the deps.
+
+    It starts at `deps.now` when the deps have that aware datetime (such as ticket pickup), else now: the first
+    `traced_step` or the start of `run_turn`, whichever is first. Deps that take neither an attribute nor a weak
+    reference keep it in the task's context instead.
+    """
+    trace = _clock(deps)
+    if trace is None:
+        now = getattr(deps, "now", None)
+        trace = _TurnClock(started_at=now if isinstance(now, datetime) and now.tzinfo else None)
+        try:
+            object.__setattr__(deps, _TURN_ATTR, trace)
+        except (AttributeError, TypeError):
+            try:
+                key = id(deps)
+                _turns[key] = (weakref.ref(deps, lambda _, key=key: _turns.pop(key, None)), trace)
+            except TypeError:
+                _held.set((deps, trace))
+    return trace
+
+
+def turn_model_calls(deps: Any) -> list[sdk.ModelCall]:
+    """Return the model calls recorded so far for this deps' turn, in start order (at most 500), without ending it.
+
+    For an agent that builds its own activity, such as when intake fails before `run_turn`: the loop's requests and
+    those made through `traced_model`, with `parent_id` dropped where the parent is not in `deps.trace`'s first 500.
+    `[]` when nothing started the turn's clock.
+    """
+    clock = _clock(deps)
+    if clock is None:
+        return []
+    return without_orphans(clock._model_calls(), {c.id for c in deps.trace[: sdk.MAX_TOOL_CALLS]})
+
+
+def end_turn(deps: Any) -> None:
+    """Forget the turn's clock: the next traced call on these deps starts a new one."""
+    if (kept := _turns.get(id(deps))) and kept[0]() is deps:
+        del _turns[id(deps)]
+    if (held := _held.get()) and held[0] is deps:
+        _held.set(None)
+    if getattr(deps, _TURN_ATTR, None) is not None:
+        object.__delattr__(deps, _TURN_ATTR)
+
+
+class _Traced:
+    """Times one call on the turn's clock: in `deps.trace` from its start, completed when it ends, failed or not.
+
+    A call made while another traced call runs (in the same task, or a task it started) is nested under it.
+    """
+
+    def __init__(self, deps: EngineDeps, name: str, step: str | None) -> None:
+        self.deps, self.name, self.step, self.ok = deps, name, step, True
+        self.discard = False  # set inside the block to leave the call out
+
+    def __enter__(self) -> "_Traced":
+        self.clock = turn_trace(self.deps)
+        self.id = f"t{next(self.clock.ids)}"
+        self.offset = self.clock.elapsed_ms()
+        # Model calls made through `traced_model` while this runs are nested under it.
+        outer = current_call.get()
+        self.keys: dict[str, Any] = {"id": self.id} | ({"step": self.step} if self.step else {})
+        if outer is not None and outer.clock is self.clock:
+            self.keys["parent_id"] = outer.id
+        self.token = current_call.set(CurrentCall(self.clock, self.id, self.step))
+        self.entry = sdk.ToolCall(name=self._name(), offset_ms=self.offset, **self.keys)
+        self.deps.trace.append(self.entry)
+        return self
+
+    def __exit__(self, exc_type: type[BaseException] | None, *_: Any) -> None:
+        current_call.reset(self.token)
+        trace = self.deps.trace
+        i = next((i for i, c in enumerate(trace) if c is self.entry), None)
+        if self.discard:
+            if i is not None:
+                del trace[i]
+            return
+        call = sdk.ToolCall(
+            name=self._name(),
+            ok=self.ok and exc_type is None,
+            offset_ms=self.offset,
+            duration_ms=max(0, self.clock.elapsed_ms() - self.offset),
+            **self.keys,
+        )
+        if i is None:
+            trace.append(call)
+        else:
+            trace[i] = call
+
+    def _name(self) -> str:
+        return re.sub(r"[^A-Za-z0-9._:/-]", "_", self.name).lstrip(".:/-")[:100] or "_"
+
+    async def __aenter__(self) -> "_Traced":
+        return self.__enter__()
+
+    async def __aexit__(self, exc_type: type[BaseException] | None, *rest: Any) -> None:
+        self.__exit__(exc_type, *rest)
+
+
+def traced(deps: EngineDeps, name: str, step: str | None = None) -> _Traced:
+    """Trace a call to `name` (under `step`, else the plan's step for it); a traced name must not fail a turn."""
+    return _Traced(deps, name, step or (deps.plan.step_for(name, step_reached(deps)) if deps.plan else None))
 
 
 def call_step(call: sdk.ToolCall) -> str | None:
-    """Return the workflow step a traced call served, if the engine traced it."""
-    return call._step if isinstance(call, _TracedCall) else None
+    """Return the workflow step a traced call served, if any (kept for callers from before `ToolCall.step`)."""
+    return call.step
 
 
 def step_reached(deps: EngineDeps) -> str | None:
@@ -62,11 +185,7 @@ def step_reached(deps: EngineDeps) -> str | None:
 
     The most recent, not the furthest: a turn that loops back to an earlier step is at that step again.
     """
-    return next((s for c in reversed(deps.trace) if (s := call_step(c))), None)
-
-
-def _record(deps: EngineDeps, name: str, start: float, ok: bool) -> None:
-    trace_call(deps, name, deps.plan.step_for(name, step_reached(deps)) if deps.plan else None, start, ok)
+    return next((c.step for c in reversed(deps.trace) if c.step), None)
 
 
 @dataclass
@@ -81,30 +200,20 @@ class _TracingToolset[DepsT: EngineDeps](WrapperToolset[DepsT]):
         tool: ToolsetTool[DepsT],
     ) -> Any:
         """Call the tool and trace it, failed or not."""
-        start = time.monotonic()
-        try:
-            result = await self.wrapped.call_tool(name, tool_args, ctx, tool)
-        except Exception:
-            _record(ctx.deps, name, start, ok=False)
-            raise
-        _record(ctx.deps, name, start, ok=True)
-        return result
+        async with traced(ctx.deps, name):
+            return await self.wrapped.call_tool(name, tool_args, ctx, tool)
 
 
 async def traced_step(deps: EngineDeps, func: Callable[..., Any], *args: Any, **kwargs: Any) -> Any:
     """Run one of the agent's own steps (sync or async) outside the model's tool calls and trace it.
 
-    To run a registered tool this way, pass `HarnessContext(deps)` as its `ctx`.
+    To run a registered tool this way, pass `HarnessContext(deps)` as its `ctx`. The first one starts the turn's clock
+    unless the deps have `now`.
     """
-    start = time.monotonic()
-    try:
+    async with traced(deps, func.__name__):
         result = func(*args, **kwargs)
         if inspect.isawaitable(result):
             result = await result
-    except Exception:
-        _record(deps, func.__name__, start, ok=False)
-        raise
-    _record(deps, func.__name__, start, ok=True)
     return result
 
 

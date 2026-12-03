@@ -23,6 +23,8 @@ MAX_TOOL_PARAMETERS_BYTES = 16 * 1024
 MAX_LEASE_SECONDS = 86_400
 MAX_TOOL_CALLS = 500
 MAX_MODEL_CALLS = 500
+MAX_STEP_SUMMARIES = 100
+MAX_STEP_SUMMARY_LENGTH = 300
 # The server stores integers as Postgres `integer`.
 INT32_MAX = 2**31 - 1
 
@@ -38,6 +40,8 @@ def check_external_id(external_id: str) -> str:
     if external_id and not external_id.strip("."):
         raise ValueError("external_id must not be made only of dots")
     return external_id
+
+
 ModelName = Annotated[str, Field(pattern=r"^[A-Za-z0-9][A-Za-z0-9._:/@-]{0,99}$")]
 Count = Annotated[int, Field(ge=0, le=INT32_MAX)]
 CallId = Annotated[str, Field(min_length=1, max_length=200)]
@@ -203,6 +207,13 @@ class ModelCall(_Request):
         return self
 
 
+class StepSummary(_Request):
+    """What the agent did at one workflow step, in one or two plain sentences: model-written, so redact it."""
+
+    step: CallId
+    text: str = Field(min_length=1, max_length=MAX_STEP_SUMMARY_LENGTH)
+
+
 class Activity(_Request):
     """One Live Activity row.
 
@@ -232,6 +243,7 @@ class Activity(_Request):
     usage: list[ModelUsage] | None = Field(default=None, max_length=20)
     tools: list[ToolCall] | None = Field(default=None, max_length=MAX_TOOL_CALLS)
     model_calls: list[ModelCall] | None = Field(default=None, max_length=MAX_MODEL_CALLS)
+    step_summaries: list[StepSummary] | None = Field(default=None, max_length=MAX_STEP_SUMMARIES)
     metadata: dict[str, MetadataValue] | None = None
     # The lease's claim token, for a turn claimed with `claim_activity`: while a claim's lease is live, the server
     # writes a post only under its token and answers `not_held` otherwise. `Claim.finish()` sends its own.
@@ -249,6 +261,7 @@ class Activity(_Request):
         "metadata",
         "claim_token",
         "model_calls",
+        "step_summaries",
         "metadata",
     )
     _external_id = field_validator("external_id")(check_external_id)

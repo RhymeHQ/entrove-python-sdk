@@ -11,7 +11,7 @@ from datetime import UTC, datetime
 from types import TracebackType
 from typing import Any, Self
 
-from .types import MAX_MODEL_CALLS, MAX_TOOL_CALLS, ModelCall, ToolCall
+from .types import INT32_MAX, MAX_MODEL_CALLS, MAX_TOOL_CALLS, ModelCall, ToolCall
 
 
 @dataclass
@@ -94,7 +94,17 @@ class ToolTrace:
 
     @property
     def calls(self) -> list[ToolCall]:
-        """The finished tool calls, in the order they started."""
+        """The finished tool calls, in the order they started; a `parent_id` naming no kept call is dropped."""
+        calls, model_calls = self._tool_calls(), self._model_calls()
+        return without_orphans(calls, {c.id for c in [*calls, *model_calls]})
+
+    @property
+    def model_calls(self) -> list[ModelCall]:
+        """The finished model requests, in the order they started; a `parent_id` naming no kept call is dropped."""
+        calls, model_calls = self._tool_calls(), self._model_calls()
+        return without_orphans(model_calls, {c.id for c in [*calls, *model_calls]})
+
+    def _tool_calls(self) -> list[ToolCall]:
         with self._lock:
             spans = [s for s in self._tools if s._duration_ms is not None]
         return [
@@ -102,9 +112,7 @@ class ToolTrace:
             for s in spans
         ]
 
-    @property
-    def model_calls(self) -> list[ModelCall]:
-        """The finished model requests, in the order they started."""
+    def _model_calls(self) -> list[ModelCall]:
         with self._lock:
             spans = [s for s in self._models if s._duration_ms is not None]
         return [
@@ -123,7 +131,7 @@ class ToolTrace:
         ]
 
     def _ms(self, t: float) -> int:
-        return max(0, round((t - self._origin) * 1000))
+        return min(INT32_MAX, max(0, round((t - self._origin) * 1000)))
 
     def _begin(self, span: CallSpan) -> None:
         spans, kind = (self._tools, "tool calls") if span.model is None else (self._models, "model calls")
@@ -143,7 +151,18 @@ class ToolTrace:
                 spans[:] = [s for s in spans if s is not span]
 
     def _end(self, span: CallSpan) -> None:
-        span._duration_ms = max(0, round((self._clock() - span._start) * 1000))
+        # Both ends rounded on the one origin, so a call nested in another never ends after it.
+        span._duration_ms = max(0, self._ms(self._clock()) - self._ms(span._start))
+
+
+def without_orphans[CallT: (ToolCall, ModelCall)](calls: list[CallT], ids: set[str | None]) -> list[CallT]:
+    """Return `calls`, with the `parent_id` dropped from each whose parent is not among `ids`."""
+    return [
+        c
+        if c.parent_id is None or c.parent_id in ids
+        else type(c)(**c.model_dump(exclude={"parent_id"}, exclude_unset=True))
+        for c in calls
+    ]
 
 
 def _given(**fields: Any) -> dict[str, Any]:
