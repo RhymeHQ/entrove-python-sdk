@@ -18,7 +18,7 @@ from pydantic_ai import (
     UsageLimitExceeded,
     capture_run_messages,
 )
-from pydantic_ai.exceptions import ContentFilterError, OutputTokenLimitExceeded
+from pydantic_ai import exceptions as _pai_exceptions
 from pydantic_ai.models import Model
 from pydantic_ai.usage import RequestUsage
 
@@ -142,15 +142,23 @@ async def run_plan[DepsT: EngineDeps](
     return terminal
 
 
+# Stop causes by Pydantic AI's exception class name. Looked up by name, since older releases within the
+# supported range (pydantic-ai-slim>=2.32.2) don't define every class, e.g. OutputTokenLimitExceeded.
+_STOP_CAUSES = tuple(
+    (cls, code)
+    for name, code in (("ContentFilterError", "content_filter"), ("OutputTokenLimitExceeded", "output_token_limit"))
+    if isinstance(cls := getattr(_pai_exceptions, name, None), type)
+)
+
+
 def _stop_code(error: UnexpectedModelBehavior, veto: ModelRetry | None, last_codes: Callable[[], str]) -> str:
     """The fallback's code for a run the model couldn't end: the real cause, not an older veto."""
     cause = error.__cause__
     if isinstance(cause, Refusal):
         return cause.code
-    if isinstance(error, ContentFilterError):
-        return "content_filter"
-    if isinstance(error, OutputTokenLimitExceeded):
-        return "output_token_limit"
+    for cls, code in _STOP_CAUSES:
+        if isinstance(error, cls):
+            return code
     if veto is not None and cause is veto:  # the run stopped right after a validator veto
         return last_codes()
     return "output_retries"  # plain text, or arguments no final action accepts, until the retries ran out
