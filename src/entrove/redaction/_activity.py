@@ -159,10 +159,9 @@ def _metadata_keys_redacted(data: dict[str, Any]) -> None:
     renamed: dict[str, Any] = {}
     for key, value in metadata.items():
         renamed.setdefault(redact_text(key).text, value)
-    if len(renamed) < len(metadata):
-        logger.warning(
-            "Metadata keys of activity %s collided once redacted; kept the first of each", data["external_id"]
-        )
+    if collided := len(metadata) - len(renamed):
+        # Counts only: the keys held PII, and the external id may too.
+        logger.warning("%d metadata keys collided with another once redacted; kept the first of each", collided)
     data["metadata"] = renamed
 
 

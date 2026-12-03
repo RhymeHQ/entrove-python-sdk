@@ -94,7 +94,7 @@ def test_metadata_keys_are_redacted_and_a_collision_keeps_the_first(caplog):
 
     assert clean.metadata == {"[email]": "v1", "ok": 1, "DOB [dob]": True}
     assert [r.getMessage() for r in caplog.records if r.name == "entrove.redaction"] == [
-        "Metadata keys of activity a0 collided once redacted; kept the first of each"
+        "1 metadata keys collided with another once redacted; kept the first of each"
     ]
     assert "jane" not in caplog.text and "v1" not in caplog.text
 
