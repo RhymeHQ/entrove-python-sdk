@@ -1,4 +1,5 @@
 import asyncio
+import contextlib
 import dataclasses
 import re
 
@@ -7,7 +8,7 @@ from pydantic_ai.exceptions import ContentFilterError
 from pydantic_ai.models.function import FunctionModel
 
 from entrove import ModelUsage, StepRef, ToolCall
-from entrove.engine import TurnFailed, run_turn, stop_turn
+from entrove.engine import TurnFailed, harness, run_turn, stop_turn
 from entrove.testing import AsyncFakeEntrove
 
 OK = ("reply", {"body": "Here is how to fix it."})
@@ -142,18 +143,23 @@ def test_a_failure_is_recorded_without_its_message_and_raised(flow, deps, profil
     assert activity.usage  # the tokens the failed turn spent
 
 
-def test_a_record_failure_after_commit_is_raised_as_it_is_never_as_a_failed_turn(flow, deps, profile, scripted):
+# A record failure is raised as it is; a failure to build the timing is logged, the turn recorded without it.
+@pytest.mark.parametrize("fails", ["record", "timing"])
+def test_after_commit_a_failure_never_makes_the_turn_failed(flow, deps, profile, scripted, monkeypatch, fails):
     recorded = []
 
     async def record(deps, result):
-        recorded.append(result.activity.status)
-        raise RuntimeError("store down")
+        recorded.append((result.activity.status, result.activity.tools is not None))
+        if fails == "record":
+            raise RuntimeError("store down")
 
-    with pytest.raises(RuntimeError):
+    if fails == "timing":
+        monkeypatch.setattr(harness, "ToolCall", None)  # building the activity's tools raises
+    with pytest.raises(RuntimeError) if fails == "record" else contextlib.nullcontext():
         _turn(flow, deps, scripted(OK)[0], dataclasses.replace(profile, record=record))
 
     # The writes were committed: the turn is recorded once, as done, never re-recorded as failed.
-    assert recorded == ["done"] and deps.calls == ["enforce", "commit"]
+    assert recorded == [("done", fails == "record")] and deps.calls == ["enforce", "commit"]
 
 
 def test_usage_names_a_model_whose_name_the_sdk_would_reject(flow, deps, profile, scripted):

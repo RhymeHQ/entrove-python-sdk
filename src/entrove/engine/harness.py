@@ -64,8 +64,8 @@ async def _run[DepsT: EngineDeps](
 ) -> TurnResult:
     """Run the loop and validator (or the plan's stop, validated once), enforce, commit and record.
 
-    Once commit has returned the turn's writes are made, so a failure to record it is raised as it is, never as a
-    failed turn.
+    Once commit has returned the turn's writes are made: nothing after it makes the turn failed. A failure to
+    build the timing is logged and the turn recorded without it; a failure to record it is raised as it is.
     """
     activity, vetoes, usage = result.activity, list[str](), list[ModelUsage]()
     try:
@@ -90,10 +90,10 @@ async def _run[DepsT: EngineDeps](
         if name := final_action_name(profile, result.terminal):
             activity.action = name
         activity.status = profile.registry.statuses[name] if name else ActivityStatus.NO_ACTION
-        await profile.commit(deps, plan, result)
-        _finish(activity, deps, started)
+        await profile.commit(deps, plan, result)  # the last statement that can fail the turn
     except Exception as e:
         raise await _failed(e, deps, result, started, profile, usage) from e
+    _finish(activity, deps, started)
     try:
         await profile.record(deps, result)
     except Exception as e:
@@ -139,6 +139,12 @@ def _note(activity: Activity, key: str, value: str | Sequence[str]) -> None:
 
 
 def _finish(activity: Activity, deps: EngineDeps, started: float) -> None:
-    """Set the activity's tool calls from the trace, and the turn's duration."""
-    activity.tools = [ToolCall.model_validate(c.model_dump(exclude_unset=True)) for c in deps.trace[:MAX_TOOL_CALLS]]
-    activity.duration_ms = int((time.monotonic() - started) * 1000)
+    """Set the activity's tool calls from the trace, and the turn's duration; never raises.
+
+    A failure is logged by type and the activity kept without them: it must not fail a turn, nor hide its error.
+    """
+    try:
+        tools = [ToolCall.model_validate(c.model_dump(exclude_unset=True)) for c in deps.trace[:MAX_TOOL_CALLS]]
+        activity.tools, activity.duration_ms = tools, int((time.monotonic() - started) * 1000)
+    except Exception as e:
+        logger.warning("turn timing failed: %s", type(e).__name__)
