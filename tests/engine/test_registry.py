@@ -33,7 +33,7 @@ def test_final_actions_and_the_manifest_break_on_agent_forges_limits(profile):
 
 
 def test_traced_step_traces_the_agents_own_steps_to_their_workflow_step(flow, deps):
-    deps.plan = ExecutionPlan(flow, step_for_tool={"check": "find", "refuse": "act"})
+    deps.plan = ExecutionPlan(flow, steps=(("find", frozenset({"check"})), ("act", frozenset({"refuse"}))))
 
     async def check(x):
         return x

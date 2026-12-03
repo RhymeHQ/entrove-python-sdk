@@ -14,7 +14,7 @@ from ..types import Activity, ActivityStatus, MetadataScalar, ModelUsage, StepRe
 from .loop import final_action_name, run_plan, run_validator
 from .plan import ExecutionPlan, interpret
 from .profile import AgentProfile, TurnFailed, TurnResult, error_frames
-from .registry import EngineDeps, HarnessContext, call_step
+from .registry import EngineDeps, HarnessContext, step_reached
 
 logger = logging.getLogger(__name__)
 
@@ -77,7 +77,7 @@ async def _run[DepsT: EngineDeps](
                 activity.usage = usage
             # Where the loop was when it ended: a fallback's mapped step may be one it never reached.
             name = final_action_name(profile, result.terminal)
-            if step := _step_reached(deps) or _known_step(deps, plan.step_for_tool.get(name or "")):
+            if step := step_reached(deps) or plan.step_for(name or "", None):
                 activity.step = StepRef(key=step)
         else:
             result.terminal = profile.fallback_action(plan.stop_reason)
@@ -118,7 +118,7 @@ async def _failed[DepsT: EngineDeps](
     activity.status = ActivityStatus.FAILED
     if usage:
         activity.usage = usage
-    if step := _step_reached(deps):
+    if step := step_reached(deps):
         activity.step = StepRef(key=step)
     _note(activity, "error_type", type(error).__name__)
     _note(activity, "error_frames", error_frames(error))
@@ -142,14 +142,3 @@ def _finish(activity: Activity, deps: EngineDeps, started: float) -> None:
     """Set the activity's tool calls from the trace, and the turn's duration."""
     activity.tools = [ToolCall.model_validate(c.model_dump(exclude_unset=True)) for c in deps.trace[:MAX_TOOL_CALLS]]
     activity.duration_ms = int((time.monotonic() - started) * 1000)
-
-
-def _step_reached(deps: EngineDeps) -> str | None:
-    """Return the step of the newest traced call (a tool, or a check on the final action) in the workflow."""
-    return _known_step(deps, next((s for c in reversed(deps.trace) if (s := call_step(c))), None))
-
-
-def _known_step(deps: EngineDeps, step: str | None) -> str | None:
-    """Return `step` if it is one of the workflow's step keys, else None."""
-    workflow = deps.plan.workflow if deps.plan else None
-    return step if workflow and step and workflow.graph.step(step) else None

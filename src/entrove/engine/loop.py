@@ -25,7 +25,7 @@ from pydantic_ai.usage import RequestUsage
 from ..types import ModelUsage
 from .plan import ExecutionPlan
 from .profile import AgentProfile, Check
-from .registry import EngineDeps, Refusal, trace_call
+from .registry import EngineDeps, Refusal, step_reached, trace_call
 
 OUTPUT_RETRIES = 2  # across all final actions, not per output tool as Pydantic AI counts them
 
@@ -52,7 +52,7 @@ async def run_validator[DepsT: EngineDeps](
     """
     deps = ctx.deps
     name = final_action_name(profile, output)
-    step = plan.step_for_tool.get(name) if name else None
+    step = plan.step_for(name, step_reached(deps)) if name else None
 
     def trace(check: str, start: float, ok: bool) -> None:
         trace_call(deps, check, step, start, ok)

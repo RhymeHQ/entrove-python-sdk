@@ -57,8 +57,16 @@ def call_step(call: sdk.ToolCall) -> str | None:
     return call._step if isinstance(call, _TracedCall) else None
 
 
+def step_reached(deps: EngineDeps) -> str | None:
+    """Return the step of the turn's most recent stepped call (a tool, or a check on the final action), if any.
+
+    The most recent, not the furthest: a turn that loops back to an earlier step is at that step again.
+    """
+    return next((s for c in reversed(deps.trace) if (s := call_step(c))), None)
+
+
 def _record(deps: EngineDeps, name: str, start: float, ok: bool) -> None:
-    trace_call(deps, name, deps.plan.step_for_tool.get(name) if deps.plan else None, start, ok)
+    trace_call(deps, name, deps.plan.step_for(name, step_reached(deps)) if deps.plan else None, start, ok)
 
 
 @dataclass
