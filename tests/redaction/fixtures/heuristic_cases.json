@@ -683,5 +683,20 @@
     "detector": "code",
     "input": "Invoices INV-2024-0042 and ORD-2026-000123 paid",
     "expected": "Invoices INV-2024-0042 and ORD-2026-000123 paid"
+  },
+  {
+    "detector": "dob",
+    "input": "date of birth — 12 Mar 1985",
+    "expected": "date of birth — [dob]"
+  },
+  {
+    "detector": "id",
+    "input": "NINO ab123456c",
+    "expected": "NINO [id]"
+  },
+  {
+    "detector": "address",
+    "input": "postcode sw1a 1aa",
+    "expected": "postcode [address]"
   }
 ]

@@ -10,6 +10,7 @@ earlier in its sentence or the dash-grouped shape of a gift card code. No rule c
 from __future__ import annotations
 
 import re
+from bisect import bisect_left
 from collections.abc import Callable
 from typing import Literal
 
@@ -44,7 +45,7 @@ _BIRTH = (
 )
 # The keyword, then up to three words that aren't numbers ("is", "was on"), then the date, which is all that's masked.
 _DOB = re.compile(
-    rf"(?<!\w)((?:{_BIRTH})(?!\w)[\s:=,–-]*(?:[^\W\d][\w'’]*[\s:,]+){{0,3}}?)({_DATE})",
+    rf"(?<!\w)((?:{_BIRTH})(?!\w)[\s:=,–—-]*(?:[^\W\d][\w'’]*[\s:,]+){{0,3}}?)({_DATE})",
     re.IGNORECASE,
 )
 
@@ -59,7 +60,9 @@ def _ssn_ok(m: re.Match[str]) -> bool:
 
 
 # HMRC: the first letter isn't D, F, I, Q, U or V; the second isn't those or O; some prefixes are never issued.
-_NINO = re.compile(r"(?<![A-Za-z0-9])([A-CEGHJ-PR-TW-Z][A-CEGHJ-NPR-TW-Z])(?: ?\d{2}){3} ?[A-D](?![A-Za-z0-9])")
+_NINO = re.compile(
+    r"(?<![A-Za-z0-9])([A-CEGHJ-PR-TW-Z][A-CEGHJ-NPR-TW-Z])(?: ?\d{2}){3} ?[A-D](?![A-Za-z0-9])", re.IGNORECASE
+)
 _NINO_UNUSED = {"BG", "GB", "KN", "NK", "NT", "TN", "ZZ"}
 
 # France: sex, year, month, department (2A/2B in Corsica), commune, order, then a key of 97 − (number mod 97).
@@ -115,7 +118,7 @@ _PASSPORT = re.compile(
 # --- addresses --------------------------------------------------------------------------------------------------------
 
 _UP = "A-ZÀ-ÖØ-Þ"
-_CAP = rf"(?:[dlDL]['’])?[{_UP}][\w'’.-]*"  # a capitalised word, or d'Italie
+_CAP = rf"(?:[dlDL]['’])?[{_UP}][\w'’.-]{{0,40}}"  # a capitalised word, or d'Italie
 _CONN = r"(?:de|del|della|delle|dei|degli|di|da|des|du|la|le|les|los|las|of|the|von|am|an|der|y|e|l['’]|d['’])"
 _NAME = rf"(?:{_CONN}\s+){{0,2}}{_CAP}(?:[\s-]+(?:{_CONN}|{_CAP})){{0,3}}?"
 _HOUSE = r"(?<![\w$€£.,/#\[-])\d{1,4}[A-Za-z]?(?:[-/]\d{1,4}[A-Za-z]?)?(?![\w.,]\d)"
@@ -129,7 +132,7 @@ _CUE = r"(?i:at|to|address|adresse|ship\s+to|deliver\s+to)"
 _FR_TYPE = r"(?:[Rr]ue|[Cc]hemin|[Aa]llée|[Ii]mpasse|avenue|boulevard|place)\b"
 _ROMANCE_TYPE = r"(?i:rue|avenue|boulevard|chemin|allée|place|calle|avenida|plaza|paseo|via|viale|piazza|corso)\b"
 _DE_TYPE = r"(?i:straße|strasse|str\.|weg|platz|allee|gasse)"
-_DE_STREET = rf"(?:[{_UP}][\w-]*{_DE_TYPE}|{_CAP}\s+{_DE_TYPE}(?!\w))"
+_DE_STREET = rf"(?:[{_UP}][\w-]{{0,40}}{_DE_TYPE}|{_CAP}\s+{_DE_TYPE}(?!\w))"
 
 _UK_POSTCODE = (
     r"(?:GIR ?0AA|(?:[A-Z][0-9]{1,2}|[A-Z][A-HJ-Y][0-9]{1,2}|[A-Z][0-9][A-Z]|[A-Z][A-HJ-Y][0-9][A-Z]?) ?[0-9][A-Z]{2})"
@@ -156,10 +159,13 @@ _ADDRESS_AMBIGUOUS = re.compile(
     rf"(?:(?<!\w)({_CUE}[:\s]+))?((?<![\w\[]){_HOUSE},?\s+{_NAME}\s+{_EN_AMBIGUOUS_TYPE}({_TAIL[:-1]})?)"
 )
 _KEYWORD_POSTCODE = re.compile(
-    r"(?<!\w)((?:(?i:post\s?code|zip(?:\s?code)?|code\s+postal)|PLZ|CP|CAP)(?!\w)[\s:#.]*)(\d{4,5})(?![\w.,]?\d)"
+    r"(?<!\w)((?:(?i:post\s?code|zip(?:\s?code)?|code\s+postal)|PLZ|CP|CAP)(?!\w)[\s:#.]*)"
+    rf"(\d{{4,5}}(?![\w.,]?\d)|(?i:{_UK_POSTCODE})(?![\w-]))"
 )
 _UK_POSTCODE_ALONE = re.compile(rf"(?<![A-Za-z0-9])({_UK_POSTCODE})(?![\w-])")
 _ZIP_AFTER_STATE = re.compile(rf"(?<![\w-])((?:{_US_STATES})\s+)(\d{{5}}(?:-\d{{4}})?)(?![\w-])")
+
+_PLACEHOLDER = re.compile(r"\[[a-z]+\]")
 
 # --- codes, PINs and passwords ----------------------------------------------------------------------------------------
 
@@ -179,10 +185,10 @@ _PASSWORD_WORDS = r"password|passwort|kennwort|pwd|mot\s+de\s+passe|contraseña|
 # ":", "=", or a space, then optionally "is" in one of the languages.
 _FILLER = r"(?:is|was|ist|lautet|est|es|è)"
 _SEP = rf"(?:[ \t]*[:#=][ \t]*|[ \t]+)(?:{_FILLER}(?:[ \t]*:)?[ \t]+)?"
-# Digits in space-separated groups ("482 910"), or letters and digits, dash-grouped ("ABCD-EFGH-JKLM").
-_CODE = re.compile(
-    rf"(?<!\w)((?i:{_CODE_WORDS}){_SEP})(\d{{1,8}}(?: \d{{2,8}})+|[A-Za-z0-9]+(?:-[A-Za-z0-9]+)*)(?![\w-])"
-)
+# Digits in space-separated groups ("482 910"), or letters and digits, dash-grouped ("ABCD-EFGH-JKLM"). Bounded, as
+# no code is longer than 32 characters, so a long run of dashes or digits costs little at each position.
+_VALUE = r"\d{1,8}(?: \d{2,8}){1,15}|[A-Za-z0-9]{1,32}(?:-[A-Za-z0-9]{1,32}){0,15}"
+_CODE = re.compile(rf"(?<!\w)((?i:{_CODE_WORDS}){_SEP})({_VALUE})(?![\w-])")
 # A password needs ":", "=" or "is" after the word, and may hold any character but a space.
 _PASSWORD = re.compile(
     rf"(?<!\w)((?i:{_PASSWORD_WORDS})(?:[ \t]*[:=][ \t]*|[ \t]+{_FILLER}(?:[ \t]*:)?[ \t]+))([^\s\[\]]{{4,64}})"
@@ -209,9 +215,19 @@ _NOT_SECRET = (
 )
 
 
+def _word_before(text: str, at: int) -> str:
+    """The word that ends before `at`, lowercased; it only has to be compared with `_NOT_SECRET`, so 16 characters do."""
+    end = at
+    while end > 0 and text[end - 1].isspace():
+        end -= 1
+    start = end
+    while start > 0 and end - start <= 16 and not text[start - 1].isspace():
+        start -= 1
+    return text[start:end].lower()
+
+
 def _code_ok(m: re.Match[str]) -> bool:
-    before = m.string[: m.start()].split()
-    if before and before[-1].lower() in _NOT_SECRET:
+    if _word_before(m.string, m.start()) in _NOT_SECRET:
         return False
     token = m[2]
     bare = token.replace(" ", "").replace("-", "")
@@ -224,9 +240,7 @@ _WINDOW_WORDS = 6
 _KEYWORD = re.compile(rf"(?<![\w\[])(?i:{_CODE_WORDS}|{_PASSWORD_WORDS})(?!\w)")
 _SENTENCE_END = re.compile(r"[.!?](?=\s|$)|\n")
 # Not part of a longer word, number, path, id or placeholder ("v1.2.3", "zd:123:456", "#48213", "$1000", "[code]").
-_WINDOW_VALUE = re.compile(
-    r"(?<![\w\[\]./:@#$€£+-])(\d{1,8}(?: \d{2,8})+|[A-Za-z0-9]+(?:-[A-Za-z0-9]+)*)(?![\w\]-])(?![.,:/@]\w)"
-)
+_WINDOW_VALUE = re.compile(rf"(?<![\w\[\]./:@#$€£+-])({_VALUE})(?![\w\]-])(?![.,:/@]\w)")
 # "1000 EUR", "50%": an amount, not a code.
 _AMOUNT_AFTER = re.compile(r"[^\S\n]*(?:[%$€£]|(?i:eur|usd|gbp|chf|dollars?|euros?|pounds?)(?!\w))")
 # "your code for order 12345 is 4821": the value right after one of these is a reference, kept; the window goes on.
@@ -235,24 +249,36 @@ _REFERENCE_WORDS = frozenset("order ticket invoice case line tracking ref bestel
 _NOT_A_CODE_AFTER = re.compile(r"\s*(?i:review(?:s|ed|er|ers|ing)?|base|block|snippet)(?!\w)")
 
 
+def _words(gap: str) -> list[str]:
+    """The words in `gap`, lowercased and without punctuation; placeholders aren't words."""
+    words = [w.strip(".,;:!?()\"'“”«»").lower() for w in gap.split()]
+    return [w for w in words if any(c.isalnum() for c in w) and not _PLACEHOLDER.fullmatch(w)]
+
+
 def _window_values(text: str) -> list[tuple[int, int]]:
-    """The spans of code-like values within the window after each code or password keyword."""
+    """The spans of code-like values within the window after each code or password keyword.
+
+    A value masked here, like a placeholder, isn't counted among the window's words, so the window reaches as far
+    when the text is redacted again.
+    """
     spans: list[tuple[int, int]] = []
+    sentence_ends = [m.start() for m in _SENTENCE_END.finditer(text)] + [len(text)]
     for keyword in _KEYWORD.finditer(text):
-        before = text[: keyword.start()].split()
-        if (before and before[-1].lower() in _NOT_SECRET) or _NOT_A_CODE_AFTER.match(text, keyword.end()):
+        if _word_before(text, keyword.start()) in _NOT_SECRET or _NOT_A_CODE_AFTER.match(text, keyword.end()):
             continue
-        end = m.start() if (m := _SENTENCE_END.search(text, keyword.end())) else len(text)
+        end = sentence_ends[bisect_left(sentence_ends, keyword.end())]
+        count, last, at = 0, "", keyword.end()
         for value in _WINDOW_VALUE.finditer(text, keyword.end(), end):
-            words = [w.strip(".,;:!?()\"'“”«»").lower() for w in text[keyword.end() : value.start()].split()]
-            words = [w for w in words if any(c.isalnum() for c in w)]
+            words = _words(text[at : value.start()])
+            count, last, at = count + len(words), words[-1] if words else last, value.start()
             # "gift card, error code 5003": a code that isn't secret ends the window.
-            if len(words) >= _WINDOW_WORDS or any(w in _NOT_SECRET for w in words):
+            if count >= _WINDOW_WORDS or any(w in _NOT_SECRET for w in words):
                 break
-            if words and words[-1] in _REFERENCE_WORDS:
+            if last in _REFERENCE_WORDS:
                 continue
             if _looks_like_code(value[0]) and not _AMOUNT_AFTER.match(text, value.end()):
                 spans.append(value.span())
+                last, at = "", value.end()
     return sorted(set(spans))
 
 
@@ -272,7 +298,7 @@ def _redact_code_windows(text: str) -> tuple[str, bool]:
 # No keyword needed: three or more dash-separated groups of 3–6 letters and digits, with digits in two groups at least
 # and letters in two groups at least ("GCSYN-7Q4F-9K2M-X3PL", "AB12-CD34-EF56"). Dates, UUIDs, order ids such as
 # "ORD-889214" and "ORD-2026-000123", "state-of-the-art", versions and ids with ":" don't have that shape.
-_SHAPED_CODE = re.compile(r"(?<![\w\[\]./:@#+-])[A-Za-z0-9]{3,6}(?:-[A-Za-z0-9]{3,6}){2,}(?![\w-])(?![.:/@]\w)")
+_SHAPED_CODE = re.compile(r"(?<![\w\[\]./:@#+-])[A-Za-z0-9]{3,6}(?:-[A-Za-z0-9]{3,6}){2,7}(?![\w-])(?![.:/@]\w)")
 
 
 def _shaped_code_ok(m: re.Match[str]) -> bool:
@@ -290,7 +316,7 @@ type _Check = Callable[[re.Match[str]], bool]
 _RULES: list[tuple[HeuristicKind, re.Pattern[str], _Check | None, int]] = [
     ("dob", _DOB, None, 2),
     ("id", _SSN, _ssn_ok, 0),
-    ("id", _NINO, lambda m: m[1] not in _NINO_UNUSED, 0),
+    ("id", _NINO, lambda m: m[1].upper() not in _NINO_UNUSED, 0),
     ("id", _NIR, _nir_ok, 0),
     ("id", _CF, _cf_ok, 0),
     ("id", _NIF, _nif_ok, 0),

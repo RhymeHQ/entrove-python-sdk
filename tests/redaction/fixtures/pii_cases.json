@@ -138,5 +138,41 @@
   {
     "input": "Hi [name], we refunded [card] to [iban]. Reply to [email] or call [phone]. See [url] or [address], [dob], [ip], [id].",
     "expected": "Hi [name], we refunded [card] to [iban]. Reply to [email] or call [phone]. See [url] or [address], [dob], [ip], [id]."
+  },
+  {
+    "input": "Card 4111 1111 1111 1111 123, expires 4111111111111111 12/27",
+    "expected": "Card [card] 123, expires [card] 12/27"
+  },
+  {
+    "input": "Attempt 3 4111 1111 1111 1111 declined",
+    "expected": "Attempt 3 [card] declined"
+  },
+  {
+    "input": "Card 4111.1111.1111.1111, card-5555–5555–5555–4444",
+    "expected": "Card [card], card-[card]"
+  },
+  {
+    "input": "Card ４１１１ 1111\n1111​1111",
+    "expected": "Card [card]"
+  },
+  {
+    "input": "Ref SW19 GB82WEST12345698765432",
+    "expected": "Ref SW19 [iban]"
+  },
+  {
+    "input": "IBAN DE89  3704 0044 0532 0130 00 or gb82-west-1234-5698-7654-32",
+    "expected": "IBAN [iban] or [iban]"
+  },
+  {
+    "input": "Call +44 7700 900123 or 0034 912 345 678",
+    "expected": "Call [phone] or [phone]"
+  },
+  {
+    "input": "Mail jane.doe@exa​mple.com",
+    "expected": "Mail [email]"
+  },
+  {
+    "input": "Trace 05102333-898e-4e2f-9cc2-a59b72cec3bd",
+    "expected": "Trace 05102333-898e-4e2f-9cc2-a59b72cec3bd"
   }
 ]
