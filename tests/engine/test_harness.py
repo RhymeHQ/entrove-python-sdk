@@ -9,6 +9,7 @@ from pydantic_ai.models.function import FunctionModel
 
 from entrove import ModelUsage, StepRef, ToolCall
 from entrove.engine import TurnFailed, harness, run_turn, stop_turn
+from entrove.engine.registry import call_step
 from entrove.testing import AsyncFakeEntrove
 
 OK = ("reply", {"body": "Here is how to fix it."})
@@ -100,6 +101,11 @@ def test_the_final_actions_are_always_offered_even_when_no_tool_is_mapped(flow, 
     assert result.terminal == profile.registry.final_actions["reply"](body="Here is how to fix it.")
     assert (result.activity.metadata or {}).get("workflow_notes") == ["unknown_tool:issue_voucher"]
     assert deps.calls == ["enforce", "commit", "record"]
+    # A final action no step lists is checked at the step the turn is at, not in Wrap-up.
+    unlisted = flow.model_copy(update={"tools": ["lookup", "send"]})
+    model, _ = scripted(("lookup", {"ref": "a"}), OK)
+    _turn(unlisted, traced := type(deps)(), model, profile)
+    assert [(c.name, call_step(c)) for c in traced.trace] == [("lookup", "find"), ("no_refund", "find")]
     # With no workflow at all, as stop_turn: the activity is the fallback's, with no workflow or step.
     fresh = type(deps)()
     stopped = asyncio.run(stop_turn("no_intent", fresh, external_id="t:1", profile=profile)).activity

@@ -54,7 +54,9 @@ async def run_final_action_checks[DepsT: EngineDeps](
     """
     deps = ctx.deps
     name = final_action_name(profile, output)
-    step = plan.step_for(name, step_reached(deps)) if name else None
+    reached = step_reached(deps)
+    # A final action no step lists (they're always offered) is checked at the step the turn is at.
+    step = (plan.step_for(name, reached) if name else None) or reached
 
     def trace(check: str, start: float, ok: bool) -> None:
         trace_call(deps, check, step, start, ok)
