@@ -144,16 +144,19 @@ with client.claim("zendesk:4822:1", lease_seconds=300) as claim:  # a lease long
 - **Run the turn only if `claim.ok`**, which is true when `claim.result` is `claimed`. `held` means another worker's lease is still fresh, and `finished` means the activity is `done`, `handed_over` or `no_action`. On either of those the block should do nothing, and leaving it posts nothing.
 - **`claim.finish(activity)`** posts the turn's final activity under the claimed external id. A plain dict can leave out `externalId`; a different id raises `ValueError`, and a second `finish` raises `RuntimeError`.
 - **`claim.renew()`** claims the turn again, atomically, restarting the lease during a long turn. If another worker has taken it over meanwhile, it raises `ClaimLost`: stop the turn there. Call it before any write outside Entrove, such as replying to the customer, so a turn whose lease ran out never writes twice.
-- **If the block raises, or returns without finishing**, leaving it posts `failed` for the turn, so the next worker can claim it at once instead of waiting out the lease. The block's exception still propagates; if posting `failed` also fails, that error is only logged, by type, on the `entrove` logger. After `ClaimLost` nothing is posted, since the turn is now another worker's.
+- **`claim.release()`** hands the turn back without finishing it: the lease ends now, the activity stays `pending`, and the next worker can claim it at once. It returns a `ClaimRelease`, and the handle is then done: `finish()`, `renew()` and a second `release()` raise `RuntimeError`, and leaving the block posts nothing.
+- **If the block raises**, leaving it posts `failed` for the turn, which records the failure, and the next worker can claim it at once instead of waiting out the lease. The block's exception still propagates; if posting `failed` also fails, that error is only logged, by type, on the `entrove` logger.
+- **If the block returns without finishing**, leaving it releases the claim, as `release()` does. If the release fails, that error is only logged, by type, on the `entrove` logger, and the turn waits out its lease.
+- **After `ClaimLost`** leaving the block posts and releases nothing, since the turn is now another worker's.
 - **`claim.activity`** is the activity after the last claim or renewal, the same as `get_activity` returns.
 
-`AsyncEntrove.claim()` works the same way with `async with`, `await claim.finish(...)` and `await claim.renew()`.
+`AsyncEntrove.claim()` works the same way with `async with`, `await claim.finish(...)`, `await claim.renew()` and `await claim.release()`.
 
 A turn is `claimed` when its activity is new, `failed`, or `pending` with an `updated_at` older than the lease; it is then `pending` with `updated_at` set to now. `mode=` and `occurred_at=` set those fields when the claim creates the activity, as on a post. Pass the ticket as `request=` (an `ActivityRequest` or a dict, as on an activity) so the claim can be traced to its ticket: `claim()` and `claim_activity()` send it with the claim, and `claim()` also sends it with the `failed` post on exit. Each `claim()` sends its own claim token, which it never exposes, and `renew()` reuses it, so a [retry](#errors-and-retries) after a lost response is still `claimed`.
 
 #### Manual claims
 
-`claim()` is built on `claim_activity()`, the low-level call. It returns an `ActivityClaim` (`result` and `activity`) and posts nothing else, so a turn you claim with it is yours to renew and to finish with `post_activity`.
+`claim()` is built on `claim_activity()` and `release_claim()`, the low-level calls. `claim_activity()` returns an `ActivityClaim` (`result` and `activity`) and posts nothing else, so a turn you claim with it is yours to renew and to finish with `post_activity`, or to hand back with `release_claim()`.
 
 Entrove stores a claim token with each lease and never returns it. A claim with the current lease's token is `claimed` again and renews it; any other token is `held` while the lease is fresh, and a takeover replaces the token. Pass your own `claim_token=` (1–100 characters of `A-Z`, `a-z`, `0-9`, `.`, `_`, `:` or `-`), one per worker and unit of work, and never share it between workers. Claim again with it to renew the lease, or to check that the turn is still yours before writing outside Entrove:
 
@@ -168,6 +171,8 @@ if client.claim_activity("zendesk:4822:1", lease_seconds=300, claim_token=token)
 ```
 
 Without `claim_token=`, each `claim_activity` call generates its own token and reuses it across that call's own retries, so a lost response the client retries is still `claimed`. A second call without the token is a different claim: it comes back `held` against your own lease, and the turn waits until the lease expires (it never runs twice).
+
+`release_claim(external_id, claim_token=token)` ends the lease held under `token` without finishing the turn. It returns a `ClaimRelease` whose `result` is `released` (the lease has ended; the activity stays `pending` and can be claimed at once), `not_held` (another token holds the lease, or there is no live claim) or `finished` (the activity is final). An id nothing was posted or claimed under raises `NotFoundError`.
 
 ### Batching
 
@@ -432,7 +437,7 @@ API, network and configuration errors raise a subclass of `entrove.EntroveError`
 
 Every `APIStatusError` carries `.status_code`, `.code` and `.request_id`. Quote the request id when reporting a problem.
 
-The client retries connection errors, timeouts, 5xx responses and `rate_limited` up to `max_retries` times (default 2). It honours `Retry-After` up to 60 seconds and backs off with jitter otherwise. It never retries `quota_exceeded` or other 4xx errors. Retrying is safe: activities upsert by `external_id`, a retried claim reuses its claim token, and `get_activity`, `search_intents` and `get_workflow` change nothing.
+The client retries connection errors, timeouts, 5xx responses and `rate_limited` up to `max_retries` times (default 2). It honours `Retry-After` up to 60 seconds and backs off with jitter otherwise. It never retries `quota_exceeded` or other 4xx errors. Retrying is safe: activities upsert by `external_id`, a retried claim reuses its claim token, a retried release can only end the same lease (after a lost response it may come back `not_held`), and `get_activity`, `search_intents` and `get_workflow` change nothing.
 
 ```python
 from entrove import Entrove
@@ -473,7 +478,7 @@ assert fake.workflow_requests[-1]["intentId"] == gift_card.id
 assert [t["name"] for t in fake.workflow_requests[-1]["tools"]] == ["get_order"]  # in API field names
 ```
 
-`claim()` and `claim_activity()` follow the same lease and claim-token rule against `fake.activities`, with `updated_at` from `fake.clock`, `fake.claims` records each claim sent, and `fake.posted` shows a claim's final or `failed` posts. To test that your agent skips a turn another worker holds, post that worker's `pending` first; to test a takeover, post it with the clock set back:
+`claim()` and `claim_activity()` follow the same lease and claim-token rule against `fake.activities`, with `updated_at` from `fake.clock`, `release_claim()` ends the lease of the token that holds it, `fake.claims` and `fake.releases` record each claim and release sent, and `fake.posted` shows a claim's final or `failed` posts. To test that your agent skips a turn another worker holds, post that worker's `pending` first; to test a takeover, post it with the clock set back:
 
 ```python
 from datetime import UTC, datetime, timedelta
