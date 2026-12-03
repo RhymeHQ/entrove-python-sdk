@@ -1,0 +1,66 @@
+"""The interpretation layer: the SDK's `WorkflowPrompt` → an execution plan for the loop.
+
+agent-forge renders the instructions and maps the tools; the plan takes them as they are:
+the prompt is the workflow's instructions, the mapped tools the agent has are the subset in play, and the
+graph gives the steps, in order, with the tools each lists.
+"""
+
+from __future__ import annotations
+
+from dataclasses import dataclass
+from typing import TYPE_CHECKING, Any
+
+from ..types import WorkflowPrompt
+
+if TYPE_CHECKING:
+    from .registry import ToolRegistry
+
+
+@dataclass(frozen=True)
+class ExecutionPlan:
+    """What the loop runs: the workflow, the tools in play, the steps and the final actions.
+
+    `steps` are the graph's steps in graph order, each with the tools in play it lists. A tool may be listed by
+    several steps, so a call's step depends on where the turn is: see `step_for`.
+    """
+
+    workflow: WorkflowPrompt | None  # None when no workflow runs (stop_turn)
+    tools: frozenset[str] = frozenset()
+    steps: tuple[tuple[str, frozenset[str]], ...] = ()
+    terminal: tuple[str, ...] = ()
+    # Codes: tool_missing:<step> (agent-forge found no tool for it), unknown_tool:<name> (mapped, not ours).
+    notes: tuple[str, ...] = ()
+    # A snake_case reason code that ends the turn before the loop (stop_turn; the profile's fallback_action), or None.
+    stop_reason: str | None = None
+
+    def step_for(self, tool: str, reached: str | None) -> str | None:
+        """Return the step a call to `tool` serves, given `reached`, the step of the turn's most recent stepped call.
+
+        Of the steps listing `tool`, the first at or after `reached`; else the last before it; with nothing
+        reached, the first. So a tool listed by the current step and an earlier one stays in the current step
+        rather than jumping back, repeated calls stay where they are, and after a loop back to an earlier step
+        the turn's calls resolve from there. None when no step lists `tool`.
+        """
+        listing = [i for i, (_, tools) in enumerate(self.steps) if tool in tools]
+        if not listing:
+            return None
+        at = next((i for i, (key, _) in enumerate(self.steps) if key == reached), 0)
+        i = next((i for i in listing if i >= at), listing[-1])
+        return self.steps[i][0]
+
+
+def interpret(workflow: WorkflowPrompt, registry: ToolRegistry[Any]) -> ExecutionPlan:
+    """Plan a turn: the workflow's mapped tools the agent has, the steps with their tools, and every final action."""
+    known = registry.model_tools | set(registry.final_actions)
+    mapped = [t for t in workflow.tools if t in known]
+    notes = [f"unknown_tool:{t}" for t in workflow.tools if t not in known]
+    notes += [f"tool_missing:{s.key}" for s in workflow.graph.handovers if s.handover == "tool_missing"]
+
+    return ExecutionPlan(
+        workflow=workflow,
+        tools=frozenset(t for t in mapped if t in registry.model_tools),
+        steps=tuple((s.key, frozenset(t for t in s.tools if t in mapped)) for s in workflow.graph.steps),
+        # The final actions are how a turn ends, not workflow tools: always in play, whatever was mapped.
+        terminal=tuple(sorted(registry.final_actions)),
+        notes=tuple(notes),
+    )

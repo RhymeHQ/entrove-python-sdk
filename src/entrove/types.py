@@ -20,12 +20,31 @@ MAX_INTENT_RESULTS = 100
 MAX_SUMMARY_LENGTH = 2000
 MAX_TOOL_DESCRIPTION_LENGTH = 2000
 MAX_TOOL_PARAMETERS_BYTES = 16 * 1024
+MAX_LEASE_SECONDS = 86_400
+MAX_TOOL_CALLS = 500
+MAX_MODEL_CALLS = 500
+MAX_STEP_SUMMARIES = 100
+MAX_STEP_SUMMARY_LENGTH = 300
 # The server stores integers as Postgres `integer`.
 INT32_MAX = 2**31 - 1
 
 MetadataScalar = str | int | float | bool | None
 MetadataValue = MetadataScalar | list[MetadataScalar]
 ToolName = Annotated[str, Field(pattern=r"^[A-Za-z0-9_][A-Za-z0-9._:/-]{0,99}$")]
+ActionName = Annotated[str, Field(pattern=r"^[a-z][a-z0-9_]{0,63}$")]
+ClaimToken = Annotated[str, Field(pattern=r"^[A-Za-z0-9._:-]{1,100}$")]
+
+
+def check_external_id(external_id: str) -> str:
+    """Reject an id made only of dots (`.`, `..`): as a path segment it would name another route."""
+    if external_id and not external_id.strip("."):
+        raise ValueError("external_id must not be made only of dots")
+    return external_id
+
+
+ModelName = Annotated[str, Field(pattern=r"^[A-Za-z0-9][A-Za-z0-9._:/@-]{0,99}$")]
+Count = Annotated[int, Field(ge=0, le=INT32_MAX)]
+CallId = Annotated[str, Field(min_length=1, max_length=200)]
 
 
 class _Request(BaseModel):
@@ -138,7 +157,7 @@ class Reference(_Request):
 
 
 class ModelUsage(_Request):
-    model: str = Field(pattern=r"^[A-Za-z0-9][A-Za-z0-9._:/@-]{0,99}$")
+    model: ModelName
     input_tokens: int = Field(ge=0, le=INT32_MAX)
     output_tokens: int = Field(ge=0, le=INT32_MAX)
     cached_input_tokens: int | None = Field(default=None, ge=0, le=INT32_MAX)
@@ -153,11 +172,46 @@ class ModelUsage(_Request):
 
 
 class ToolCall(_Request):
+    """One tool call. `offset_ms` is from the activity's `occurred_at` (the turn's start) to the call's start."""
+
     name: ToolName
     ok: bool | None = None
-    duration_ms: int | None = Field(default=None, ge=0, le=INT32_MAX)
+    duration_ms: Count | None = None
+    offset_ms: Count | None = None
+    step: CallId | None = None  # the workflow step key the call ran in
+    id: CallId | None = None  # unique across the activity's `tools` and `model_calls`
+    parent_id: CallId | None = None  # the `id` of the call this one ran inside
 
-    _reject_null = _not_null("ok", "duration_ms")
+    _reject_null = _not_null("ok", "duration_ms", "offset_ms", "step", "id", "parent_id")
+
+
+class ModelCall(_Request):
+    """One model request, timed like a `ToolCall`, with its own token counts. `usage` keeps the per-model totals."""
+
+    model: ModelName
+    offset_ms: Count
+    duration_ms: Count
+    step: CallId | None = None
+    id: CallId | None = None
+    parent_id: CallId | None = None
+    input_tokens: Count | None = None
+    output_tokens: Count | None = None
+    cached_input_tokens: Count | None = None
+
+    _reject_null = _not_null("step", "id", "parent_id", "input_tokens", "output_tokens", "cached_input_tokens")
+
+    @model_validator(mode="after")
+    def _cached_within_input(self) -> Self:
+        if self.cached_input_tokens is not None and self.cached_input_tokens > (self.input_tokens or 0):
+            raise ValueError("cached_input_tokens cannot exceed input_tokens")
+        return self
+
+
+class StepSummary(_Request):
+    """What the agent did at one workflow step, in one or two plain sentences: model-written, so redact it."""
+
+    step: CallId
+    text: str = Field(min_length=1, max_length=MAX_STEP_SUMMARY_LENGTH)
 
 
 class Activity(_Request):
@@ -170,7 +224,7 @@ class Activity(_Request):
     external_id: str = Field(pattern=r"^[A-Za-z0-9._:-]{1,200}$")
     status: ActivityStatus | ActivityStatusName
     mode: ActivityMode | ActivityModeName | None = None
-    action: str | None = Field(default=None, pattern=r"^[a-z][a-z0-9_]{0,63}$")
+    action: ActionName | None = None
     occurred_at: AwareDatetime | None = None
     request: ActivityRequest | None = None
     workflow: WorkflowRef | None = None
@@ -187,12 +241,40 @@ class Activity(_Request):
     duration_ms: int | None = Field(default=None, ge=0, le=INT32_MAX)
     references: list[Reference] | None = Field(default=None, max_length=20)
     usage: list[ModelUsage] | None = Field(default=None, max_length=20)
-    tools: list[ToolCall] | None = Field(default=None, max_length=500)
+    tools: list[ToolCall] | None = Field(default=None, max_length=MAX_TOOL_CALLS)
+    model_calls: list[ModelCall] | None = Field(default=None, max_length=MAX_MODEL_CALLS)
+    step_summaries: list[StepSummary] | None = Field(default=None, max_length=MAX_STEP_SUMMARIES)
     metadata: dict[str, MetadataValue] | None = None
+    # The lease's claim token, for a turn claimed with `claim_activity`: while a claim's lease is live, the server
+    # writes a post only under its token and answers `not_held` otherwise. `Claim.finish()` sends its own.
+    claim_token: ClaimToken | None = None
 
     _reject_null = _not_null(
-        "mode", "action", "occurred_at", "request", "workflow", "step", "intent", "references", "metadata"
+        "mode",
+        "action",
+        "occurred_at",
+        "request",
+        "workflow",
+        "step",
+        "intent",
+        "references",
+        "metadata",
+        "claim_token",
+        "model_calls",
+        "step_summaries",
+        "metadata",
     )
+    _external_id = field_validator("external_id")(check_external_id)
+
+    @model_validator(mode="after")
+    def _call_ids(self) -> Self:
+        calls = [*(self.tools or []), *(self.model_calls or [])]
+        ids = [c.id for c in calls if c.id is not None]
+        if len(ids) != len(set(ids)):
+            raise ValueError("call ids must be unique across tools and model_calls")
+        if any(c.parent_id is not None and c.parent_id not in ids for c in calls):
+            raise ValueError("parent_id must be the id of a call in tools or model_calls")
+        return self
 
 
 class ToolDefinition(_Request):
@@ -234,6 +316,11 @@ class ResolvedLinks(_Response):
 
 
 class ActivityResult(_Response):
+    """One posted item's result: `created`, `updated`, `stale` (a `pending` or `failed` after a final status, left
+    unchanged), `rejected` (see `error`), or `not_held` (a live claim's lease holds the activity and the item didn't
+    carry its `claim_token`, so it was not written).
+    """
+
     index: int
     external_id: str | None = None
     result: str
@@ -245,8 +332,8 @@ class ActivityResult(_Response):
 
     @property
     def ok(self) -> bool:
-        """True unless the item was rejected (`stale` counts as ok: nothing needed writing)."""
-        return self.result != "rejected"
+        """True unless the item was `rejected` or `not_held` (`stale` counts as ok: nothing needed writing)."""
+        return self.result not in ("rejected", "not_held")
 
 
 class BatchCounts(_Response):
@@ -265,6 +352,70 @@ class ActivityBatchResult(_Response):
     @property
     def rejected(self) -> list[ActivityResult]:
         return [r for r in self.results if not r.ok]
+
+
+class StoredActivity(_Response):
+    """An activity as Entrove stores it, from `get_activity`.
+
+    `updated_at` is when a post last wrote to it; a post that came back `stale` doesn't change it. `mode` is None on an
+    activity stored before modes existed.
+    """
+
+    request_id: str
+    id: str
+    external_id: str
+    status: ActivityStatus
+    mode: ActivityMode | None = None
+    occurred_at: datetime
+    updated_at: datetime
+
+
+class ClaimRequest(_Request):
+    """The body for `POST /activities/{externalId}/claim`; `mode` and `occurred_at` apply only to a new activity.
+
+    `request` is the ticket the claim is for, so the claim can be traced to it.
+    """
+
+    lease_seconds: int = Field(ge=1, le=MAX_LEASE_SECONDS)
+    mode: ActivityMode | ActivityModeName | None = None
+    occurred_at: AwareDatetime | None = None
+    claim_token: ClaimToken
+    request: ActivityRequest | None = None
+
+    _reject_null = _not_null("mode", "occurred_at", "request")
+
+
+class ActivityClaim(_Response):
+    """What `claim_activity` did. Run the turn only on `claimed`.
+
+    `claimed`: the activity was new, `failed`, `pending` with no live lease (posted as `pending`, released, or its
+    holder's lease ran out), or `pending` under the same claim token; it is now `pending` and yours, under a lease of
+    this claim's `lease_seconds` from now. `held`: another claim token's lease has not run out (whatever this call's
+    `lease_seconds`). `finished`: it is done, handed over or no_action.
+    `activity` is the activity after the claim.
+    """
+
+    request_id: str
+    result: Literal["claimed", "held", "finished"]
+    activity: StoredActivity
+
+
+class ReleaseRequest(_Request):
+    """The body for `POST /activities/{externalId}/release`."""
+
+    claim_token: ClaimToken
+
+
+class ClaimRelease(_Response):
+    """What `release_claim` did.
+
+    `released`: the claim token held the lease, which has now ended; the activity stays `pending` and can be claimed at
+    once. `not_held`: another claim token holds the lease, there is no live claim, or the activity is `failed`.
+    `finished`: it is done, handed over or no_action.
+    """
+
+    request_id: str | None = None
+    result: Literal["released", "not_held", "finished"]
 
 
 @dataclass(frozen=True)

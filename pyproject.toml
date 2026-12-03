@@ -1,6 +1,6 @@
 [project]
 name = "entrove-sdk"
-version = "0.2.0"
+version = "0.3.0"
 description = "Python client for the Entrove Agent API"
 readme = "README.md"
 license = "Apache-2.0"
@@ -20,6 +20,10 @@ classifiers = [
     "Programming Language :: Python :: 3.14",
     "Typing :: Typed",
 ]
+
+[project.optional-dependencies]
+# entrove.engine, the agentic loop. `import entrove` never imports it.
+engine = ["pydantic-ai-slim>=2.32.2"]
 
 [project.urls]
 Homepage = "https://github.com/RhymeHQ/entrove-python-sdk"
@@ -43,6 +47,7 @@ rhyme-sdk = { workspace = true }
 [dependency-groups]
 dev = [
     "pre-commit>=4",
+    "pydantic-ai-slim>=2.32.2",
     "pyright>=1.1.414",
     "pytest>=8",
     "rhyme-sdk",

@@ -12,7 +12,7 @@ from urllib.parse import quote, unquote, unquote_plus
 from pydantic import ValidationError
 
 from .._exceptions import EntroveError
-from ..types import Activity
+from ..types import MAX_STEP_SUMMARY_LENGTH, Activity
 from ._pii import holds_unmaskable_pii, redact_text
 
 logger = logging.getLogger("entrove.redaction")
@@ -111,6 +111,10 @@ def text_slots(data: dict[str, Any]) -> list[TextSlot]:
         slots.append(TextSlot(("references", i, "ref"), REF_LIMIT))
         if isinstance(reference.get("url"), str):
             slots.append(TextSlot(("references", i, "url")))
+    # A step summary is model-written from the ticket: free text.
+    for i, summary in enumerate(data.get("step_summaries") or []):
+        if isinstance(summary.get("text"), str):
+            slots.append(TextSlot(("step_summaries", i, "text"), MAX_STEP_SUMMARY_LENGTH, True))
     for key, value in (data.get("metadata") or {}).items():
         if isinstance(value, str):
             slots.append(TextSlot(("metadata", key)))
@@ -232,6 +236,18 @@ def _id_fields(data: dict[str, Any]) -> list[tuple[str, Any]]:
         ("step.id", step.get("id")),
         *((f"tools[{i}].name", tool.get("name")) for i, tool in enumerate(data.get("tools") or [])),
         *((f"usage[{i}].model", usage.get("model")) for i, usage in enumerate(data.get("usage") or [])),
+        # The waterfall's keys: call ids, their parents, steps and the models called.
+        *(
+            (f"tools[{i}].{key}", tool.get(key))
+            for i, tool in enumerate(data.get("tools") or [])
+            for key in ("step", "id", "parent_id")
+        ),
+        *(
+            (f"model_calls[{i}].{key}", call.get(key))
+            for i, call in enumerate(data.get("model_calls") or [])
+            for key in ("model", "step", "id", "parent_id")
+        ),
+        *((f"step_summaries[{i}].step", s.get("step")) for i, s in enumerate(data.get("step_summaries") or [])),
     ]
 
 

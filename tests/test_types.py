@@ -15,6 +15,7 @@ from entrove import (
     Intent,
     IntentSearchResult,
     IntentWorkflow,
+    ModelCall,
     ModelUsage,
     Reference,
     StepRef,
@@ -62,6 +63,8 @@ def test_activity_rejects_unknown_fields_and_bad_ids():
         Activity(external_id="a", status="done", sumary="typo")  # pyright: ignore[reportCallIssue]
     with pytest.raises(ValidationError):
         Activity(external_id="has space", status="done")
+    with pytest.raises(ValidationError):
+        Activity(external_id="..", status="done")  # only dots: a path segment that names another route
     with pytest.raises(ValidationError):
         Activity(external_id="a", status="done", action="DraftReply")
 
@@ -213,3 +216,41 @@ def test_tool_definition_parameters_up_to_16_kb():
 )
 def test_workflow_responses_tolerate_new_fields_and_values(model, data):
     assert model.model_validate(data).model_extra == {"new": 1}
+
+
+def test_call_timing_serializes_in_camel_case():
+    a = Activity(
+        external_id="a",
+        status="done",
+        tools=[ToolCall(name="get_order", ok=True, duration_ms=5, offset_ms=10, step="find", id="t1", parent_id="m1")],
+        model_calls=[ModelCall(model="m", offset_ms=0, duration_ms=9, id="m1", input_tokens=3)],
+    )
+    assert a.to_api()["tools"] == [
+        {"name": "get_order", "ok": True, "durationMs": 5, "offsetMs": 10, "step": "find", "id": "t1", "parentId": "m1"}
+    ]
+    assert a.to_api()["modelCalls"] == [{"model": "m", "offsetMs": 0, "durationMs": 9, "id": "m1", "inputTokens": 3}]
+
+
+@pytest.mark.parametrize(
+    ("tools", "model_calls"),
+    [
+        ([{"name": "t", "offset_ms": -1}], []),
+        ([{"name": "t", "offset_ms": INT32_MAX + 1}], []),
+        ([{"name": "t", "step": None}], []),
+        ([{"name": "t", "id": "x"}], [{"id": "x"}]),  # ids are shared across both lists
+        ([{"name": "t", "parent_id": "nope"}], [{"id": "x"}]),
+        ([], [{"parent_id": "x"}]),
+        ([{"name": "t", "step": "x" * 201}], []),
+        ([], [{"input_tokens": 1, "cached_input_tokens": 2}]),
+    ],
+)
+def test_call_timing_validation(tools, model_calls):
+    with pytest.raises(ValidationError):
+        Activity.model_validate(
+            {
+                "external_id": "a",
+                "status": "done",
+                "tools": tools,
+                "model_calls": [{"model": "m", "offset_ms": 0, "duration_ms": 0, **m} for m in model_calls],
+            }
+        )

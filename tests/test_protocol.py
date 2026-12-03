@@ -15,11 +15,17 @@ _async_fake: AsyncEntroveClient = AsyncFakeEntrove()
 
 
 def _report(client: EntroveClient) -> str:
-    return client.post_activity({"externalId": "t1", "status": "done", "action": "reply"}).result
+    with client.claim("t1", lease_seconds=60) as claim:
+        if claim.ok:
+            claim.finish({"status": "done", "action": "reply"})
+    return client.get_activity("t1").status
 
 
 async def _async_report(client: AsyncEntroveClient) -> str:
-    return (await client.post_activity({"externalId": "t1", "status": "done", "action": "reply"})).result
+    async with client.claim("t1", lease_seconds=60) as claim:
+        if claim.ok:
+            await claim.finish({"status": "done", "action": "reply"})
+    return (await client.get_activity("t1")).status
 
 
 def _choose(client: EntroveClient) -> list[str]:
@@ -33,12 +39,12 @@ async def _async_choose(client: AsyncEntroveClient) -> list[str]:
 
 
 def test_fake_usable_where_client_expected():
-    assert _report(FakeEntrove()) == "created"
+    assert _report(FakeEntrove()) == "done"
 
 
 def test_async_fake_usable_where_client_expected():
     fake = AsyncFakeEntrove()
-    assert asyncio.run(_async_report(fake)) == "created"
+    assert asyncio.run(_async_report(fake)) == "done"
     assert fake.posted[0]["status"] == "done"
 
 
