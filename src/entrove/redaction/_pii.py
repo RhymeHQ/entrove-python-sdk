@@ -5,7 +5,7 @@ matches: the cases in `tests/redaction/fixtures/pii_cases.json` are shared with 
 
 Rules match a normalised copy of the text (each code point NFKC-normalised, zero-width characters removed), and each
 match is masked at its span in the text as given, so text outside a mask is returned exactly as it was sent. UUIDs are
-set aside before any rule runs, so nothing inside one is ever masked.
+set aside before any rule runs, so nothing inside one is ever masked, unless it is part of an email address.
 Every pattern does bounded work per position, so redaction time grows linearly with the text.
 """
 
@@ -33,6 +33,7 @@ _ZERO_WIDTH = frozenset("\u200b\u200c\u200d\u2060\ufeff")
 _UUID = re.compile(r"(?<![0-9A-Fa-f])[0-9A-Fa-f]{8}(?:-[0-9A-Fa-f]{4}){3}-[0-9A-Fa-f]{12}(?![0-9A-Fa-f])")
 # A UUID is matched against as this one private-use character, which no rule matches or treats as part of a word.
 _UUID_TOKEN = "\U000f0000"
+_EMAIL = re.compile(r"[A-Za-z0-9._%+-]{1,64}@[A-Za-z0-9-]{1,63}(?:\.[A-Za-z0-9-]{1,63}){0,8}\.[A-Za-z]{2,63}", re.ASCII)
 
 
 class _Working:
@@ -53,7 +54,10 @@ class _Working:
         self.text = "".join(chars)
         self.mask_ids = [0] * len(self.text)  # which mask a character belongs to; 0 for none
         self._masks = 0
-        self.replace(_UUID_TOKEN, [m.span() for m in _UUID.finditer(self.text)], mask=False)
+        # A UUID inside an email address stays, so the address is still found.
+        emails = [m.span() for m in _EMAIL.finditer(self.text)]
+        uuids = [m.span() for m in _UUID.finditer(self.text)]
+        self.replace(_UUID_TOKEN, [u for u in uuids if not any(s <= u[0] < e for s, e in emails)], mask=False)
 
     def replace(self, new: str, found: list[tuple[int, int]], *, mask: bool = True) -> None:
         """Replace each of `found` (sorted, not overlapping) with `new`, mapped to the span its characters came from."""
@@ -173,7 +177,7 @@ _OCTET = r"(?:25[0-5]|2[0-4]\d|1\d\d|[1-9]?\d)"
 _RULES: list[tuple[PiiKind, re.Pattern[str], _Spans]] = [
     (
         "email",
-        re.compile(r"[A-Za-z0-9._%+-]{1,64}@[A-Za-z0-9-]{1,63}(?:\.[A-Za-z0-9-]{1,63}){0,8}\.[A-Za-z]{2,63}", re.ASCII),
+        _EMAIL,
         _whole(),
     ),
     # Stops before brackets, so a placeholder inside a URL survives, and never ends on sentence punctuation.

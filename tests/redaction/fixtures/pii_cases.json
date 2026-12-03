@@ -176,6 +176,18 @@
     "expected": "Trace 05102333-898e-4e2f-9cc2-a59b72cec3bd"
   },
   {
+    "input": "From jane.doe-05102333-898e-4e2f-9cc2-a59b72cec3bd@example.com, trace 05102333-898e-4e2f-9cc2-a59b72cec3bd",
+    "expected": "From [email], trace 05102333-898e-4e2f-9cc2-a59b72cec3bd"
+  },
+  {
+    "input": "Reply to 05102333-898e-4e2f-9cc2-a59b72cec3bd@example.com",
+    "expected": "Reply to [email]"
+  },
+  {
+    "input": "Reply to jane@05102333-898e-4e2f-9cc2-a59b72cec3bd.example.com",
+    "expected": "Reply to [email]"
+  },
+  {
     "input": "Card 4111 1111 1111 1111 123",
     "expected": "Card [card] 123"
   },

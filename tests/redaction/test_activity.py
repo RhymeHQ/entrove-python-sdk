@@ -134,6 +134,10 @@ def test_metadata_keys_are_redacted_and_a_collision_keeps_the_first(caplog):
     [
         ({"external_id": "ssn:123-45-6789"}, "externalId"),
         ({"request": ActivityRequest(source="zendesk", id=EMAIL)}, "request.id"),
+        (
+            {"request": ActivityRequest(source="email", id="05102333-898e-4e2f-9cc2-a59b72cec3bd@example.com")},
+            "request.id",
+        ),
         ({"intent": "call +44 7700 900123"}, "intent"),
         # A key refuses PII of any kind, digits alone included.
         ({"intent": "gift card GCSYN-7Q4F-9K2M-X3PL"}, "intent"),
@@ -146,6 +150,7 @@ def test_metadata_keys_are_redacted_and_a_collision_keeps_the_first(caplog):
     ids=[
         "externalId",
         "request.id",
+        "request.id-uuid-email",
         "intent",
         "intent-code",
         "step.key-digits",
