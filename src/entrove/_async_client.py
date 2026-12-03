@@ -2,6 +2,8 @@ from __future__ import annotations
 
 import asyncio
 from collections.abc import Awaitable, Callable, Iterable
+from contextlib import AbstractAsyncContextManager
+from datetime import datetime
 from typing import Any, Protocol
 
 import httpx2
@@ -12,24 +14,36 @@ from ._base_client import (
     WORKFLOW_TIMEOUT,
     ActivityInput,
     BaseClient,
+    RequestInput,
     ToolInput,
+    activity_path,
     activity_payloads,
+    claim_request,
     intent_search_body,
     json_body,
     only_result,
+    parse_activity_claim,
     parse_body,
+    parse_stored_activity,
+    release_request,
     status_error,
     transport_error,
     workflow_request,
 )
+from ._claim import AsyncClaim, aclaim_context
 from ._post_all import apost_all
 from .types import (
     MAX_BATCH,
     ActivityBatchResult,
+    ActivityClaim,
+    ActivityMode,
+    ActivityModeName,
     ActivityResult,
+    ClaimRelease,
     IntentSearchResult,
     Me,
     PostAllResult,
+    StoredActivity,
     WorkflowPrompt,
 )
 
@@ -45,6 +59,31 @@ class AsyncEntroveClient(Protocol):
 
     async def post_all(self, activities: Iterable[ActivityInput], *, max_items: int = MAX_BATCH) -> PostAllResult: ...
 
+    async def get_activity(self, external_id: str) -> StoredActivity: ...
+
+    async def claim_activity(
+        self,
+        external_id: str,
+        *,
+        lease_seconds: int,
+        mode: ActivityMode | ActivityModeName | None = None,
+        occurred_at: datetime | None = None,
+        claim_token: str | None = None,
+        request: RequestInput | None = None,
+    ) -> ActivityClaim: ...
+
+    async def release_claim(self, external_id: str, *, claim_token: str) -> ClaimRelease: ...
+
+    def claim(
+        self,
+        external_id: str,
+        *,
+        lease_seconds: int,
+        mode: ActivityMode | ActivityModeName | None = None,
+        occurred_at: datetime | None = None,
+        request: RequestInput | None = None,
+    ) -> AbstractAsyncContextManager[AsyncClaim]: ...
+
     async def search_intents(self, summary: str, *, limit: int | None = None) -> IntentSearchResult: ...
 
     async def get_workflow(
@@ -58,7 +97,7 @@ class AsyncEntroveClient(Protocol):
 
 
 class AsyncEntrove(BaseClient):
-    """Async client for the Entrove Agent API (`GET /me`, `POST /activities`, intents and workflows)."""
+    """Async client for the Entrove Agent API (`GET /me`, activities, intents and workflows)."""
 
     def __init__(
         self,
@@ -106,6 +145,63 @@ class AsyncEntrove(BaseClient):
         refuses on its own is skipped and returned in `dropped`. Any other error raises `PostAllError`.
         """
         return await apost_all(self.post_activities, activities, max_items)
+
+    async def get_activity(self, external_id: str) -> StoredActivity:
+        """The stored activity for `external_id`, with its status and when a post last wrote it.
+
+        Raises `NotFoundError` (`activity_not_found`) if nothing was posted under that id.
+        """
+        path = activity_path(external_id)
+        return parse_stored_activity(await self._request("GET", path), path)
+
+    async def claim_activity(
+        self,
+        external_id: str,
+        *,
+        lease_seconds: int,
+        mode: ActivityMode | ActivityModeName | None = None,
+        occurred_at: datetime | None = None,
+        claim_token: str | None = None,
+        request: RequestInput | None = None,
+    ) -> ActivityClaim:
+        """Atomically take the turn as a `pending` activity, unless another worker's lease is fresh or it finished.
+
+        Run the turn only when `result` is `claimed`, then post its final status. `mode` and `occurred_at` are used only
+        if the activity is new. Claiming again with the same `claim_token` renews your lease; without one, each call
+        generates its own, reused across its retries. `request` is the ticket the claim is for, so the claim can be
+        traced to it; it is sent only when given.
+        """
+        path, body = claim_request(external_id, lease_seconds, mode, occurred_at, claim_token, request)
+        return parse_activity_claim(await self._request("POST", path, body), path)
+
+    async def release_claim(self, external_id: str, *, claim_token: str) -> ClaimRelease:
+        """End the lease held under `claim_token` without finishing the turn, so another worker can claim it at once.
+
+        The activity stays `pending`. `result` is `released` if the token held the lease, `not_held` if another token
+        holds it or there is no live claim, and `finished` if the activity is final. Raises `NotFoundError`
+        (`activity_not_found`) if nothing was posted or claimed under that id.
+        """
+        path, body = release_request(external_id, claim_token)
+        return parse_body(ClaimRelease, await self._request("POST", path, body), "POST", path)
+
+    def claim(
+        self,
+        external_id: str,
+        *,
+        lease_seconds: int,
+        mode: ActivityMode | ActivityModeName | None = None,
+        occurred_at: datetime | None = None,
+        request: RequestInput | None = None,
+    ) -> AbstractAsyncContextManager[AsyncClaim]:
+        """Claim the turn for the `async with` block; see `AsyncClaim`.
+
+        Run the turn only if the handle is `ok`, and end it with `finish()`, or with `release()` to hand it back. If the
+        block raises in a turn it claimed, or returns after a `finish()` the server rejected, exit posts `failed`; if it
+        returns without trying to finish or release, exit releases the claim. Either way the next worker can claim the
+        turn at once. `request` is sent with the claim and
+        with that `failed` post, so both can be traced to the ticket.
+        """
+        return aclaim_context(self, external_id, lease_seconds, mode, occurred_at, request)
 
     async def search_intents(self, summary: str, *, limit: int | None = None) -> IntentSearchResult:
         """The intents to choose from for a request summary (`workflows:read`).

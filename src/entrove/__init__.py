@@ -2,6 +2,7 @@
 
 from ._async_client import AsyncEntrove, AsyncEntroveClient
 from ._base_client import DEFAULT_MAX_RETRIES, DEFAULT_TIMEOUT, WORKFLOW_TIMEOUT
+from ._claim import AsyncClaim, Claim
 from ._client import Entrove, EntroveClient
 from ._exceptions import (
     APIConnectionError,
@@ -9,6 +10,7 @@ from ._exceptions import (
     APITimeoutError,
     AuthenticationError,
     BadRequestError,
+    ClaimLost,
     ConflictError,
     EntroveError,
     InternalServerError,
@@ -19,18 +21,22 @@ from ._exceptions import (
     RateLimitError,
     UnsupportedMediaTypeError,
 )
+from ._trace import CallSpan, ToolTrace
 from .types import (
     MAX_BATCH,
     MAX_INTENT_RESULTS,
+    MAX_LEASE_SECONDS,
     MAX_TOOLS,
     Activity,
     ActivityBatchResult,
+    ActivityClaim,
     ActivityMode,
     ActivityRequest,
     ActivityResult,
     ActivityStatus,
     AgentRule,
     BatchCounts,
+    ClaimRelease,
     DroppedActivity,
     Intent,
     IntentRef,
@@ -39,12 +45,15 @@ from .types import (
     ItemError,
     ItemWarning,
     Me,
+    ModelCall,
     ModelUsage,
     PostAllResult,
     Reference,
     ResolvedLinks,
     StepRef,
     StepRule,
+    StepSummary,
+    StoredActivity,
     ToolCall,
     ToolDefinition,
     WorkflowEdge,
@@ -58,10 +67,13 @@ from .types import (
 )
 
 __all__ = [
+    "AsyncClaim",
+    "Claim",
     "DEFAULT_MAX_RETRIES",
     "DEFAULT_TIMEOUT",
     "MAX_BATCH",
     "MAX_INTENT_RESULTS",
+    "MAX_LEASE_SECONDS",
     "MAX_TOOLS",
     "WORKFLOW_TIMEOUT",
     "APIConnectionError",
@@ -69,6 +81,7 @@ __all__ = [
     "APITimeoutError",
     "Activity",
     "ActivityBatchResult",
+    "ActivityClaim",
     "ActivityMode",
     "ActivityRequest",
     "ActivityResult",
@@ -78,7 +91,10 @@ __all__ = [
     "AsyncEntroveClient",
     "AuthenticationError",
     "BadRequestError",
+    "ClaimLost",
+    "ClaimRelease",
     "BatchCounts",
+    "CallSpan",
     "ConflictError",
     "DroppedActivity",
     "Entrove",
@@ -92,6 +108,7 @@ __all__ = [
     "ItemError",
     "ItemWarning",
     "Me",
+    "ModelCall",
     "ModelUsage",
     "NotFoundError",
     "PayloadTooLargeError",
@@ -103,8 +120,11 @@ __all__ = [
     "ResolvedLinks",
     "StepRef",
     "StepRule",
+    "StepSummary",
+    "StoredActivity",
     "ToolCall",
     "ToolDefinition",
+    "ToolTrace",
     "UnsupportedMediaTypeError",
     "WorkflowEdge",
     "WorkflowGraph",

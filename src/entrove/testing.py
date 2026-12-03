@@ -1,37 +1,61 @@
 """Stand-ins for `entrove.Entrove` and `entrove.AsyncEntrove` that record what would be sent, for testing code that reports
 activities and runs workflows.
 
-The fakes build each request body exactly as the real clients do, record it and return a canned response. They don't
-model the API: every item comes back `created` unless you set `result`, `search_intents` returns all of `intents`,
-`get_workflow` returns the `workflows` entry as is (it doesn't map tools), and nothing is stored or merged.
+The fakes build each request body exactly as the real clients do and record it, and follow the API's lease rule
+against the same store and `clock`:
+
+- Posts upsert by `externalId`: `created`, `updated`, or `stale` for a `pending` or `failed` after a final status.
+  While a claim's lease is live on a `pending` activity, an item without its `claimToken` is `not_held` and not
+  written. A post never sets or renews a lease, and one that moves the activity out of `pending` clears it.
+- A claim that wins (`claimed`) stores its token and a lease of its own `lease_seconds` from now. Another token is
+  `held` until that lease runs out, whatever its own `lease_seconds`; an activity posted as `pending`, or released,
+  has no lease and is claimable at once.
+- `release_claim` ends the live lease of the token that holds it (`released`); otherwise it is `not_held`, or
+  `finished` for a done, handed_over or no_action activity.
+
+A claim that creates an activity keeps its `request`. Nothing else is modelled: no other field is stored or merged
+(so a takeover of a `failed` activity has no per-run fields to reset), `search_intents` returns all of `intents`, and
+`get_workflow` returns the `workflows` entry as is (it doesn't map tools).
 """
 
 from __future__ import annotations
 
 import itertools
 import uuid
-from collections.abc import Iterable, Mapping
-from datetime import UTC, datetime
+from collections.abc import Callable, Iterable, Mapping
+from contextlib import AbstractAsyncContextManager, AbstractContextManager
+from datetime import UTC, datetime, timedelta
 from typing import Any
 
 from ._base_client import (
     WORKFLOW_TIMEOUT,
     ActivityInput,
+    RequestInput,
     ToolInput,
+    activity_path,
     activity_payloads,
+    claim_request,
     intent_search_body,
     only_result,
+    release_request,
     workflow_request,
 )
+from ._claim import AsyncClaim, Claim, aclaim_context, claim_context
 from ._exceptions import NotFoundError
 from ._post_all import apost_all, post_all
 from .types import (
     MAX_BATCH,
     ActivityBatchResult,
+    ActivityClaim,
+    ActivityMode,
+    ActivityModeName,
     ActivityResult,
+    ActivityStatus,
     BatchCounts,
+    ClaimRelease,
     Intent,
     IntentSearchResult,
+    ItemError,
     Me,
     MeAgent,
     MeKey,
@@ -39,8 +63,12 @@ from .types import (
     MeUsage,
     PostAllResult,
     ResolvedLinks,
+    StoredActivity,
     WorkflowPrompt,
 )
+
+_FINAL = {ActivityStatus.DONE, ActivityStatus.HANDED_OVER, ActivityStatus.NO_ACTION}
+_NOT_FINAL = {ActivityStatus.PENDING, ActivityStatus.FAILED}
 
 
 class _Recorder:
@@ -52,6 +80,7 @@ class _Recorder:
         me: Me | None = None,
         intents: Iterable[Intent] = (),
         workflows: Mapping[str, WorkflowPrompt] | None = None,
+        clock: Callable[[], datetime] = lambda: datetime.now(UTC),
     ) -> None:
         # One entry per `post_activities` / `post_activity` call: the activities as JSON, in API (camelCase) names.
         self.batches: list[list[dict[str, Any]]] = []
@@ -64,9 +93,20 @@ class _Recorder:
         self.intents = list(intents)
         # What `get_workflow` returns, by intent id; an id not here raises `NotFoundError` (`intent_not_found`).
         self.workflows = dict(workflows or {})
+        # One entry per `claim_activity` call: the external id (`externalId`) and the body as sent, in API names.
+        self.claims: list[dict[str, Any]] = []
+        # One entry per `release_claim` call: the external id (`externalId`) and the body as sent, in API names.
+        self.releases: list[dict[str, Any]] = []
+        # Each claimed activity's lease, as the server keeps it (never returned): its claim token and when it ends.
+        # None of an activity's: no lease, so claimable at once.
+        self._leases: dict[str, tuple[str, datetime]] = {}
+        # The activities posted or claimed so far, by `externalId`, as `get_activity` returns them (apart from `request_id`).
+        self.activities: dict[str, StoredActivity] = {}
+        # Stamps `updated_at` (and `occurred_at` when a new activity has none); pass your own to age a claim.
+        self.clock = clock
         # Raised by the next call instead of recording it.
         self.error: Exception | None = None
-        # Returned by the next post instead of the default all-`created` result.
+        # Returned by the next post instead of upserting; `activities` is left as it was.
         self.result: ActivityBatchResult | None = None
         # Returned by the next `search_intents` instead of all of `intents`, e.g. to script a `hybrid` result.
         self.intent_search_result: IntentSearchResult | None = None
@@ -103,20 +143,137 @@ class _Recorder:
         if self.result is not None:
             result, self.result = self.result, None
             return result
+        results = [self._upsert(i, item) for i, item in enumerate(items)]
+        outcomes = [r.result for r in results]  # `not_held` is counted only in `received`, as the API does
         return ActivityBatchResult(
             request_id=self._request_id(),
-            counts=BatchCounts(received=len(items), created=len(items), updated=0, stale=0, rejected=0),
-            results=[
-                ActivityResult(
-                    index=i,
-                    external_id=item.get("externalId"),
-                    result="created",
-                    activity_id=str(uuid.uuid4()),
-                    resolved=ResolvedLinks(),
-                )
-                for i, item in enumerate(items)
-            ],
+            counts=BatchCounts(
+                received=len(items),
+                created=outcomes.count("created"),
+                updated=outcomes.count("updated"),
+                stale=outcomes.count("stale"),
+                rejected=outcomes.count("rejected"),
+            ),
+            results=results,
         )
+
+    def _upsert(self, index: int, item: dict[str, Any]) -> ActivityResult:
+        """Store one item as the API would; only `status`, `mode` and `occurredAt` are kept."""
+        external_id = item.get("externalId")
+        try:
+            status = ActivityStatus(item.get("status"))
+        except ValueError:
+            error = ItemError(code="invalid_field", field="status", message="Unknown status")
+            return ActivityResult(index=index, external_id=external_id, result="rejected", error=error)
+        if not isinstance(external_id, str) or not external_id:
+            error = ItemError(code="invalid_field", field="externalId", message="Missing externalId")
+            return ActivityResult(index=index, external_id=None, result="rejected", error=error)
+
+        now = self.clock()
+        stored = self.activities.get(external_id)
+        if stored is not None and self._live_lease(external_id, now) not in (None, item.get("claimToken")):
+            return ActivityResult(index=index, external_id=external_id, result="not_held")
+        if stored is None:
+            occurred_at = item.get("occurredAt")
+            stored = StoredActivity(
+                request_id="",
+                id=str(uuid.uuid4()),
+                external_id=external_id,
+                status=status,
+                mode=item.get("mode") or ActivityMode.LIVE,
+                occurred_at=datetime.fromisoformat(occurred_at) if occurred_at else now,
+                updated_at=now,
+            )
+            result = "created"
+        elif stored.status in _FINAL and status in _NOT_FINAL:
+            result = "stale"
+        else:
+            stored = stored.model_copy(update={"status": status, "updated_at": now})
+            result = "updated"
+        if stored.status != ActivityStatus.PENDING:
+            self._leases.pop(external_id, None)
+        self.activities[external_id] = stored
+        return ActivityResult(
+            index=index, external_id=external_id, result=result, activity_id=stored.id, resolved=ResolvedLinks()
+        )
+
+    def _claim(
+        self,
+        external_id: str,
+        lease_seconds: int,
+        mode: ActivityMode | ActivityModeName | None,
+        occurred_at: datetime | None,
+        claim_token: str | None,
+        request: RequestInput | None,
+    ) -> ActivityClaim:
+        self._raise_pending_error()
+        _, body = claim_request(external_id, lease_seconds, mode, occurred_at, claim_token, request)
+        self.claims.append({"externalId": external_id, **body})
+        token = body["claimToken"]
+        now = self.clock()
+        stored = self.activities.get(external_id)
+        if stored is None:
+            stored = StoredActivity(
+                request_id="",
+                id=str(uuid.uuid4()),
+                external_id=external_id,
+                status=ActivityStatus.PENDING,
+                mode=ActivityMode(mode or ActivityMode.LIVE),
+                occurred_at=occurred_at or now,
+                updated_at=now,
+            )
+            if "request" in body:
+                stored = stored.model_copy(update={"request": body["request"]})
+            result = "claimed"
+        elif stored.status in _FINAL:
+            result = "finished"
+        elif self._live_lease(external_id, now) not in (None, token):
+            result = "held"
+        else:
+            stored = stored.model_copy(update={"status": ActivityStatus.PENDING, "updated_at": now})
+            result = "claimed"
+        if result == "claimed":
+            self._leases[external_id] = (token, now + timedelta(seconds=lease_seconds))
+        self.activities[external_id] = stored
+        request_id = self._request_id()
+        return ActivityClaim(
+            request_id=request_id, result=result, activity=stored.model_copy(update={"request_id": request_id})
+        )
+
+    def _release(self, external_id: str, claim_token: str) -> ClaimRelease:
+        self._raise_pending_error()
+        _, body = release_request(external_id, claim_token)
+        self.releases.append({"externalId": external_id, **body})
+        stored = self._stored(external_id)
+        if stored.status in _FINAL:
+            result = "finished"
+        elif self._live_lease(external_id, self.clock()) == claim_token:
+            del self._leases[external_id]
+            result = "released"
+        else:
+            result = "not_held"
+        return ClaimRelease(request_id=self._request_id(), result=result)
+
+    def _live_lease(self, external_id: str, now: datetime) -> str | None:
+        """The claim token of the `pending` activity's lease, if it hasn't run out."""
+        stored = self.activities.get(external_id)
+        lease = self._leases.get(external_id)
+        if stored is None or stored.status != ActivityStatus.PENDING or lease is None or lease[1] <= now:
+            return None
+        return lease[0]
+
+    def _get_activity(self, external_id: str) -> StoredActivity:
+        self._raise_pending_error()
+        activity_path(external_id)
+        return self._stored(external_id).model_copy(update={"request_id": self._request_id()})
+
+    def _stored(self, external_id: str) -> StoredActivity:
+        stored = self.activities.get(external_id)
+        if stored is None:
+            raise NotFoundError(
+                "Activity not found", status_code=404, code="activity_not_found", request_id=self._request_id()
+            )
+        return stored
 
     def _search_intents(self, summary: str, limit: int | None) -> IntentSearchResult:
         self._raise_pending_error()
@@ -152,9 +309,11 @@ class _Recorder:
 
 
 class FakeEntrove(_Recorder):
-    """Recording `Entrove`: see `batches`, `posted`, `me_calls`, `intent_searches` and `workflow_requests`.
+    """Recording `Entrove`: see `batches`, `posted`, `claims`, `releases`, `me_calls`, `intent_searches` and
+    `workflow_requests`.
 
-    Script responses with `intents` and `workflows`, and the next call with `error`, `result` or `intent_search_result`.
+    Seed `activities`, script responses with `intents` and `workflows`, and the next call with `error`, `result` or
+    `intent_search_result`.
     """
 
     def __enter__(self) -> FakeEntrove:
@@ -178,6 +337,35 @@ class FakeEntrove(_Recorder):
     def post_all(self, activities: Iterable[ActivityInput], *, max_items: int = MAX_BATCH) -> PostAllResult:
         return post_all(self.post_activities, activities, max_items)
 
+    def get_activity(self, external_id: str) -> StoredActivity:
+        return self._get_activity(external_id)
+
+    def claim_activity(
+        self,
+        external_id: str,
+        *,
+        lease_seconds: int,
+        mode: ActivityMode | ActivityModeName | None = None,
+        occurred_at: datetime | None = None,
+        claim_token: str | None = None,
+        request: RequestInput | None = None,
+    ) -> ActivityClaim:
+        return self._claim(external_id, lease_seconds, mode, occurred_at, claim_token, request)
+
+    def release_claim(self, external_id: str, *, claim_token: str) -> ClaimRelease:
+        return self._release(external_id, claim_token)
+
+    def claim(
+        self,
+        external_id: str,
+        *,
+        lease_seconds: int,
+        mode: ActivityMode | ActivityModeName | None = None,
+        occurred_at: datetime | None = None,
+        request: RequestInput | None = None,
+    ) -> AbstractContextManager[Claim]:
+        return claim_context(self, external_id, lease_seconds, mode, occurred_at, request)
+
     def search_intents(self, summary: str, *, limit: int | None = None) -> IntentSearchResult:
         return self._search_intents(summary, limit)
 
@@ -193,9 +381,11 @@ class FakeEntrove(_Recorder):
 
 
 class AsyncFakeEntrove(_Recorder):
-    """Recording `AsyncEntrove`: see `batches`, `posted`, `me_calls`, `intent_searches` and `workflow_requests`.
+    """Recording `AsyncEntrove`: see `batches`, `posted`, `claims`, `releases`, `me_calls`, `intent_searches` and
+    `workflow_requests`.
 
-    Script responses with `intents` and `workflows`, and the next call with `error`, `result` or `intent_search_result`.
+    Seed `activities`, script responses with `intents` and `workflows`, and the next call with `error`, `result` or
+    `intent_search_result`.
     """
 
     async def __aenter__(self) -> AsyncFakeEntrove:
@@ -218,6 +408,35 @@ class AsyncFakeEntrove(_Recorder):
 
     async def post_all(self, activities: Iterable[ActivityInput], *, max_items: int = MAX_BATCH) -> PostAllResult:
         return await apost_all(self.post_activities, activities, max_items)
+
+    async def get_activity(self, external_id: str) -> StoredActivity:
+        return self._get_activity(external_id)
+
+    async def claim_activity(
+        self,
+        external_id: str,
+        *,
+        lease_seconds: int,
+        mode: ActivityMode | ActivityModeName | None = None,
+        occurred_at: datetime | None = None,
+        claim_token: str | None = None,
+        request: RequestInput | None = None,
+    ) -> ActivityClaim:
+        return self._claim(external_id, lease_seconds, mode, occurred_at, claim_token, request)
+
+    async def release_claim(self, external_id: str, *, claim_token: str) -> ClaimRelease:
+        return self._release(external_id, claim_token)
+
+    def claim(
+        self,
+        external_id: str,
+        *,
+        lease_seconds: int,
+        mode: ActivityMode | ActivityModeName | None = None,
+        occurred_at: datetime | None = None,
+        request: RequestInput | None = None,
+    ) -> AbstractAsyncContextManager[AsyncClaim]:
+        return aclaim_context(self, external_id, lease_seconds, mode, occurred_at, request)
 
     async def search_intents(self, summary: str, *, limit: int | None = None) -> IntentSearchResult:
         return self._search_intents(summary, limit)

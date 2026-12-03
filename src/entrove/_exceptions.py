@@ -86,6 +86,19 @@ class InternalServerError(APIStatusError):
     """5xx: safe to retry, since activities upsert by `externalId`."""
 
 
+class ClaimLost(EntroveError):
+    """`Claim.renew()` found the lease gone (another worker took the turn over, or it was finished), or
+    `Claim.finish()` came back `not_held` (another worker's lease holds the turn, so the post was not written).
+
+    Stop the turn before writing anything outside Entrove. Leaving the `claim()` block posts nothing more for it.
+    """
+
+    def __init__(self, external_id: str, result: str) -> None:
+        super().__init__(f"lost the claim on {external_id!r}: the server answered {result!r}")
+        self.external_id = external_id
+        self.result = result
+
+
 class PostAllError(EntroveError):
     """`post_all` stopped on an error splitting can't fix (network, 5xx, 429, auth); the error is `__cause__`.
 

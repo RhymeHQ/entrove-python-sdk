@@ -2,6 +2,8 @@ from __future__ import annotations
 
 import asyncio
 import logging
+import re
+from datetime import UTC, datetime
 from typing import Any
 
 import httpx2
@@ -25,6 +27,7 @@ from entrove import (
     NotFoundError,
     PermissionDeniedError,
     RateLimitError,
+    StoredActivity,
     ToolDefinition,
     WorkflowPrompt,
     WorkflowRef,
@@ -66,9 +69,12 @@ def test_repr_hides_key():
 
 
 def test_post_activities_sends_camel_case_and_omits_unset(make_client):
-    client, transport = make_client(respond(200, batch_body("created")))
+    client, transport = make_client(respond(200, batch_body("created", "not_held")))
     result = client.post_activities(
-        [_activity(request=ActivityRequest(source="zendesk", id="1"), duration_ms=1200, summary=None)]
+        [
+            _activity(request=ActivityRequest(source="zendesk", id="1"), duration_ms=1200, summary=None),
+            _activity(claim_token="worker-1:turn-7"),
+        ]
     )
 
     call = transport.calls[0]
@@ -85,11 +91,12 @@ def test_post_activities_sends_camel_case_and_omits_unset(make_client):
                 "request": {"source": "zendesk", "id": "1"},
                 "durationMs": 1200,
                 "summary": None,
-            }
+            },
+            {"externalId": "zd:1:a", "status": "done", "action": "draft_reply", "claimToken": "worker-1:turn-7"},
         ]
     }
     assert result.counts.created == 1
-    assert result.rejected == []
+    assert [r.result for r in result.rejected] == ["not_held"]  # another worker's live claim: not written
 
 
 def test_mappings_are_sent_as_given(make_client):
@@ -129,6 +136,128 @@ def test_me(make_client):
     assert transport.calls[0].method == "GET"
     assert me.limits.daily_items == 20000
     assert me.usage.items == 5
+
+
+def test_get_activity_encodes_the_id_and_flattens_the_body(make_client):
+    client, transport = make_client(
+        respond(
+            200,
+            {
+                "requestId": "req_g",
+                "activity": {
+                    "id": "4f9c",
+                    "externalId": "zendesk:4822/1",
+                    "status": "pending",
+                    "mode": None,
+                    "occurredAt": "2026-11-02T04:43:08Z",
+                    "updatedAt": "2026-11-02T04:44:00.123Z",
+                },
+            },
+        )
+    )
+    activity = client.get_activity("zendesk:4822/1")
+    call = transport.calls[0]
+    assert (call.method, str(call.url)) == ("GET", f"{BASE_URL}/activities/zendesk%3A4822%2F1")
+    assert isinstance(activity, StoredActivity)
+    assert (activity.request_id, activity.status, activity.mode) == ("req_g", ActivityStatus.PENDING, None)
+    assert activity.updated_at.microsecond == 123000 and activity.updated_at.tzinfo is not None
+    with pytest.raises(ValueError):
+        client.get_activity("..")  # only dots: a path segment that names another route, so never sent
+    assert len(transport.calls) == 1
+
+
+def _stored_activity_body() -> dict[str, Any]:
+    return {
+        "id": "4f9c",
+        "externalId": "zendesk:4822:1",
+        "status": "pending",
+        "mode": "shadow",
+        "occurredAt": "2026-11-02T04:43:08Z",
+        "updatedAt": "2026-11-02T04:44:00Z",
+    }
+
+
+@pytest.mark.parametrize(
+    ("request_arg", "sent"),
+    [
+        (None, {}),  # the body servers without `request` accept
+        (
+            ActivityRequest(source="zendesk", id="4822", url="https://acme.zendesk.com/4822"),
+            {"request": {"source": "zendesk", "id": "4822", "url": "https://acme.zendesk.com/4822"}},
+        ),
+        ({"source": "zendesk", "id": "4822"}, {"request": {"source": "zendesk", "id": "4822"}}),
+    ],
+    ids=["no-request", "model", "mapping"],
+)
+def test_claim_activity_sends_the_lease_and_parses_the_claim(make_client, request_arg, sent):
+    activity = _stored_activity_body()
+    client, transport = make_client(respond(200, {"requestId": "req_c", "result": "claimed", "activity": activity}))
+    occurred = datetime(2026, 11, 2, 4, 43, 8, tzinfo=UTC)
+    claim = client.claim_activity(
+        "zendesk:4822:1",
+        lease_seconds=300,
+        mode="shadow",
+        occurred_at=occurred,
+        claim_token="worker-1:turn-7",
+        request=request_arg,
+    )
+    call = transport.calls[0]
+    assert (call.method, str(call.url)) == ("POST", f"{BASE_URL}/activities/zendesk%3A4822%3A1/claim")
+    assert transport.body() == {
+        "leaseSeconds": 300,
+        "mode": "shadow",
+        "occurredAt": "2026-11-02T04:43:08Z",
+        "claimToken": "worker-1:turn-7",
+        **sent,
+    }
+    assert (claim.result, claim.activity.status, claim.activity.request_id) == ("claimed", "pending", "req_c")
+
+
+def test_claim_activity_generates_a_token_per_call_and_reuses_it_across_retries(make_client, sleeps):
+    body = {"requestId": "req_c", "result": "claimed", "activity": _stored_activity_body()}
+    client, transport = make_client(httpx2.ConnectError("reset"), respond(200, body), respond(200, body))
+    client.claim_activity("zendesk:4822:1", lease_seconds=300)
+    client.claim_activity("zendesk:4822:1", lease_seconds=300)
+    tokens = [transport.body(i)["claimToken"] for i in range(3)]
+    assert len(sleeps) == 1
+    assert tokens[0] == tokens[1] != tokens[2]
+    assert re.fullmatch(r"[0-9a-f]{32}", tokens[0])
+
+
+@pytest.mark.parametrize(
+    ("lease_seconds", "claim_token", "ticket"),
+    [
+        (0, None, None),
+        (86_401, None, None),
+        (300, "", None),
+        (300, "has space", None),
+        (300, "x" * 101, None),
+        (300, None, {"source": "zendesk"}),  # a request without its id
+    ],
+)
+def test_claim_activity_rejects_bad_arguments_without_a_request(make_client, lease_seconds, claim_token, ticket):
+    client, transport = make_client()
+    with pytest.raises(ValueError):
+        client.claim_activity("zendesk:4822:1", lease_seconds=lease_seconds, claim_token=claim_token, request=ticket)
+    assert transport.calls == []
+
+
+@pytest.mark.parametrize("result", ["released", "not_held", "finished"])
+def test_release_claim_sends_the_token_and_parses_the_result(make_client, result):
+    client, transport = make_client(respond(200, {"requestId": "req_r", "result": result}))
+    release = client.release_claim("zendesk:4822:1", claim_token="worker-1:turn-7")
+    call = transport.calls[0]
+    assert (call.method, str(call.url)) == ("POST", f"{BASE_URL}/activities/zendesk%3A4822%3A1/release")
+    assert transport.body() == {"claimToken": "worker-1:turn-7"}
+    assert (release.request_id, release.result) == ("req_r", result)
+
+
+def test_get_activity_not_found(make_client, sleeps):
+    client, transport = make_client(respond(404, {"error": "nope", "code": "activity_not_found"}))
+    with pytest.raises(NotFoundError) as exc:
+        client.get_activity("zendesk:1:1")
+    assert exc.value.code == "activity_not_found"
+    assert len(transport.calls) == 1 and sleeps == []
 
 
 def test_status_error_parsing(make_client):

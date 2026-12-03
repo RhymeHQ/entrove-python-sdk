@@ -16,6 +16,7 @@ from typing import Any
 
 import pytest
 from conftest import intent, workflow_prompt
+from pydantic_ai.models.test import TestModel
 
 import entrove
 from entrove import Activity, ActivityRequest, EntroveClient, ToolDefinition
@@ -52,6 +53,8 @@ def reader_names(client: FakeEntrove) -> dict[str, Any]:
         "classify": lambda intents: intents[0],
         "run_agent": lambda prompt, tools: workflow_prompt().graph.entry_step,
         "saved_json": workflow_prompt().model_dump_json(),
+        "run_turn": lambda: None,
+        "model": TestModel(),
     }
 
 
