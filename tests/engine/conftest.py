@@ -1,4 +1,4 @@
-"""A minimal synthetic agent: two async tools, two final actions, a validator and recording hooks."""
+"""A minimal synthetic agent: two async tools, two final actions, final-action checks and recording hooks."""
 
 from dataclasses import dataclass, field
 
@@ -98,7 +98,7 @@ def profile():
         name="test_agent",
         registry=REGISTRY,
         prompt=lambda deps: ["Help the requester."],
-        validator=validate,
+        final_action_checks=validate,
         enforce=_hook("enforce"),
         commit=_hook("commit"),
         record=_hook("record"),

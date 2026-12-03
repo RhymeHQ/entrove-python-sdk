@@ -1,4 +1,4 @@
-"""The agentic loop: a Pydantic AI agent that follows one execution plan using a profile's tools and validator."""
+"""The agentic loop: a Pydantic AI agent that follows one execution plan using a profile's tools and final-action checks."""
 
 import re
 import time
@@ -31,7 +31,7 @@ OUTPUT_RETRIES = 2  # across all final actions, not per output tool as Pydantic 
 
 
 class _RetriesExhausted(Exception):
-    """The validator failed once more after OUTPUT_RETRIES retries."""
+    """The final-action checks failed once more after OUTPUT_RETRIES retries."""
 
 
 def final_action_name(profile: AgentProfile[Any], output: BaseModel | None) -> str | None:
@@ -39,16 +39,18 @@ def final_action_name(profile: AgentProfile[Any], output: BaseModel | None) -> s
     return next((n for n, cls in profile.registry.final_actions.items() if isinstance(output, cls)), None)
 
 
-async def run_validator[DepsT: EngineDeps](
+async def run_final_action_checks[DepsT: EngineDeps](
     profile: AgentProfile[DepsT],
     ctx: Any,
     plan: ExecutionPlan,
     output: BaseModel,
     vetoes: list[str],
 ) -> list[Check]:
-    """Run the profile's validator on a proposed final action, tracing each check; return the failed checks.
+    """Run the profile's final-action checks on a proposed final action, tracing each; return the failed checks.
 
-    Each failed check's code, without any `:detail`, is added to `vetoes`.
+    They gate the final action before anything is committed; they don't validate the plan. Each failed check's
+    code, without any `:detail`, is added to `vetoes`. The traced spans keep their names for continuity: each
+    check's own name, `validator` when a check raises, and `validate` for the loop's output validator.
     """
     deps = ctx.deps
     name = final_action_name(profile, output)
@@ -58,7 +60,7 @@ async def run_validator[DepsT: EngineDeps](
         trace_call(deps, check, step, start, ok)
 
     failed: list[Check] = []
-    checks = profile.validator(ctx, plan, output)
+    checks = profile.final_action_checks(ctx, plan, output)
     while True:
         start = time.monotonic()
         try:
@@ -84,7 +86,7 @@ async def run_plan[DepsT: EngineDeps](
     profile: AgentProfile[DepsT],
     model: Model,
 ) -> BaseModel:
-    """Run the agent under `plan` until a proposed final action passes the validator or the run can't end.
+    """Run the agent under `plan` until a proposed final action passes the final-action checks or the run can't end.
 
     Return the final action. Vetoes go in `vetoes`, and the usage, one entry per model that served a request, in
     `usage`, also when the run raises.
@@ -104,12 +106,12 @@ async def run_plan[DepsT: EngineDeps](
     )
     # The failed checks of each rejected response, by its run step: two final actions in one response are one try.
     rejected: dict[int, list[Check]] = {}
-    veto: list[ModelRetry] = []  # the validator's latest ModelRetry
+    veto: list[ModelRetry] = []  # the final-action checks' latest ModelRetry
 
     @agent.output_validator
     async def validate(ctx: RunContext[DepsT], output: BaseModel) -> BaseModel:
         codes: list[str] = []
-        failed = await run_validator(profile, ctx, plan, output, codes)
+        failed = await run_final_action_checks(profile, ctx, plan, output, codes)
         if failed:
             checks = rejected.setdefault(ctx.run_step, [])
             seen = {c.code.split(":", 1)[0] for c in checks if c.code}
@@ -159,7 +161,7 @@ def _stop_code(error: UnexpectedModelBehavior, veto: ModelRetry | None, last_cod
     for cls, code in _STOP_CAUSES:
         if isinstance(error, cls):
             return code
-    if veto is not None and cause is veto:  # the run stopped right after a validator veto
+    if veto is not None and cause is veto:  # the run stopped right after a final-action check's veto
         return last_codes()
     return "output_retries"  # plain text, or arguments no final action accepts, until the retries ran out
 

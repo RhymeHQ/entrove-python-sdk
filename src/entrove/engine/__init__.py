@@ -1,4 +1,4 @@
-"""An agent-neutral agentic loop: run one agent-forge workflow with an agent's own tools, validator and hooks."""
+"""An agent-neutral agentic loop: run one agent-forge workflow with an agent's own tools, final-action checks and hooks."""
 
 from .harness import run_turn, stop_turn
 from .plan import ExecutionPlan, interpret

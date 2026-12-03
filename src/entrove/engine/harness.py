@@ -1,4 +1,4 @@
-"""One turn: interpret the workflow → agentic loop with the validator (unless the plan stops first) → enforce → commit → record.
+"""One turn: interpret the workflow → agentic loop with the final-action checks (unless the plan stops first) → enforce → commit → record.
 
 Nothing runs before the loop: every tool is the loop's to call. An exception anywhere in a turn,
 interpretation included, is recorded as a failed turn and raised as TurnFailed.
@@ -11,7 +11,7 @@ from collections.abc import Sequence
 from pydantic_ai.models import Model
 
 from ..types import Activity, ActivityStatus, MetadataScalar, ModelUsage, StepRef, ToolCall, WorkflowPrompt
-from .loop import final_action_name, run_plan, run_validator
+from .loop import final_action_name, run_final_action_checks, run_plan
 from .plan import ExecutionPlan, interpret
 from .profile import AgentProfile, TurnFailed, TurnResult, error_frames
 from .registry import EngineDeps, HarnessContext, step_reached
@@ -24,7 +24,7 @@ MAX_TOOL_CALLS = 500  # the most an activity's `tools` takes
 async def run_turn[DepsT: EngineDeps](
     workflow: WorkflowPrompt, deps: DepsT, *, external_id: str, profile: AgentProfile[DepsT], model: Model
 ) -> TurnResult:
-    """Run one unit of work through the workflow the caller fetched, with the profile's tools, validator and hooks.
+    """Run one unit of work through the workflow the caller fetched, with the profile's tools, final-action checks and hooks.
 
     `external_id` is the activity's; an invalid one raises `ValueError` before the turn starts.
     """
@@ -62,7 +62,7 @@ async def _run[DepsT: EngineDeps](
     profile: AgentProfile[DepsT],
     model: Model | None,
 ) -> TurnResult:
-    """Run the loop and validator (or the plan's stop, validated once), enforce, commit and record.
+    """Run the loop and final-action checks (or the plan's stop, checked once), enforce, commit and record.
 
     Once commit has returned the turn's writes are made: nothing after it makes the turn failed. A failure to
     build the timing is logged and the turn recorded without it; a failure to record it is raised as it is.
@@ -81,8 +81,8 @@ async def _run[DepsT: EngineDeps](
                 activity.step = StepRef(key=step)
         else:
             result.terminal = profile.fallback_action(plan.stop_reason)
-            # No model to revise it: validated once.
-            if failed := await run_validator(profile, HarnessContext(deps), plan, result.terminal, vetoes):
+            # No model to revise it: checked once.
+            if failed := await run_final_action_checks(profile, HarnessContext(deps), plan, result.terminal, vetoes):
                 result.terminal = profile.fallback_action(",".join(c.code or "" for c in failed))
         _note(activity, "vetoes", vetoes)
         await profile.enforce(deps, plan, result)

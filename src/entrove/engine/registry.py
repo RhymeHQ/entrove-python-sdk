@@ -39,7 +39,7 @@ class EngineDeps(Protocol):
 
 @dataclass
 class HarnessContext:
-    """What a tool or the validator reads outside a model run: the deps."""
+    """What a tool or a final-action check reads outside a model run: the deps."""
 
     deps: Any
 

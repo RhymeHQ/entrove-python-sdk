@@ -279,7 +279,7 @@ A summary in another language still matches intents on meaning, but misses the f
 
 ## Running workflows with `entrove.engine`
 
-`entrove.engine` is an agent-neutral agentic loop: it runs one workflow from `get_workflow` on one unit of work, with the agent's own tools, validator and hooks, on [Pydantic AI](https://ai.pydantic.dev). It is an optional extra, and `import entrove` never loads it:
+`entrove.engine` is an agent-neutral agentic loop: it runs one workflow from `get_workflow` on one unit of work, with the agent's own tools, final-action checks and hooks, on [Pydantic AI](https://ai.pydantic.dev). It is an optional extra, and `import entrove` never loads it:
 
 ```sh
 pip install 'entrove-sdk[engine]'
@@ -367,7 +367,7 @@ profile = AgentProfile(
     name="support",
     registry=TOOLS,
     prompt=lambda deps: [deps.text],  # facts only: the workflow's prompt is the model's only instructions
-    validator=no_refunds,
+    final_action_checks=no_refunds,
     enforce=nothing,
     commit=nothing,  # send the reply here
     record=record,  # the claim below posts the activity, or `failed` if the turn raises
@@ -399,8 +399,8 @@ await handle(AsyncEntrove(), "zendesk:4822:1", "My gift card never arrived.", mo
 |---|---|
 | `name`, `registry` | The agent's name and its `ToolRegistry`. |
 | `prompt(deps)` | The unit of work as the user message. Facts only: the workflow's `prompt` is the model's only instructions. |
-| `validator(ctx, plan, output)` | An async generator that yields one `Check(name, code=None, reason="")` per check on a proposed final action. A check with a `code` fails: its `reason` goes back to the model and the code is recorded as a veto. |
-| `enforce(deps, plan, result)` | Async. Runs after validation and can't reject. It may replace `result.terminal`. |
+| `final_action_checks(ctx, plan, output)` | An async generator that yields one `Check(name, code=None, reason="")` per check on a proposed final action. They gate the final action before anything is committed; they don't validate the plan, whose problems are `interpret`'s `notes` and `stop_turn`. A check with a `code` fails: its `reason` goes back to the model and the code is recorded as a veto. |
+| `enforce(deps, plan, result)` | Async. Runs after the final-action checks and can't reject. It may replace `result.terminal`. |
 | `commit(deps, plan, result)` | Async. Makes the writes. |
 | `record(deps, result)` | Async. Completes `result.activity` and stores or sends it. It also runs for a turn that failed before `commit` returned, with the activity `failed`. |
 | `fallback_action(code)` | The final action when the run can't end on its own. `code` is `step_cap`, a `Refusal`'s code, the last rejected response's failed checks' codes joined by commas, `output_retries` (the model kept replying in plain text or with arguments no final action accepts), `content_filter`, `output_token_limit`, or the reason `stop_turn` was given. |
@@ -411,8 +411,8 @@ What the hooks decide beyond the final action (proposals, writes made, skips) is
 **How a turn runs.** `await run_turn(workflow, deps, external_id=..., profile=profile, model=model)` returns a `TurnResult`: the turn's `activity`, an `Activity` under `external_id`, and `terminal`, the final action it ended on. An invalid `external_id` raises `ValueError` before anything runs.
 
 1. **Interpret.** `interpret(workflow, registry)` makes an `ExecutionPlan`. Of the workflow's mapped `tools`, only those the agent has are in play, and `steps` holds the graph's steps in order, each with the tools in play it lists. A tool can be listed by several steps, so a call serves the step the turn is at: `plan.step_for(tool, reached)`, where `reached` is the step of the turn's most recent stepped call, takes the first step listing the tool at or after `reached`, else the last one before it (with nothing reached, the first). A tool the current step and an earlier one both list stays in the current step, repeated calls stay put, and after a loop back to an earlier step the calls resolve from there. Mapped tools the agent doesn't have, and steps with no tool, become `notes` (`unknown_tool:<name>`, `tool_missing:<step>`). Every final action is always in play, mapped or not: they are how a turn ends, so the loop can always end on its own, even when nothing was mapped.
-2. **Loop.** A Pydantic AI agent runs with the workflow's prompt as instructions, the plan's tools (scoped and traced to their step) and its final actions as output tools. A proposed final action goes through the validator; failed checks go back to the model at most twice across all final actions (a response with several failing final actions is one try, and its vetoes count once), then the turn ends as `fallback_action` with the last failure's codes. Once a final action passes, nothing else the model asked for in that response runs. A run that stops for another reason ends as `fallback_action` with that reason's code (see `fallback_action` above); a provider error still fails the turn. A tool that raises `Refusal(code, reason)` gets the reason back as a retry, and once its retries run out the turn ends as `fallback_action(code)`.
-3. **No loop.** When the plan stops, or there is no workflow (`await stop_turn(reason, deps, profile=profile)`), the turn ends as `fallback_action(reason)`, validated once.
+2. **Loop.** A Pydantic AI agent runs with the workflow's prompt as instructions, the plan's tools (scoped and traced to their step) and its final actions as output tools. A proposed final action goes through `final_action_checks`; failed checks go back to the model at most twice across all final actions (a response with several failing final actions is one try, and its vetoes count once), then the turn ends as `fallback_action` with the last failure's codes. Once a final action passes, nothing else the model asked for in that response runs. A run that stops for another reason ends as `fallback_action` with that reason's code (see `fallback_action` above); a provider error still fails the turn. A tool that raises `Refusal(code, reason)` gets the reason back as a retry, and once its retries run out the turn ends as `fallback_action(code)`.
+3. **No loop.** When the plan stops, or there is no workflow (`await stop_turn(reason, deps, profile=profile)`), the turn ends as `fallback_action(reason)`, checked once by `final_action_checks`.
 4. **After the loop.** `enforce`, then `commit`, then `record`. Once `commit` has returned, the writes are made and nothing makes the turn `failed`: if building its `tools` and `duration_ms` fails, the error is logged by type and the activity recorded without them, and if `record` then raises, its error is logged by type and raised as it is.
 5. **Failure.** Any other exception records the turn as `failed`, with the step it failed at, the usage so far and, in `metadata`, `error_type` and `error_frames` (up to 20 stack frames as `file:line:function`, innermost last: the frames inside pydantic-ai, pydantic, httpx and asyncio are left out except the one that raised, so the agent's own frames stay in; never the message), then raises `TurnFailed` from it, whose `result` is the recorded one.
 

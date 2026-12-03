@@ -19,7 +19,7 @@ def _turn(flow, deps, model, profile):
     return asyncio.run(run_turn(flow, deps, external_id="t:1", profile=profile, model=model))
 
 
-def test_a_turn_runs_the_fetched_workflow_to_a_validated_final_action(flow, deps, profile, scripted):
+def test_a_turn_runs_the_fetched_workflow_to_a_final_action_that_passes_its_checks(flow, deps, profile, scripted):
     entrove = AsyncFakeEntrove(workflows={"intent-1": flow})
     workflow = asyncio.run(entrove.get_workflow("intent-1", tools=profile.registry.manifest()))
     # A tool asked for beside the passing final action doesn't run.
@@ -62,8 +62,8 @@ def test_a_turn_runs_the_fetched_workflow_to_a_validated_final_action(flow, deps
         ((REFUND, ContentFilterError("filtered")), ("hand_off", {"reason": "content_filter"}), 2, 1),
     ],
     ids=[
-        "validator_retry_passes",
-        "validator_retries_exhausted",
+        "check_retry_passes",
+        "check_retries_exhausted",
         "refusal",
         "step_cap",
         "two_vetoes_in_one_response",
@@ -73,7 +73,9 @@ def test_a_turn_runs_the_fetched_workflow_to_a_validated_final_action(flow, deps
         "content_filter_after_a_veto",
     ],
 )
-def test_the_validator_retries_and_the_fallbacks(flow, deps, profile, scripted, calls, terminal, requests, vetoes):
+def test_the_final_action_check_retries_and_the_fallbacks(
+    flow, deps, profile, scripted, calls, terminal, requests, vetoes
+):
     model, offered = scripted(*calls)
 
     result = _turn(flow, deps, model, profile)
@@ -110,11 +112,13 @@ def test_the_final_actions_are_always_offered_even_when_no_tool_is_mapped(flow, 
     }
 
 
-@pytest.mark.parametrize(("hook", "record_fails"), [("validator", False), ("commit", False), ("commit", True)])
+@pytest.mark.parametrize(
+    ("hook", "record_fails"), [("final_action_checks", False), ("commit", False), ("commit", True)]
+)
 def test_a_failure_is_recorded_without_its_message_and_raised(flow, deps, profile, scripted, hook, record_fails):
     async def boom(*args):
         raise KeyError("text from the unit of work")
-        yield  # an async generator, as a validator is
+        yield  # an async generator, as final_action_checks is
 
     async def commit(*args):
         raise KeyError("text from the unit of work")
@@ -126,7 +130,7 @@ def test_a_failure_is_recorded_without_its_message_and_raised(flow, deps, profil
         if record_fails:
             raise RuntimeError("store down")
 
-    hooks = {"validator": boom} if hook == "validator" else {"commit": commit}
+    hooks = {"final_action_checks": boom} if hook == "final_action_checks" else {"commit": commit}
     profile = dataclasses.replace(profile, record=record, **hooks)
 
     with pytest.raises(TurnFailed) as failed:

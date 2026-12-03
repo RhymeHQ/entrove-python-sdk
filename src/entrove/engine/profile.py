@@ -1,4 +1,4 @@
-"""What an agent plugs into the engine (its tools, validator, prompt and hooks) and what a turn returns."""
+"""What an agent plugs into the engine (its tools, final-action checks, prompt and hooks) and what a turn returns."""
 
 import traceback
 from collections.abc import AsyncIterator, Awaitable, Callable
@@ -17,7 +17,7 @@ from .registry import EngineDeps, ToolRegistry
 
 @dataclass(frozen=True)
 class Check:
-    """One validator check on a proposed final action: passes when `code` is None."""
+    """One final-action check on a proposed final action: passes when `code` is None."""
 
     name: str
     # The failure's code: `code` or `code:detail`, recorded as a veto without the detail.
@@ -72,7 +72,7 @@ class TurnResult:
     """
 
     activity: Activity
-    terminal: BaseModel | None = None  # the validated final action; enforce may replace it
+    terminal: BaseModel | None = None  # the final action that passed its checks; enforce may replace it
 
 
 class TurnFailed(Exception):
@@ -86,15 +86,16 @@ class TurnFailed(Exception):
 
 @dataclass(frozen=True)
 class AgentProfile[DepsT: EngineDeps]:
-    """What an agent plugs into the engine. The hooks that may do I/O (validator, enforce, commit, record) are async."""
+    """What an agent plugs into the engine. The hooks that may do I/O (final_action_checks, enforce, commit, record) are async."""
 
     name: str
     registry: ToolRegistry[DepsT]  # its tools and final actions
     prompt: Callable[[DepsT], list[UserContent]]
-    # The agent's own checks on a proposed final action, an async generator (`ctx.deps` is the turn's deps);
-    # any failure is retried.
-    validator: Callable[[Any, ExecutionPlan, BaseModel], AsyncIterator[Check]]
-    # What can't reject, after validation; may replace `result.terminal`.
+    # The agent's own checks on a proposed final action, an async generator (`ctx.deps` is the turn's deps): they
+    # gate the final action before anything is committed, not the plan (plan problems are interpret's notes and
+    # stop_turn). Any failure is retried.
+    final_action_checks: Callable[[Any, ExecutionPlan, BaseModel], AsyncIterator[Check]]
+    # What can't reject, after the checks; may replace `result.terminal`.
     enforce: Callable[[DepsT, ExecutionPlan, TurnResult], Awaitable[None]]
     # Makes the writes.
     commit: Callable[[DepsT, ExecutionPlan, TurnResult], Awaitable[None]]
