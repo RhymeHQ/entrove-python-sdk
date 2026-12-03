@@ -9,14 +9,22 @@ from dataclasses import dataclass, field
 from typing import Any
 from urllib.parse import quote, unquote, unquote_plus
 
+from pydantic import ValidationError
+
 from ..types import Activity
 from ._pii import holds_unmaskable_pii, redact_text
 from ._redactor import RedactionRefused, RedactionUnavailable, Redactor
 
 logger = logging.getLogger("entrove.redaction")
 
-# Agent-forge's limit on a URL; a redacted one over it is sent without its query and fragment.
+# Agent-forge's limit on a URL; a redacted one over it is sent as its scheme and host alone.
 URL_LIMIT = 2048
+# Text is cut to its limit plus this before it is redacted, so a long field costs no more than a short one; the cut
+# after redaction then drops this slack, and whatever partial PII the first cut left in it.
+_SLACK = 64
+# A reference's own limits.
+SYSTEM_LIMIT = 40
+REF_LIMIT = 200
 
 # Agent-forge's limits, in UTF-16 code units as JavaScript counts them. `input_text` has no limit there yet: it is
 # redacted but never cut.
@@ -72,8 +80,8 @@ def text_slots(data: dict[str, Any]) -> list[TextSlot]:
     """Every redactable string in `data` (an activity dumped by field name), in a fixed order.
 
     The one list both the patterns and the redactor go over, and that the limits are applied from. A new text field
-    is one more entry here. A URL slot (`request.url`, a reference's `url`) is redacted in its query values and
-    fragment only.
+    is one more entry here. A URL slot (`request.url`, a reference's `url`) is redacted in its path segments, query
+    keys and values, and fragment.
     """
     slots = [
         TextSlot((field,), limit, field in FREE_TEXT)
@@ -83,7 +91,8 @@ def text_slots(data: dict[str, Any]) -> list[TextSlot]:
     if isinstance((data.get("request") or {}).get("url"), str):
         slots.append(TextSlot(("request", "url")))
     for i, reference in enumerate(data.get("references") or []):
-        slots.append(TextSlot(("references", i, "ref")))
+        slots.append(TextSlot(("references", i, "system"), SYSTEM_LIMIT))
+        slots.append(TextSlot(("references", i, "ref"), REF_LIMIT))
         if isinstance(reference.get("url"), str):
             slots.append(TextSlot(("references", i, "url")))
     for key, value in (data.get("metadata") or {}).items():
@@ -113,40 +122,69 @@ def _plain(text: str) -> tuple[list[str], _Rebuild]:
     return [text], lambda parts: parts[0]
 
 
-def _url(url: str) -> tuple[list[str], _Rebuild]:
-    """A URL's query values and fragment, decoded, and how to put the URL back together from them.
+def _decoded(raw: str) -> str:
+    """`raw` percent-decoded up to three times, until it stops changing.
 
-    Scheme, host and path are kept as given. A value that redaction changed is percent-encoded again; one it didn't
-    change keeps its original spelling.
+    Decoded twice over: the first pass by `unquote_plus` (`+` is a space) and the rest by `unquote`, or every pass by
+    `unquote` (`+` stays). Whichever leaves fewer letters and digits once redacted is used, the first on a tie: `+44…`
+    is a phone only to `unquote`, and `call+%2B44+7700+900123` only to `unquote_plus`.
+    """
+
+    def repeated(first: Callable[[str], str]) -> str:
+        text = raw
+        for decode in (first, unquote, unquote):
+            if (decoded := decode(text)) == text:
+                break
+            text = decoded
+        return text
+
+    def kept(text: str) -> int:
+        return sum(c.isalnum() for c in redact_text(text).text)
+
+    plus, percent = repeated(unquote_plus), repeated(unquote)
+    return percent if kept(percent) < kept(plus) else plus
+
+
+def _url(url: str) -> tuple[list[str], _Rebuild]:
+    """A URL's path segments, query keys and values, and fragment, decoded, and how to put the URL back from them.
+
+    Userinfo (`user:pass@`) is dropped and the scheme and host are kept. A part that redaction changed is
+    percent-encoded again; one it didn't change keeps its original spelling. A URL that is over the limit once
+    redacted is sent as its scheme and host alone.
     """
     rest, hash_sign, fragment = url.partition("#")
     head, question_mark, query = rest.partition("?")
+    scheme, slashes, after = head.partition("://")
+    if slashes:
+        authority, slash, path = after.partition("/")
+        base, path = scheme + slashes + authority.rpartition("@")[2], slash + path
+    else:
+        base, path = "", head
     parts: list[str] = []
-    plan: list[tuple[str, str, int | None]] = []  # each query segment: "key=", its raw value, its part
+
+    def part(raw: str) -> int | None:
+        if not (value := _decoded(raw)):
+            return None
+        parts.append(value)
+        return len(parts) - 1
+
+    segments = [(raw, part(raw)) for raw in path.split("/")]
+    plan: list[tuple[str, int | None, str, str, int | None]] = []  # per query segment: key, part, "=", value, part
     for segment in query.split("&") if query else []:
         key, eq, raw = segment.partition("=")
-        prefix, raw = (key + eq, raw) if eq else ("", segment)
-        value = unquote_plus(raw)
-        plan.append((prefix, raw, len(parts) if value else None))
-        if value:
-            parts.append(value)
-    fragment_at = None
-    if fragment:
-        fragment_at = len(parts)
-        parts.append(unquote(fragment))
+        plan.append((key, part(key), eq, raw, part(raw)) if eq else ("", None, "", segment, part(segment)))
+    fragment_at = part(fragment)
     original = list(parts)
 
     def rebuild(redacted: list[str]) -> str:
-        if redacted == original:
-            return url
-
-        def encoded(raw: str, i: int | None, safe: str) -> str:
+        def encoded(raw: str, i: int | None, safe: str = "") -> str:
             return raw if i is None or redacted[i] == original[i] else quote(redacted[i], safe=safe)
 
-        new_query = "&".join(prefix + encoded(raw, i, "") for prefix, raw, i in plan)
+        new_path = "/".join(encoded(raw, i) for raw, i in segments)
+        new_query = "&".join(encoded(k, ki) + eq + encoded(v, vi) for k, ki, eq, v, vi in plan)
         new_fragment = encoded(fragment, fragment_at, "/=&:?")
-        rebuilt = head + question_mark + new_query + hash_sign + new_fragment
-        return rebuilt if len(rebuilt) <= URL_LIMIT else head
+        rebuilt = base + new_path + question_mark + new_query + hash_sign + new_fragment
+        return rebuilt if len(rebuilt) <= URL_LIMIT else base
 
     return parts, rebuild
 
@@ -177,13 +215,20 @@ def _id_fields(data: dict[str, Any]) -> list[tuple[str, Any]]:
         ("step.key", step.get("key")),
         ("step.id", step.get("id")),
         *((f"tools[{i}].name", tool.get("name")) for i, tool in enumerate(data.get("tools") or [])),
+        *((f"usage[{i}].model", usage.get("model")) for i, usage in enumerate(data.get("usage") or [])),
     ]
 
 
+# Keys are names, not numbers someone else issued: any PII in one refuses it, digits alone included.
+_KEY_FIELDS = frozenset({"intent", "workflow.key", "step.key"})
+
+
 def _refused_field(data: dict[str, Any]) -> str | None:
-    """The first id field holding PII that can't be masked, by its API path; None if there's none."""
+    """The first id field holding PII that can't be masked, by its API path; None if there's none. A UUID never does."""
     for path, value in _id_fields(data):
-        if isinstance(value, str) and holds_unmaskable_pii(value):
+        if not isinstance(value, str):
+            continue
+        if redact_text(value).kinds if path in _KEY_FIELDS else holds_unmaskable_pii(value):
             return path
     return None
 
@@ -214,6 +259,8 @@ class ActivityText:
         rebuilds: list[tuple[int, int, _Rebuild]] = []
         for slot in slots:
             value = _get(data, slot.path)
+            if slot.limit is not None:
+                value = value[: slot.limit + _SLACK]
             parts, rebuild = _url(value) if slot.path[-1] == "url" else _plain(value)
             rebuilds.append((len(texts), len(parts), rebuild))
             texts += [redact_text(part).text for part in parts]
@@ -224,7 +271,11 @@ class ActivityText:
         data = self.data
         for slot, (start, count, rebuild) in zip(self.slots, self._rebuilds, strict=True):
             _set(data, slot.path, _cut(rebuild(self.texts[start : start + count]), slot.limit))
-        return Activity.model_validate(data)
+        try:
+            return Activity.model_validate(data)
+        except ValidationError:
+            # Pydantic's message quotes the value, which may be text that was never redacted.
+            raise RedactionUnavailable("PII redaction is unavailable: the redacted activity is invalid") from None
 
 
 def _masked(texts: list[str], redactor: Redactor) -> list[str]:
@@ -244,14 +295,15 @@ def redact_activity(activity: Activity, *, redactor: Redactor | None = None) -> 
     """A copy of `activity` that is safe to send: PII masked in every free-text field, then cut to the server's limits.
 
     Redacted: the text fields (`requester`, `ask`, `summary`, `outcome`, `escalation_reason`, `output`,
-    `input_text`), each reference's `ref`, the query values and fragment of `request.url` and each reference's `url`,
-    and every key and string in `metadata`. Patterns and rules run first, then `redactor`, if given, in one call over
-    every non-empty text. Only fields already set are touched, so an unset field stays unset rather than becoming an
-    explicit null, which the API would read as "clear it".
+    `input_text`), each reference's `system` and `ref`, the path, query and fragment of `request.url` and each
+    reference's `url` (userinfo is dropped), and every key and string in `metadata`. Patterns and rules run first,
+    then `redactor`, if given, in one call over every non-empty text. Only fields already set are touched, so an unset
+    field stays unset rather than becoming an explicit null, which the API would read as "clear it".
 
-    Raises `RedactionRefused` if an id field (`externalId`, `request.id`, `intent`, workflow and step keys and ids,
-    tool names) holds an email, phone, card or IBAN number or a national id, and `RedactionUnavailable` if the redactor
-    fails. Neither error includes the text. To redact in an async agent, run it in a thread:
+    Raises `RedactionRefused` if an id field (`externalId`, `request.id`, workflow and step ids, tool names, usage
+    models) holds an email, phone, card or IBAN number or a national id, or a key (`intent`, workflow and step keys)
+    holds PII of any kind; a UUID is never refused. Raises `RedactionUnavailable` if the redactor fails. Neither error
+    includes the text. To redact in an async agent, run it in a thread:
     `await asyncio.to_thread(redact_activity, activity, redactor=redactor)`.
     """
     item = ActivityText.of(activity)
