@@ -50,7 +50,12 @@ def error_frames(error: BaseException) -> list[str]:
             None,
         )
         rel = parts[anchor:] if anchor and anchor < len(parts) else (PurePath(f.filename).name,)
-        library = rel[0] in _LIBRARY_PACKAGES or (len(parts) > 1 and parts[-2] == "asyncio")
+        # The stdlib's own machinery around a tool: asyncio, and the thread `asyncio.to_thread` runs it in.
+        library = (
+            rel[0] in _LIBRARY_PACKAGES
+            or (len(parts) > 1 and parts[-2] == "asyncio")
+            or tuple(parts[-3:-1]) == ("concurrent", "futures")
+        )
         if library and i < len(extracted) - 1:
             continue
         frames.append(f"{'/'.join(rel)}:{f.lineno or 0}:{f.name}")

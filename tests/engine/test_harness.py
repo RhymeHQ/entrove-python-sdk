@@ -177,10 +177,13 @@ def test_error_frames_keep_the_agents_own_frames_over_library_internals():
         compile("def lib40():\n    raise ValueError('x')\n", "/venv/site-packages/pydantic_ai/models.py", "exec"), scope
     )
     exec(compile("def run_tool():\n    lib0()\n", "/venv/site-packages/my_agent/tools.py", "exec"), scope)
+    # The thread `asyncio.to_thread` runs a sync tool in.
+    exec(compile("def run():\n    run_tool()\n", "/usr/lib/python3.14/concurrent/futures/thread.py", "exec"), scope)
     with pytest.raises(ValueError) as raised:
-        scope["run_tool"]()  # type: ignore[operator]
+        scope["run"]()  # type: ignore[operator]
     frames = error_frames(raised.value)
 
     assert len(frames) <= MAX_FRAMES
+    assert not [f for f in frames if f.startswith("thread.py")]
     assert "my_agent/tools.py:2:run_tool" in frames  # the agent's own frame survives
     assert frames[-1] == "pydantic_ai/models.py:2:lib40"  # and the raise site
