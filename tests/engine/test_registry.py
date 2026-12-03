@@ -1,4 +1,5 @@
 import asyncio
+import dataclasses
 import subprocess
 import sys
 
@@ -10,7 +11,7 @@ from entrove.engine import ExecutionPlan, Refusal, ToolRegistry, traced_step
 from entrove.engine.registry import call_step
 
 
-def test_final_actions_and_the_manifest_break_on_agent_forges_limits():
+def test_final_actions_and_the_manifest_break_on_agent_forges_limits(profile):
     class Reply(BaseModel):
         pass
 
@@ -27,6 +28,8 @@ def test_final_actions_and_the_manifest_break_on_agent_forges_limits():
     with pytest.raises(ValidationError, match="description"):
         registry.manifest()
     assert "reply" not in {t.name for t in ToolRegistry().manifest()}  # final actions are never in it
+    with pytest.raises(ValueError, match="no final action"):  # a run could never end
+        dataclasses.replace(profile, registry=ToolRegistry())
 
 
 def test_traced_step_traces_the_agents_own_steps_to_their_workflow_step(flow, deps):

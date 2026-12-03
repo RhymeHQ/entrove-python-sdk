@@ -10,7 +10,7 @@ from collections.abc import Sequence
 
 from pydantic_ai.models import Model
 
-from ..types import Activity, ActivityStatus, MetadataScalar, StepRef, ToolCall, WorkflowPrompt
+from ..types import Activity, ActivityStatus, MetadataScalar, ModelUsage, StepRef, ToolCall, WorkflowPrompt
 from .loop import final_action_name, run_plan, run_validator
 from .plan import ExecutionPlan, interpret
 from .profile import AgentProfile, TurnFailed, TurnResult, error_frames
@@ -62,13 +62,17 @@ async def _run[DepsT: EngineDeps](
     profile: AgentProfile[DepsT],
     model: Model | None,
 ) -> TurnResult:
-    """Run the loop and validator (or the plan's stop, validated once), enforce, commit and record."""
-    activity, vetoes = result.activity, list[str]()
+    """Run the loop and validator (or the plan's stop, validated once), enforce, commit and record.
+
+    Once commit has returned the turn's writes are made, so a failure to record it is raised as it is, never as a
+    failed turn.
+    """
+    activity, vetoes, usage = result.activity, list[str](), list[ModelUsage]()
     try:
         deps.plan = plan
         if plan.stop_reason is None:
             assert model is not None
-            result.terminal, usage = await run_plan(plan, deps, vetoes, profile=profile, model=model)
+            result.terminal = await run_plan(plan, deps, vetoes, usage, profile=profile, model=model)
             if usage:
                 activity.usage = usage
             # Where the loop was when it ended: a fallback's mapped step may be one it never reached.
@@ -88,18 +92,32 @@ async def _run[DepsT: EngineDeps](
         activity.status = profile.registry.statuses[name] if name else ActivityStatus.NO_ACTION
         await profile.commit(deps, plan, result)
         _finish(activity, deps, started)
+    except Exception as e:
+        raise await _failed(e, deps, result, started, profile, usage) from e
+    try:
         await profile.record(deps, result)
     except Exception as e:
-        raise await _failed(e, deps, result, started, profile) from e
+        logger.warning("turn record failed: %s", type(e).__name__)
+        raise
     return result
 
 
 async def _failed[DepsT: EngineDeps](
-    error: Exception, deps: DepsT, result: TurnResult, started: float, profile: AgentProfile[DepsT]
+    error: Exception,
+    deps: DepsT,
+    result: TurnResult,
+    started: float,
+    profile: AgentProfile[DepsT],
+    usage: list[ModelUsage] | None = None,
 ) -> TurnFailed:
-    """Record the turn as failed (type, frames, the step reached; never the message) and return its TurnFailed."""
+    """Record the turn as failed (type, frames, the step reached, the usage so far; never the message).
+
+    Return its TurnFailed.
+    """
     activity = result.activity
     activity.status = ActivityStatus.FAILED
+    if usage:
+        activity.usage = usage
     if step := _step_reached(deps):
         activity.step = StepRef(key=step)
     _note(activity, "error_type", type(error).__name__)

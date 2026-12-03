@@ -4,7 +4,7 @@ from dataclasses import dataclass, field
 
 import pytest
 from pydantic import BaseModel, Field
-from pydantic_ai import ModelResponse, RunContext, ToolCallPart
+from pydantic_ai import ModelResponse, RunContext, TextPart, ToolCallPart
 from pydantic_ai.models.function import AgentInfo, FunctionModel
 from pydantic_ai.usage import UsageLimits
 
@@ -137,15 +137,21 @@ def flow():
 
 @pytest.fixture
 def scripted():
-    """Build a model that makes one scripted tool call per request (repeating the last) and records what it was offered."""
+    """Build a model that gives one scripted response per request (repeating the last) and records what it was offered.
+
+    A response is a tool call `(name, args)`, a text reply, a list of them, or an exception the request raises.
+    """
 
     def build(*calls):
         offered = []
 
         def respond(messages, info: AgentInfo) -> ModelResponse:
             offered.append([t.name for t in info.function_tools] + [t.name for t in info.output_tools])
-            name, args = calls[min(len(offered), len(calls)) - 1]
-            return ModelResponse(parts=[ToolCallPart(tool_name=name, args=args)])
+            response = calls[min(len(offered), len(calls)) - 1]
+            if isinstance(response, Exception):
+                raise response
+            parts = response if isinstance(response, list) else [response]
+            return ModelResponse(parts=[TextPart(p) if isinstance(p, str) else ToolCallPart(*p) for p in parts])
 
         return FunctionModel(respond), offered
 

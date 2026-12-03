@@ -93,8 +93,14 @@ class AgentProfile[DepsT: EngineDeps]:
     enforce: Callable[[DepsT, ExecutionPlan, TurnResult], Awaitable[None]]
     # Makes the writes.
     commit: Callable[[DepsT, ExecutionPlan, TurnResult], Awaitable[None]]
-    # Also runs for a turn that raised, with the activity `failed`.
+    # Also runs for a turn that raised before commit returned, with the activity `failed`.
     record: Callable[[DepsT, TurnResult], Awaitable[None]]
-    # The final action when the run can't end on its own, given why: "step_cap", or the failed checks' codes.
+    # The final action when the run can't end on its own, given why: "step_cap", "content_filter",
+    # "output_token_limit", "output_retries" (no final action the model proposed could be read), a Refusal's code,
+    # or the last rejected response's failed checks' codes.
     fallback_action: Callable[[str], BaseModel]
     usage_limits: UsageLimits
+
+    def __post_init__(self) -> None:
+        if not self.registry.final_actions:
+            raise ValueError(f"profile {self.name} has no final action: register one with register_terminal")

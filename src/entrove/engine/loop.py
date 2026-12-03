@@ -2,11 +2,14 @@
 
 import re
 import time
+from collections.abc import Callable
 from typing import Any
 
 from pydantic import BaseModel
 from pydantic_ai import (
     Agent,
+    ModelAPIError,
+    ModelMessage,
     ModelResponse,
     ModelRetry,
     RunContext,
@@ -15,6 +18,7 @@ from pydantic_ai import (
     UsageLimitExceeded,
     capture_run_messages,
 )
+from pydantic_ai.exceptions import ContentFilterError, OutputTokenLimitExceeded
 from pydantic_ai.models import Model
 from pydantic_ai.usage import RequestUsage
 
@@ -72,11 +76,18 @@ async def run_validator[DepsT: EngineDeps](
 
 
 async def run_plan[DepsT: EngineDeps](
-    plan: ExecutionPlan, deps: DepsT, vetoes: list[str], *, profile: AgentProfile[DepsT], model: Model
-) -> tuple[BaseModel, list[ModelUsage]]:
+    plan: ExecutionPlan,
+    deps: DepsT,
+    vetoes: list[str],
+    usage: list[ModelUsage],
+    *,
+    profile: AgentProfile[DepsT],
+    model: Model,
+) -> BaseModel:
     """Run the agent under `plan` until a proposed final action passes the validator or the run can't end.
 
-    Return the final action and the usage, one entry per model that served a request; vetoes go in `vetoes`.
+    Return the final action. Vetoes go in `vetoes`, and the usage, one entry per model that served a request, in
+    `usage`, also when the run raises.
     """
     assert plan.workflow is not None
     final_actions = profile.registry.final_actions
@@ -87,19 +98,31 @@ async def run_plan[DepsT: EngineDeps](
         instructions=plan.workflow.prompt,
         toolsets=[profile.registry.toolset()],
         retries={"output": OUTPUT_RETRIES},
+        # Once a final action passes, nothing else the model asked for in that response runs.
+        end_strategy="early",
         defer_model_check=True,
     )
-    attempts: list[list[Check]] = []  # the failed checks of each rejected final action
+    # The failed checks of each rejected response, by its run step: two final actions in one response are one try.
+    rejected: dict[int, list[Check]] = {}
+    veto: list[ModelRetry] = []  # the validator's latest ModelRetry
 
     @agent.output_validator
     async def validate(ctx: RunContext[DepsT], output: BaseModel) -> BaseModel:
-        failed = await run_validator(profile, ctx, plan, output, vetoes)
+        codes: list[str] = []
+        failed = await run_validator(profile, ctx, plan, output, codes)
         if failed:
-            attempts.append(failed)
-            if len(attempts) > OUTPUT_RETRIES:
+            checks = rejected.setdefault(ctx.run_step, [])
+            seen = {c.code.split(":", 1)[0] for c in checks if c.code}
+            vetoes.extend(c for c in dict.fromkeys(codes) if c not in seen)  # each response's vetoes once
+            checks.extend(failed)
+            if len(rejected) > OUTPUT_RETRIES:
                 raise _RetriesExhausted
-            raise ModelRetry("\n".join(c.reason or c.code or "" for c in failed))
+            veto[:] = [ModelRetry("\n".join(c.reason or c.code or "" for c in failed))]
+            raise veto[0]
         return output
+
+    def last_codes() -> str:
+        return ",".join(dict.fromkeys(c.code or "" for c in list(rejected.values())[-1]))
 
     with capture_run_messages() as messages:
         try:
@@ -107,22 +130,39 @@ async def run_plan[DepsT: EngineDeps](
             terminal = run.output
         except UsageLimitExceeded:
             terminal = profile.fallback_action("step_cap")
-        except UnexpectedModelBehavior as e:
-            # Pydantic AI raises this from the last retry when a tool's retries run out.
-            if isinstance(e.__cause__, Refusal):
-                terminal = profile.fallback_action(e.__cause__.code)
-            elif attempts:
-                # An output tool's own retries running out counts only after a validator failure.
-                terminal = profile.fallback_action(",".join(c.code or "" for c in attempts[-1]))
-            else:
-                raise
         except _RetriesExhausted:
-            terminal = profile.fallback_action(",".join(c.code or "" for c in attempts[-1]))
+            terminal = profile.fallback_action(last_codes())
+        except UnexpectedModelBehavior as e:
+            # Pydantic AI raises this when the model can't end the run: a provider's own failure still fails the turn.
+            if isinstance(e, ModelAPIError):
+                raise
+            terminal = profile.fallback_action(_stop_code(e, veto[0] if veto else None, last_codes))
+        finally:
+            usage[:] = model_usage(messages)
+    return terminal
+
+
+def _stop_code(error: UnexpectedModelBehavior, veto: ModelRetry | None, last_codes: Callable[[], str]) -> str:
+    """The fallback's code for a run the model couldn't end: the real cause, not an older veto."""
+    cause = error.__cause__
+    if isinstance(cause, Refusal):
+        return cause.code
+    if isinstance(error, ContentFilterError):
+        return "content_filter"
+    if isinstance(error, OutputTokenLimitExceeded):
+        return "output_token_limit"
+    if veto is not None and cause is veto:  # the run stopped right after a validator veto
+        return last_codes()
+    return "output_retries"  # plain text, or arguments no final action accepts, until the retries ran out
+
+
+def model_usage(messages: list[ModelMessage]) -> list[ModelUsage]:
+    """The usage of the responses in `messages`, one entry per model."""
     by_model: dict[str, RequestUsage] = {}
     for m in messages:
         if isinstance(m, ModelResponse):
             by_model.setdefault(m.model_name or "unknown", RequestUsage()).incr(m.usage)
-    usage = [
+    return [
         ModelUsage(
             # The SDK only accepts names matching its pattern; any model name must not fail a finished turn.
             model=re.sub(r"[^A-Za-z0-9._:/@-]", "_", model_name).lstrip("._:/@-")[:100] or "unknown",
@@ -132,4 +172,3 @@ async def run_plan[DepsT: EngineDeps](
         )
         for model_name, u in by_model.items()
     ]
-    return terminal, usage

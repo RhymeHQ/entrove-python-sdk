@@ -3,6 +3,7 @@ import dataclasses
 import re
 
 import pytest
+from pydantic_ai.exceptions import ContentFilterError
 from pydantic_ai.models.function import FunctionModel
 
 from entrove import ModelUsage, StepRef, ToolCall
@@ -20,7 +21,8 @@ def _turn(flow, deps, model, profile):
 def test_a_turn_runs_the_fetched_workflow_to_a_validated_final_action(flow, deps, profile, scripted):
     entrove = AsyncFakeEntrove(workflows={"intent-1": flow})
     workflow = asyncio.run(entrove.get_workflow("intent-1", tools=profile.registry.manifest()))
-    model, offered = scripted(("lookup", {"ref": "a"}), OK)
+    # A tool asked for beside the passing final action doesn't run.
+    model, offered = scripted(("lookup", {"ref": "a"}), [OK, ("send", {"to": "ok"})])
 
     result = _turn(workflow, deps, model, profile)
 
@@ -49,8 +51,26 @@ def test_a_turn_runs_the_fetched_workflow_to_a_validated_final_action(flow, deps
         # A tool's Refusal ends the turn with its code once the tool's two retries run out.
         ((("send", {"to": "no"}),), ("hand_off", {"reason": "not_allowed"}), 3, 0),
         ((("lookup", {"ref": "a"}),), ("hand_off", {"reason": "step_cap"}), 5, 0),
+        # Two failing final actions in one response are one try, and its vetoes count once.
+        (([REFUND, REFUND],), ("hand_off", {"reason": "refund:promised"}), 3, 3),
+        # Plain text, or arguments no final action accepts, until the retries run out.
+        (("I can help with that.",), ("hand_off", {"reason": "output_retries"}), 3, 0),
+        ((("reply", {"nope": 1}),), ("hand_off", {"reason": "output_retries"}), 3, 0),
+        # A stop after a veto is reported as its real cause, not as the veto.
+        ((REFUND, "I can help."), ("hand_off", {"reason": "output_retries"}), 3, 1),
+        ((REFUND, ContentFilterError("filtered")), ("hand_off", {"reason": "content_filter"}), 2, 1),
     ],
-    ids=["validator_retry_passes", "validator_retries_exhausted", "refusal", "step_cap"],
+    ids=[
+        "validator_retry_passes",
+        "validator_retries_exhausted",
+        "refusal",
+        "step_cap",
+        "two_vetoes_in_one_response",
+        "plain_text",
+        "bad_arguments",
+        "text_after_a_veto",
+        "content_filter_after_a_veto",
+    ],
 )
 def test_the_validator_retries_and_the_fallbacks(flow, deps, profile, scripted, calls, terminal, requests, vetoes):
     model, offered = scripted(*calls)
@@ -119,6 +139,21 @@ def test_a_failure_is_recorded_without_its_message_and_raised(flow, deps, profil
     assert isinstance(frames, list)  # as file:line:function, innermost last
     assert re.fullmatch(r"test_harness\.py:\d+:(boom|commit)", str(frames[-1]))
     assert "text from the unit" not in repr(activity)
+    assert activity.usage  # the tokens the failed turn spent
+
+
+def test_a_record_failure_after_commit_is_raised_as_it_is_never_as_a_failed_turn(flow, deps, profile, scripted):
+    recorded = []
+
+    async def record(deps, result):
+        recorded.append(result.activity.status)
+        raise RuntimeError("store down")
+
+    with pytest.raises(RuntimeError):
+        _turn(flow, deps, scripted(OK)[0], dataclasses.replace(profile, record=record))
+
+    # The writes were committed: the turn is recorded once, as done, never re-recorded as failed.
+    assert recorded == ["done"] and deps.calls == ["enforce", "commit"]
 
 
 def test_usage_names_a_model_whose_name_the_sdk_would_reject(flow, deps, profile, scripted):
