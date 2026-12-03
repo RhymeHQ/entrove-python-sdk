@@ -5,17 +5,29 @@ from __future__ import annotations
 import logging
 import re
 from collections.abc import Callable
-from dataclasses import dataclass, field
+from dataclasses import dataclass
 from typing import Any
 from urllib.parse import quote, unquote, unquote_plus
 
 from pydantic import ValidationError
 
+from .._exceptions import EntroveError
 from ..types import Activity
 from ._pii import holds_unmaskable_pii, redact_text
-from ._redactor import RedactionRefused, RedactionUnavailable, Redactor
 
 logger = logging.getLogger("entrove.redaction")
+
+
+class RedactionRefused(EntroveError):
+    """An id field holds PII that can't be masked without breaking the id, so the activity must not be sent.
+
+    `field` is the field's API path, such as `request.id`. Neither it nor the message includes the value.
+    """
+
+    def __init__(self, field: str) -> None:
+        super().__init__(f"{field} contains personal data that can't be masked")
+        self.field = field
+
 
 # Agent-forge's limit on a URL; a redacted one over it is sent as its scheme and host alone.
 URL_LIMIT = 2048
@@ -65,7 +77,8 @@ def _cut(text: str, limit: int | None, *, precut: bool = False) -> str:
     return text[:end] + "…"
 
 
-# Free text only a redactor can make safe, such as a customer's own words; patterns alone leave names in it.
+# Free text, such as a customer's own words: patterns and rules mask what they can, but names in it can't be caught by
+# rule.
 FREE_TEXT = ("requester", "ask", "output", "input_text")
 
 type _Path = tuple[str | int, ...]
@@ -83,8 +96,7 @@ class TextSlot:
 def text_slots(data: dict[str, Any]) -> list[TextSlot]:
     """Every redactable string in `data` (an activity dumped by field name), in a fixed order.
 
-    The one list both the patterns and the redactor go over, and that the limits are applied from. A new text field
-    is one more entry here. A URL slot (`request.url`, a reference's `url`) is redacted in its path segments, query
+    The one list redaction goes over and the limits are applied from. A new text field is one more entry here. A URL slot (`request.url`, a reference's `url`) is redacted in its path segments, query
     keys and values, and fragment.
     """
     slots = [
@@ -237,83 +249,38 @@ def _refused_field(data: dict[str, Any]) -> str | None:
     return None
 
 
-@dataclass
-class ActivityText:
-    """An activity taken apart for redaction: its fields, its text slots and their pattern-redacted text.
-
-    `texts` are what the redactor sees: one per slot, except a URL slot, which has one per query value and fragment.
-    """
-
-    data: dict[str, Any]
-    slots: list[TextSlot]
-    texts: list[str]
-    # Per slot: its texts, its rebuild, and whether it was cut before it was redacted.
-    _rebuilds: list[tuple[int, int, _Rebuild, bool]] = field(default_factory=list)
-
-    @classmethod
-    def of(cls, activity: Activity) -> ActivityText:
-        """Raises `RedactionRefused` if an id field holds PII."""
-        # By field name and unset fields left out, so `build` sets exactly the fields the activity set.
-        data = activity.model_dump(by_alias=False, exclude_unset=True)
-        # Before anything is logged, since the external id itself may be what holds the PII.
-        if (refused := _refused_field(data)) is not None:
-            raise RedactionRefused(refused)
-        _metadata_keys_redacted(data)
-        slots = text_slots(data)
-        texts: list[str] = []
-        rebuilds: list[tuple[int, int, _Rebuild, bool]] = []
-        for slot in slots:
-            value = _get(data, slot.path)
-            precut = slot.limit is not None and len(value) > slot.limit + _SLACK
-            if precut and slot.limit is not None:
-                value = value[: slot.limit + _SLACK]
-            parts, rebuild = _url(value) if slot.path[-1] == "url" else _plain(value)
-            rebuilds.append((len(texts), len(parts), rebuild, precut))
-            texts += [redact_text(part).text for part in parts]
-        return cls(data, slots, texts, rebuilds)
-
-    def build(self) -> Activity:
-        """The activity with each slot's text cut to its limit."""
-        data = self.data
-        for slot, (start, count, rebuild, precut) in zip(self.slots, self._rebuilds, strict=True):
-            _set(data, slot.path, _cut(rebuild(self.texts[start : start + count]), slot.limit, precut=precut))
-        try:
-            return Activity.model_validate(data)
-        except ValidationError:
-            # Pydantic's message quotes the value, which may be text that was never redacted.
-            raise RedactionUnavailable("PII redaction is unavailable: the redacted activity is invalid") from None
+def _redacted(value: str, slot: TextSlot) -> str:
+    """`value` with PII masked, cut to the slot's limit. Text far over the limit is cut before it is redacted too."""
+    precut = slot.limit is not None and len(value) > slot.limit + _SLACK
+    if precut and slot.limit is not None:
+        value = value[: slot.limit + _SLACK]
+    parts, rebuild = _url(value) if slot.path[-1] == "url" else _plain(value)
+    return _cut(rebuild([redact_text(part).text for part in parts]), slot.limit, precut=precut)
 
 
-def _masked(texts: list[str], redactor: Redactor) -> list[str]:
-    """`texts` through the redactor; any failure, or the wrong number of texts back, is `RedactionUnavailable`."""
-    try:
-        masked = redactor(texts)
-    except RedactionUnavailable:
-        raise
-    except Exception as e:
-        raise RedactionUnavailable(f"PII redaction is unavailable: the redactor raised {type(e).__name__}") from None
-    if not isinstance(masked, list) or len(masked) != len(texts):
-        raise RedactionUnavailable("PII redaction is unavailable: the redactor returned the wrong number of texts")
-    return masked
-
-
-def redact_activity(activity: Activity, *, redactor: Redactor | None = None) -> Activity:
+def redact_activity(activity: Activity) -> Activity:
     """A copy of `activity` that is safe to send: PII masked in every free-text field, then cut to the server's limits.
 
     Redacted: the text fields (`requester`, `ask`, `summary`, `outcome`, `escalation_reason`, `output`,
     `input_text`), each reference's `system` and `ref`, the path, query and fragment of `request.url` and each
-    reference's `url` (userinfo is dropped), and every key and string in `metadata`. Patterns and rules run first,
-    then `redactor`, if given, in one call over every non-empty text. Only fields already set are touched, so an unset
-    field stays unset rather than becoming an explicit null, which the API would read as "clear it".
+    reference's `url` (userinfo is dropped), and every key and string in `metadata`, by regex patterns and rule-based
+    detectors. Only fields already set are touched, so an unset field stays unset rather than becoming an explicit
+    null, which the API would read as "clear it".
 
     Raises `RedactionRefused` if an id field (`externalId`, `request.id`, workflow and step ids, tool names, usage
     models) holds an email, phone, card or IBAN number or a national id, or a key (`intent`, workflow and step keys)
-    holds PII of any kind; a UUID is never refused. Raises `RedactionUnavailable` if the redactor fails. Neither error
-    includes the text. To redact in an async agent, run it in a thread:
-    `await asyncio.to_thread(redact_activity, activity, redactor=redactor)`.
+    holds PII of any kind; a UUID is never refused. The error never includes the value.
     """
-    item = ActivityText.of(activity)
-    if redactor and (todo := [i for i, text in enumerate(item.texts) if text]):
-        for i, text in zip(todo, _masked([item.texts[i] for i in todo], redactor), strict=True):
-            item.texts[i] = text
-    return item.build()
+    # By field name and unset fields left out, so validation sets exactly the fields the activity set.
+    data = activity.model_dump(by_alias=False, exclude_unset=True)
+    # Before anything is logged, since the external id itself may be what holds the PII.
+    if (refused := _refused_field(data)) is not None:
+        raise RedactionRefused(refused)
+    _metadata_keys_redacted(data)
+    for slot in text_slots(data):
+        _set(data, slot.path, _redacted(_get(data, slot.path), slot))
+    try:
+        return Activity.model_validate(data)
+    except ValidationError:
+        # Pydantic's message quotes the value; this one never does.
+        raise ValueError("the redacted activity is invalid") from None

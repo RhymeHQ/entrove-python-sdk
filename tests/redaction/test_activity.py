@@ -1,4 +1,4 @@
-"""`redact_activity`: patterns, rules, then the redactor over every text slot, cut to the limits; ids with PII refused."""
+"""`redact_activity`: patterns and rules over every text slot, cut to the limits; ids with PII refused."""
 
 from __future__ import annotations
 
@@ -9,18 +9,13 @@ from typing import Any
 import pytest
 
 from entrove import Activity, ActivityRequest, EntroveError, ModelUsage, Reference, StepRef, ToolCall, WorkflowRef
-from entrove.redaction import RedactionRefused, RedactionUnavailable, redact_activity
+from entrove.redaction import RedactionRefused, redact_activity
 
 EMAIL = "jane.doe@example.com"
 
 
 def _activity(**fields: Any) -> Activity:
     return Activity(external_id="a0", status="done", **fields)
-
-
-def _names(texts: list[str]) -> list[str]:
-    """Stands in for a context redactor such as `SpacyRedactor`."""
-    return [t.replace("Jane Doe", "[name]") for t in texts]
 
 
 def test_pii_is_masked_in_every_free_text_field():
@@ -134,64 +129,6 @@ def test_metadata_keys_are_redacted_and_a_collision_keeps_the_first(caplog):
     assert "jane" not in caplog.text and "v1" not in caplog.text
 
 
-def test_patterns_and_rules_run_first_then_the_redactor_then_the_cut():
-    calls: list[list[str]] = []
-
-    def redactor(texts: list[str]) -> list[str]:
-        calls.append(list(texts))
-        return _names(texts)
-
-    clean = redact_activity(
-        _activity(
-            requester=f"Jane Doe <{EMAIL}>",
-            ask="",
-            output="Sent to Jane Doe at 12 Rue de Rivoli, born 1 April 1990. " + "x" * 4000,
-            request=ActivityRequest(source="zendesk", id="1", url="https://x.example/t?name=Jane+Doe#Jane%20Doe"),
-        ),
-        redactor=redactor,
-    )
-
-    # One call over every non-empty text, the URL's path, query and fragment included, already pattern-redacted.
-    assert calls == [
-        [
-            "Jane Doe <[email]>",
-            "Sent to Jane Doe at [address], born [dob]. " + "x" * 4000,
-            "t",
-            "name",
-            "Jane Doe",
-            "Jane Doe",
-        ]
-    ]
-    assert (clean.requester, clean.ask) == ("[name] <[email]>", "")
-    assert clean.output is not None and clean.output.startswith("Sent to [name] at [address], born [dob]. xxx")
-    assert len(clean.output) == 4000 and clean.output.endswith("…")
-    assert clean.request is not None and clean.request.url == "https://x.example/t?name=%5Bname%5D#%5Bname%5D"
-
-
-def _raise(err: Exception) -> Any:
-    def redactor(texts: list[str]) -> list[str]:
-        raise err
-
-    return redactor
-
-
-@pytest.mark.parametrize(
-    ("redactor", "message"),
-    [
-        (_raise(RedactionUnavailable("NER failed")), "NER failed"),
-        (_raise(TimeoutError("Jane Doe")), "PII redaction is unavailable: the redactor raised TimeoutError"),
-        (lambda texts: [], "PII redaction is unavailable: the redactor returned the wrong number of texts"),
-    ],
-    ids=["unavailable", "any-error", "wrong-length"],
-)
-def test_a_failed_redactor_raises_unavailable_without_the_text(redactor, message):
-    with pytest.raises(RedactionUnavailable) as caught:
-        redact_activity(_activity(output="Hi Jane Doe"), redactor=redactor)
-
-    assert isinstance(caught.value, EntroveError)
-    assert str(caught.value) == message
-
-
 @pytest.mark.parametrize(
     ("fields", "field"),
     [
@@ -225,9 +162,9 @@ def test_an_id_with_pii_is_refused_without_its_value(caplog, fields, field):
     )
 
     with caplog.at_level(logging.DEBUG), pytest.raises(RedactionRefused) as caught:
-        redact_activity(activity, redactor=_names)
+        redact_activity(activity)
 
-    assert caught.value.field == field
+    assert isinstance(caught.value, EntroveError) and caught.value.field == field
     assert str(caught.value) == f"{field} contains personal data that can't be masked"
     for value in ["jane", "7700", "DE89", "123-45", "AB123456C", "GCSYN", "4111"]:
         assert value not in repr(caught.value.args) and value not in caplog.text

@@ -126,7 +126,7 @@ A server without `input_text` ignores it with an `unknown_field` warning.
 
 ### Redacting PII before sending
 
-`entrove.redaction` redacts on the agent's side, before anything is sent. It is a few plain functions, which you call on what you send, at the one place your agent sends it: `redact_activity` on each activity before you post it, and `redact_text` on a `search_intents` summary. The clients don't redact for you.
+`entrove.redaction` redacts on the agent's side, before anything is sent, with regex patterns and rule-based detectors. It is a few plain functions, which you call on what you send, at the one place your agent sends it: `redact_activity` on each activity before you post it, and `redact_text` on a `search_intents` summary. The clients don't redact for you.
 
 ```python
 from entrove.redaction import RedactionRefused, redact_activity, redact_text
@@ -147,45 +147,9 @@ intents = client.search_intents(redact_text("Gift card not received for jane@exa
   - `[id]`: US SSNs, UK National Insurance numbers, French NIRs (key-checked, Corsica included), Italian codici fiscali and Spanish NIFs and NIEs (check characters verified), and passport numbers only after "passport", "Reisepass", "passeport", "pasaporte" or "passaporto". Other national ids aren't caught.
   - `[address]`: a house number next to a street word (`221B Baker Street`, `12 rue de Rivoli`, `Hauptstraße 5`, `Calle Mayor 5`, `Via Roma 10`), with the postcode and town right after it; UK postcodes; US ZIP codes after a state code (`IL 62704`); and 4–5 digit postcodes after "postcode", "zip", "PLZ", "CP", "CAP" or "code postal". "Street Fighter", "via email" and "the main road" are kept: a street needs its number. Drive, Way, Close, Court and Place also need "at", "to" or "address" before them, or a postcode after. A street without a number, or a town on its own, isn't caught.
   - `[code]`: PINs, one-time and verification codes, vouchers, gift card and redemption codes, and passwords after their keyword ("code", "PIN", "OTP", "voucher", "gift card", "password", "Gutscheincode", "mot de passe", "código", "codice", ...): 4–32 letters and digits, which may be grouped (`ABCD-EFGH-JKLM`, `482 910`). Right after the keyword, the value needs a digit in it or capitals; up to six words after it in the same sentence ("The card code printed below is GCSYN-7Q4F-9K2M-X3PL", "your PIN for the new card is 4821"), it needs a digit or capitals grouped by dashes, so "the gift card code is valid" keeps "valid". Without a keyword, a gift card code's shape is enough: three or more dash-separated groups of 3–6 letters and digits, with digits in two groups and letters in two (`AB12-CD34-EF56`); dates, UUIDs, versions and order ids such as `ORD-889214` and `ORD-2026-000123` are kept. Error, status, area, zip and promo codes, code reviews, amounts ("1000 EUR") and the number right after "order", "ticket" or "invoice" are kept too, and so is a long number with no keyword before it, such as a 16-digit order number that fails the Luhn check. `[code]` is the SDK's own placeholder: Entrove's rules never match a placeholder, so it passes through. Ids aren't checked for codes, so an id shaped like one is sent.
-- **Then a redactor, if you pass one** (`redact_activity(activity, redactor=...)`), for what rules miss, above all names. A `Redactor` is any function from a list of texts to the same number of masked texts, such as a `SpacyRedactor`. It is called once with every non-empty text, after the patterns and rules, and text over the server's limit is cut to fit only after both, ending in `…`, never inside a placeholder. Text more than 64 characters over its limit is cut to that before redaction too, and then loses its last 64 characters as well, so PII split by that first cut isn't sent. Without one, only patterns and rules run. `redact_text` runs the patterns and rules only; for a summary, pass its `.text` through your redactor too (`redactor([text])[0]`). A `Redacted` result's `kinds` names what was found, such as `{"email", "dob"}`.
-- **If the redactor fails** (it raises, or returns the wrong number of texts), `redact_activity` raises `RedactionUnavailable` (an `EntroveError`), whose message never includes the text. Nothing is dropped silently: you decide whether to skip the activity, retry, or send it without its free text.
-- **In an async agent,** run it in a worker thread, so the event loop never blocks on a model: `clean = await asyncio.to_thread(redact_activity, activity, redactor=ner)`.
-- **Entrove redacts what it receives too,** as the fail-safe, for what you missed, such as addresses, dates of birth and ids written in an unusual form. A `pii_redacted` warning on a result means it found something; its message may quote what it found, so don't log it as given. When Entrove's DLP is down it refuses writes with `503 redaction_unavailable`, which the client retries as usual.
-
-#### Names with spaCy
-
-`SpacyRedactor` is a `Redactor` that masks person names with a spaCy NER model, locally, in your agent's process: no API key, no network, no cloud project. Install the extra, which adds spaCy (`>=3.8.10,<3.9`, for Python 3.12 to 3.14):
-
-```bash
-pip install 'entrove-sdk[ner]'
-```
-
-spaCy models aren't on PyPI; each is a wheel on spaCy's GitHub releases. We recommend the multilingual `xx_ent_wiki_sm`, which the SDK is tested with; for English-only text, `en_core_web_sm` is the alternative. Pin the wheel, so the model can't change under you. Both are version 3.8.0, for spaCy 3.8:
-
-```bash
-# uv: a direct reference in your dependencies, which uv locks like any package
-uv add 'xx_ent_wiki_sm @ https://github.com/explosion/spacy-models/releases/download/xx_ent_wiki_sm-3.8.0/xx_ent_wiki_sm-3.8.0-py3-none-any.whl'
-# pip
-pip install 'xx_ent_wiki_sm @ https://github.com/explosion/spacy-models/releases/download/xx_ent_wiki_sm-3.8.0/xx_ent_wiki_sm-3.8.0-py3-none-any.whl'
-# or let spaCy pick the version for your spaCy
-python -m spacy download xx_ent_wiki_sm
-```
-
-For English, use `en_core_web_sm @ https://github.com/explosion/spacy-models/releases/download/en_core_web_sm-3.8.0/en_core_web_sm-3.8.0-py3-none-any.whl` the same way.
-
-```python
-from entrove.redaction import SpacyRedactor, redact_activity
-
-ner = SpacyRedactor("xx_ent_wiki_sm").load()  # at startup: raises RedactionUnavailable if the model is missing
-
-client.post_activity(redact_activity(activity, redactor=ner))  # "Hi Jane Doe, ..." is sent as "Hi [name], ..."
-```
-
-- **`model`:** a model's package name (or path), loaded with `spacy.load` on the first call, once; or a `Language` you have already loaded. Components NER doesn't need (tagger, parser, lemmatizer, ...) are skipped. All the texts of a call go through one `nlp.pipe` call. It's thread-safe, so `asyncio.to_thread` can run it.
-- **Startup check:** `load()` loads the model now, and does nothing if it's loaded already. If the model isn't installed or won't load, it raises `RedactionUnavailable` with the model's name and how to install it, so you can exit at startup rather than find out on every activity. Without `load()`, the first call finds out and raises it. If spaCy itself isn't installed, constructing it raises `ImportError` naming `entrove-sdk[ner]`.
-- **What's masked:** by default only person names: `PERSON` (English models) and `PER` (`xx_ent_wiki_sm`) become `[name]`, Entrove's own placeholder. A run of names, such as `[name] [name]`, becomes one `[name]`. Placeholders already in the text are kept: an entity that overlaps one is left alone.
-- **`labels`:** to mask more, map more entity labels to placeholder words, such as `labels={"PERSON": "name", "PER": "name", "LOC": "address"}`. Locations, organisations and dates aren't masked by default: their labels cover countries, companies and any date, and masking them would wreck the text.
-- **What it misses:** a small model misses some names, especially single first names, lowercase names and names in languages it wasn't trained on, and now and then tags a word that isn't a name. Entrove's own redaction remains the fail-safe.
+- **Then the cut:** text over the server's limit is cut to fit after redaction, ending in `…`, never inside a placeholder. Text more than 64 characters over its limit is cut to that before redaction too, and then loses its last 64 characters as well, so PII split by that first cut isn't sent. `redact_text` runs the same patterns and rules on one string, without a cut. A `Redacted` result's `kinds` names what was found, such as `{"email", "dob"}`.
+- **Names aren't masked.** No rule can tell a name from other words, and the SDK has no pluggable redactor or NER model: redaction is regex patterns and rule-based detectors only.
+- **Entrove redacts what it receives too,** as the fail-safe, for what you missed, such as names, addresses, dates of birth and ids written in an unusual form. A `pii_redacted` warning on a result means it found something; its message may quote what it found, so don't log it as given. When Entrove's DLP is down it refuses writes with `503 redaction_unavailable`, which the client retries as usual.
 
 ### Batching
 
