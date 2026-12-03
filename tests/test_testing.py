@@ -141,6 +141,15 @@ def _turn(handle, fake, block):
         assert fake.claim_activity("t1", lease_seconds=300).result == "claimed"  # another worker takes over
         with pytest.raises(ClaimLost):
             handle.renew()
+    elif block == "finish-rejected":
+        fake.result = ActivityBatchResult(
+            request_id="req_x",
+            counts=BatchCounts(received=1, created=0, updated=0, stale=0, rejected=1),
+            results=[
+                ActivityResult(index=0, external_id="t1", result="rejected", error=ItemError(code="invalid_field"))
+            ],
+        )
+        assert not handle.finish({"status": "done"}).ok
     elif block == "return-and-the-release-fails":
         fake.error = InternalServerError("boom", status_code=500)
     elif block.startswith("raise"):
@@ -161,6 +170,7 @@ def _turn(handle, fake, block):
         (None, timedelta(0), "claimed", "release", [], True),
         (None, timedelta(0), "claimed", "lost", [], False),
         (None, timedelta(0), "claimed", "return-and-the-release-fails", [], False),
+        (None, timedelta(0), "claimed", "finish-rejected", ["done", "failed"], False),
     ],
     ids=[
         "new",
@@ -172,6 +182,7 @@ def _turn(handle, fake, block):
         "explicit-release",
         "lost",
         "release-fails",
+        "finish-rejected",
     ],
 )
 def test_fake_claim_exit_marks_raised_turns_failed_and_releases_unfinished_ones(
@@ -192,7 +203,7 @@ def test_fake_claim_exit_marks_raised_turns_failed_and_releases_unfinished_ones(
     if before is None:  # the claim created the activity, so it keeps the ticket
         assert (fake.get_activity("t1").model_extra or {})["request"] == TICKET
     assert [p["status"] for p in fake.posted[seen:]] == posts
-    if posts == ["failed"]:
+    if posts[-1:] == ["failed"]:
         mode = handle.activity.mode  # the stored mode
         assert fake.posted[-1] == {"externalId": "t1", "status": "failed", "mode": mode, "request": TICKET}
     # One release at most, under the claim's own token; then another worker can claim the turn at once.

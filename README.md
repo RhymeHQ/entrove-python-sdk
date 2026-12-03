@@ -146,7 +146,8 @@ with client.claim("zendesk:4822:1", lease_seconds=300) as claim:  # a lease long
 - **`claim.renew()`** claims the turn again, atomically, restarting the lease during a long turn. If another worker has taken it over meanwhile, it raises `ClaimLost`: stop the turn there. Call it before any write outside Entrove, such as replying to the customer, so a turn whose lease ran out never writes twice.
 - **`claim.release()`** hands the turn back without finishing it: the lease ends now, the activity stays `pending`, and the next worker can claim it at once. It returns a `ClaimRelease`, and the handle is then done: `finish()`, `renew()` and a second `release()` raise `RuntimeError`, and leaving the block posts nothing.
 - **If the block raises**, leaving it posts `failed` for the turn, which records the failure, and the next worker can claim it at once instead of waiting out the lease. The block's exception still propagates; if posting `failed` also fails, that error is only logged, by type, on the `entrove` logger.
-- **If the block returns without finishing**, leaving it releases the claim, as `release()` does. If the release fails, that error is only logged, by type, on the `entrove` logger, and the turn waits out its lease.
+- **If the block returns after a `finish()` the server rejected**, leaving it posts `failed`, since the turn ran but went unrecorded.
+- **If the block returns without trying to finish**, leaving it releases the claim, as `release()` does. If the release fails, that error is only logged, by type, on the `entrove` logger, and the turn waits out its lease.
 - **After `ClaimLost`** leaving the block posts and releases nothing, since the turn is now another worker's.
 - **`claim.activity`** is the activity after the last claim or renewal, the same as `get_activity` returns.
 

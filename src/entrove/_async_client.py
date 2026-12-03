@@ -196,8 +196,9 @@ class AsyncEntrove(BaseClient):
         """Claim the turn for the `async with` block; see `AsyncClaim`.
 
         Run the turn only if the handle is `ok`, and end it with `finish()`, or with `release()` to hand it back. If the
-        block raises in a turn it claimed, exit posts `failed`; if it returns without finishing or releasing, exit
-        releases the claim. Either way the next worker can claim the turn at once. `request` is sent with the claim and
+        block raises in a turn it claimed, or returns after a `finish()` the server rejected, exit posts `failed`; if it
+        returns without trying to finish or release, exit releases the claim. Either way the next worker can claim the
+        turn at once. `request` is sent with the claim and
         with that `failed` post, so both can be traced to the ticket.
         """
         return aclaim_context(self, external_id, lease_seconds, mode, occurred_at, request)

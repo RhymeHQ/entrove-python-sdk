@@ -49,6 +49,8 @@ class _ClaimHandle:
         chosen = claim.activity.mode if claim.activity.mode is not None else mode
         self._mode = None if chosen is None else str(chosen)
         self._finished = False
+        # A `finish()` the server rejected: the turn ran but went unrecorded, so exit posts `failed`, not a release.
+        self._finish_rejected = False
         self._released = False
         # The ticket, in API names, for the exit's `failed` post; `finish()` posts the caller's own activity instead.
         self._ticket = None if request is None else request.to_api()
@@ -119,8 +121,9 @@ class _ClaimHandle:
         return item
 
     def _after_finish(self, result: ActivityResult) -> ActivityResult:
-        # A rejected final post leaves the turn unrecorded, so exit still marks it `failed` or releases it.
+        # A rejected final post leaves the turn unrecorded, so exit still marks it `failed`.
         self._finished = result.ok
+        self._finish_rejected = not result.ok
         return result
 
     def _held(self) -> bool:
@@ -207,8 +210,10 @@ def claim_context(
             except Exception as post_err:
                 _log_masked("mark failed", post_err)
         raise
-    # Returned without finishing: hand the turn back untouched.
-    if handle._held():
+    if handle._held() and handle._finish_rejected:
+        client.post_activity(handle._status_item("failed"))
+    # Returned without trying to finish: hand the turn back untouched.
+    elif handle._held():
         try:
             handle.release()
         except Exception as release_err:
@@ -241,8 +246,10 @@ async def aclaim_context(
             except Exception as post_err:
                 _log_masked("mark failed", post_err)
         raise
-    # Returned without finishing: hand the turn back untouched.
-    if handle._held():
+    if handle._held() and handle._finish_rejected:
+        await client.post_activity(handle._status_item("failed"))
+    # Returned without trying to finish: hand the turn back untouched.
+    elif handle._held():
         try:
             await handle.release()
         except Exception as release_err:
