@@ -175,6 +175,57 @@ Without `claim_token=`, each `claim_activity` call generates its own token and r
 
 `release_claim(external_id, claim_token=token)` ends the lease held under `token` without finishing the turn. It returns a `ClaimRelease` whose `result` is `released` (the lease has ended; the activity stays `pending` and can be claimed at once), `not_held` (another token holds the lease, there is no live claim, or the activity is `failed`) or `finished` (the activity is `done`, `handed_over` or `no_action`). An id nothing was posted or claimed under raises `NotFoundError`.
 
+### Tool calls
+
+`tools` and `model_calls` let the Evaluator draw a turn as a waterfall: one bar per tool call or model request, placed by when it started and sized by how long it took, grouped by workflow step. `ToolTrace` times them for you on a monotonic clock, as offsets from the turn's start, so send `trace.started_at` as `occurred_at` (the start of the turn) and keep `duration_ms` for the whole turn:
+
+```python
+import asyncio
+
+from entrove import Activity, ActivityRequest, ToolTrace
+
+
+async def get_order(order_id: str) -> dict:
+    return {"id": order_id}
+
+
+async def get_customer(order_id: str) -> dict:
+    return {"order": order_id}
+
+
+async def turn() -> Activity:
+    trace = ToolTrace()  # pass started_at= to count from when you picked up the ticket
+
+    async def traced(name: str, call):
+        async with trace.call(name, step="find-order"):  # an exception inside records ok=False and propagates
+            return await call
+
+    with trace.model_call("claude-sonnet-4-6", step="find-order") as span:
+        span.input_tokens, span.output_tokens = 1200, 80  # from the model's response
+    await asyncio.gather(traced("get_order", get_order("A1")), traced("get_customer", get_customer("A1")))
+
+    return Activity(
+        external_id="zendesk:4821:3",
+        status="done",
+        request=ActivityRequest(source="zendesk", id="4821"),
+        occurred_at=trace.started_at,
+        duration_ms=trace.elapsed_ms(),
+        tools=trace.calls,
+        model_calls=trace.model_calls,
+    )
+
+
+client.post_activity(await turn())
+```
+
+- The two lookups ran together, so they show as overlapping bars. Each list is in the order calls started, keeps the first 500 (as many as an activity takes) and warns past that.
+- A tool call or model request can have an `id`, and a call made inside another (a tool that runs a sub-agent) names it as `parent_id`. Ids are unique across `tools` and `model_calls`.
+- `model_calls` carries each request's timing and tokens; `usage` stays the per-model totals.
+- Send only timing, keys and token counts: never tool arguments, results, prompts or error messages.
+- Calls without `offset_ms` are drawn end to end in list order.
+
+**Don't send `offset_ms`, `step`, `id`, `parent_id` or `model_calls` until the Entrove server accepts them.** Its `tools` items are strict, so a server without them rejects the activity (`invalid_field`) instead of ignoring the keys.
+
 ### Batching
 
 `post_activities` takes up to 100 activities per call. To send more, use `post_all`. It posts them in order, in batches of up to 100:
@@ -405,8 +456,13 @@ await handle(AsyncEntrove(), "zendesk:4822:1", "My gift card never arrived.", mo
 | `record(deps, result)` | Async. Completes `result.activity` and stores or sends it. It also runs for a turn that failed before `commit` returned, with the activity `failed`. |
 | `fallback_action(code)` | The final action when the run can't end on its own. `code` is `step_cap`, a `Refusal`'s code, the last rejected response's failed checks' codes joined by commas, `output_retries` (the model kept replying in plain text or with arguments no final action accepts), `content_filter`, `output_token_limit`, or the reason `stop_turn` was given. |
 | `usage_limits` | Pydantic AI `UsageLimits` for the loop. Reaching them ends the turn as `fallback_action("step_cap")`. |
+| `summary_model`, `summary_timeout`, `summary_failure_timeout`, `summary_max_tokens` | Optional. A Pydantic AI model that writes the activity's `step_summaries` (see below), within a timeout (20 s by default, 5 s on a failed turn) and an output token cap (1024). Left `None`, no summary is written. |
 
 What the hooks decide beyond the final action (proposals, writes made, skips) is the agent's to keep on its deps. `await traced_step(deps, func, *args)` traces one of the agent's own steps that is not a tool, such as an intake step; to run a registered tool that way, pass `HarnessContext(deps)` as its `ctx`.
+
+**The turn's clock.** The turn starts at `deps.now` if the deps have that (an aware `datetime`, such as when the ticket was picked up), else at the first `traced_step` or at `run_turn`, whichever is first. The engine keeps the turn's clock privately on the deps (an attribute it adds, or by id for deps that take none), so intake steps traced before `run_turn` and the loop's calls share one clock. Each traced call gets an `id` unique in the turn (`t1`, `t2`, ...), and a call traced while another runs is nested under it (`parent_id`). `deps.trace` is in start order: a call is in it from its start and completed when it ends. Besides the agent's `traced_step` calls and the model's tool calls, the engine traces each pass of the final-action checks as `validate` (with the final action's step; each check is a call nested under it, one pass per proposed final action) and the commit hook as `commit` (no step, so it shows as wrap-up; `traced_step` calls inside it nest under it).
+
+**The agent's own model calls.** The loop's model requests are timed for you. A model the agent calls itself, inside `traced_step` or a tool (an intake classifier, a summary, a model-backed tool), shows only as the enclosing call's bar unless you wrap it: `agent.run(prompt, model=traced_model(model))`. Each request then becomes one of the turn's `model_calls`, nested under the call it ran in (`parent_id` is that call's `id`, with its `step`), with its tokens and on the same clock. The current call is held in a context variable while it runs, so concurrent tool calls each parent their own requests, and outside a traced call `traced_model` passes requests through without recording, so it is safe anywhere. Loop and wrapped requests share the 500 cap; `traced_model`'s own frames are left out of `error_frames`. An agent that builds its own activity (such as when intake fails before `run_turn`) gets the model calls recorded so far from `turn_model_calls(deps)`: in start order, at most 500, with `parent_id` dropped where the parent isn't in `deps.trace`'s first 500, and `[]` if nothing started the turn's clock. It doesn't end the turn.
 
 **How a turn runs.** `await run_turn(workflow, deps, external_id=..., profile=profile, model=model)` returns a `TurnResult`: the turn's `activity`, an `Activity` under `external_id`, and `terminal`, the final action it ended on. An invalid `external_id` raises `ValueError` before anything runs.
 
@@ -416,7 +472,9 @@ What the hooks decide beyond the final action (proposals, writes made, skips) is
 4. **After the loop.** `enforce`, then `commit`, then `record`. Once `commit` has returned, the writes are made and nothing makes the turn `failed`: if building its `tools` and `duration_ms` fails, the error is logged by type and the activity recorded without them, and if `record` then raises, its error is logged by type and raised as it is.
 5. **Failure.** Any other exception records the turn as `failed`, with the step it failed at, the usage so far and, in `metadata`, `error_type` and `error_frames` (up to 20 stack frames as `file:line:function`, innermost last: the frames inside pydantic-ai, pydantic, httpx and asyncio are left out except the one that raised, so the agent's own frames stay in; never the message), then raises `TurnFailed` from it, whose `result` is the recorded one.
 
-The engine fills in the activity: `status` and `action` from the final action (`no_action` and no action for a final action the registry doesn't name, which only `enforce` or `fallback_action` can return), `workflow` (`workflow_ref()`), `step` (the workflow step of the most recent stepped call), `tools` (the trace: each call's name, ok and duration, never arguments or errors), `usage` (one `ModelUsage` per model) and `duration_ms`. Its `metadata` gets `vetoes` (the failed checks' codes, without any `:detail`) and `workflow_notes` when there are any. The hooks add the rest, such as `output`, `ask`, `summary`, `mode` and their own `metadata` keys, merged into the engine's. `terminal` holds the model's own text, so the agent decides what of it goes in `output`.
+The engine fills in the activity: `status` and `action` from the final action (`no_action` and no action for a final action the registry doesn't name, which only `enforce` or `fallback_action` can return), `workflow` (`workflow_ref()`), `step` (the workflow step of the most recent stepped call), `occurred_at` (the turn's start), `tools` (the trace in start order: each call's name, ok, workflow `step`, `offset_ms` from the turn's start and `duration_ms`, never arguments or errors), `model_calls` (one per model request: its offset, duration, tokens and the step the turn had reached), `usage` (one `ModelUsage` per model) and `duration_ms` (from the turn's start up to the step summary, if any). As [Tool calls](#tool-calls) says, these timing fields need a server that accepts them. Its `metadata` gets `vetoes` (the failed checks' codes, without any `:detail`) and `workflow_notes` when there are any. The hooks add the rest, such as `output`, `ask`, `summary`, `mode` and their own `metadata` keys, merged into the engine's. `terminal` holds the model's own text, so the agent decides what of it goes in `output`.
+
+**Step summaries.** Opt in with `summary_model`, and after commit the engine asks that model, once per turn, for one or two plain sentences per workflow step the turn visited: what the agent did there and why (`step_summaries`, one `StepSummary(step, text)` per step in visit order, at most 300 characters each). The model sees, per step, the step's workflow description, its calls (name, ok, duration) and that step's slice of the loop's messages and tool results, plus the request. The prompt is the SDK's: it asks for the agent's actions and reasons and never to quote the customer or copy identifiers. The text is still model-written, so the redacting client redacts it before sending, as it does `output`. It runs on failed turns too, but only when the turn visited a workflow step, and with the shorter `summary_failure_timeout` so recording the failure isn't held up. `duration_ms` is the turn up to the summary; the summary is timed separately, so its bars draw past the end of the turn. It's traced as a step-less `summarize_steps` call (wrap-up) with its requests nested under it, and its tokens count toward `usage`. A failure or timeout leaves `summarize_steps` failed and no `step_summaries`; it never fails the turn.
 
 **Tool docstrings.** A tool's docstring and parameter descriptions are what the model reads and what Entrove maps workflow steps against, so write them for the model, as `get_order` above does: one sentence on what it does, then `Returns:` (the format and every outcome value), `Side effects:` (turn state it records, whether it proposes a write sent at commit or ends the turn, or `none`), `Constraints:` (the rules a call must follow, or `none`) and `Args:` (every parameter is required to have a description; for an enum, describe every value with a `oneOf` of `const` and `description`). Don't say when to use the tool: that is the workflow's job. A tool's code checks its declared rules and refuses with `ModelRetry`, or with `Refusal(code, reason)` when running out of retries should end the turn as `fallback_action(code)` rather than fail it. Anything the model must never choose is a plain function, not a tool: every registered tool is in the manifest.
 

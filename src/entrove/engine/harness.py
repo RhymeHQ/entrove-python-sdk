@@ -4,17 +4,27 @@ Nothing runs before the loop: every tool is the loop's to call. An exception any
 interpretation included, is recorded as a failed turn and raised as TurnFailed.
 """
 
+import asyncio
 import logging
-import time
 from collections.abc import Sequence
 
 from pydantic_ai.models import Model
 
-from ..types import Activity, ActivityStatus, MetadataScalar, ModelUsage, StepRef, ToolCall, WorkflowPrompt
-from .loop import final_action_name, run_final_action_checks, run_plan
+from ..types import Activity, ActivityStatus, MetadataScalar, ModelCall, ModelUsage, StepRef, ToolCall, WorkflowPrompt
+from .loop import final_action_name, model_usage, run_final_action_checks, run_plan
 from .plan import ExecutionPlan, interpret
 from .profile import AgentProfile, TurnFailed, TurnResult, error_frames
-from .registry import EngineDeps, HarnessContext, step_reached
+from .registry import (
+    EngineDeps,
+    HarnessContext,
+    _Traced,
+    end_turn,
+    step_reached,
+    turn_model_calls,
+    turn_trace,
+    without_orphans,
+)
+from .summary import summarize, summary_input, visited_steps
 
 logger = logging.getLogger(__name__)
 
@@ -26,28 +36,30 @@ async def run_turn[DepsT: EngineDeps](
 ) -> TurnResult:
     """Run one unit of work through the workflow the caller fetched, with the profile's tools, final-action checks and hooks.
 
-    `external_id` is the activity's; an invalid one raises `ValueError` before the turn starts.
+    `external_id` is the activity's; an invalid one raises `ValueError` before the turn starts. The activity's
+    `occurred_at` is the turn's start: `deps.now` if the deps have it, else the first `traced_step` or this call,
+    whichever came first. Every call's `offset_ms`, the `model_calls` and `duration_ms` count from it.
     """
-    result, started = _start(external_id, workflow), time.monotonic()
+    result = _start(external_id, workflow, deps)
     try:
         plan = interpret(workflow, profile.registry)
         _note(result.activity, "workflow_notes", plan.notes)
     except Exception as e:
-        raise await _failed(e, deps, result, started, profile) from e
-    return await _run(plan, deps, result, started, profile=profile, model=model)
+        raise await _failed(e, deps, result, profile) from e
+    return await _run(plan, deps, result, profile=profile, model=model)
 
 
 async def stop_turn[DepsT: EngineDeps](
     reason: str, deps: DepsT, *, external_id: str, profile: AgentProfile[DepsT]
 ) -> TurnResult:
     """End a unit of work that has no workflow to run (none chosen, or none servable) as `fallback_action(reason)`."""
-    result, started = _start(external_id, None), time.monotonic()
     plan = ExecutionPlan(None, stop_reason=reason)
-    return await _run(plan, deps, result, started, profile=profile, model=None)
+    return await _run(plan, deps, _start(external_id, None, deps), profile=profile, model=None)
 
 
-def _start(external_id: str, workflow: WorkflowPrompt | None) -> TurnResult:
+def _start(external_id: str, workflow: WorkflowPrompt | None, deps: EngineDeps) -> TurnResult:
     activity = Activity(external_id=external_id, status=ActivityStatus.PENDING)
+    turn_trace(deps)  # the turn's clock starts here unless the deps' `now` or a traced_step started it
     if workflow is not None:
         activity.workflow = workflow.workflow_ref()
     return TurnResult(activity)
@@ -57,7 +69,6 @@ async def _run[DepsT: EngineDeps](
     plan: ExecutionPlan,
     deps: DepsT,
     result: TurnResult,
-    started: float,
     *,
     profile: AgentProfile[DepsT],
     model: Model | None,
@@ -90,10 +101,15 @@ async def _run[DepsT: EngineDeps](
         if name := final_action_name(profile, result.terminal):
             activity.action = name
         activity.status = profile.registry.statuses[name] if name else ActivityStatus.NO_ACTION
-        await profile.commit(deps, plan, result)  # the last statement that can fail the turn
+        # Traced as `commit`, with no step: the writes, and any traced calls inside them as its children. The last
+        # statement that can fail the turn.
+        async with _Traced(deps, "commit", None):
+            await profile.commit(deps, plan, result)
     except Exception as e:
-        raise await _failed(e, deps, result, started, profile, usage) from e
-    _finish(activity, deps, started)
+        raise await _failed(e, deps, result, profile, usage) from e
+    duration_ms = turn_trace(deps).elapsed_ms()  # the turn, up to the summary: that is timed on its own
+    await _summarize(deps, activity, profile, profile.summary_timeout)  # never raises
+    _finish(result, deps, duration_ms)
     try:
         await profile.record(deps, result)
     except Exception as e:
@@ -106,7 +122,6 @@ async def _failed[DepsT: EngineDeps](
     error: Exception,
     deps: DepsT,
     result: TurnResult,
-    started: float,
     profile: AgentProfile[DepsT],
     usage: list[ModelUsage] | None = None,
 ) -> TurnFailed:
@@ -122,13 +137,44 @@ async def _failed[DepsT: EngineDeps](
         activity.step = StepRef(key=step)
     _note(activity, "error_type", type(error).__name__)
     _note(activity, "error_frames", error_frames(error))
-    _finish(activity, deps, started)
+    duration_ms = turn_trace(deps).elapsed_ms()
+    await _summarize(deps, activity, profile, profile.summary_failure_timeout)
+    _finish(result, deps, duration_ms)
     try:
         await profile.record(deps, result)
     # The turn's own failure is the one raised; a failure to record it is only logged.
     except Exception as again:
         logger.warning("failed-turn record failed: %s", type(again).__name__)
     return TurnFailed(result)
+
+
+async def _summarize[DepsT: EngineDeps](
+    deps: DepsT, activity: Activity, profile: AgentProfile[DepsT], timeout: float
+) -> None:
+    """Set the activity's `step_summaries` from the profile's `summary_model`, if any; never raises.
+
+    Once per turn, when it visited a workflow step. Traced as `summarize_steps` with no step, its requests nested
+    under it; a failure or timeout leaves that call failed and the activity without summaries.
+    """
+    steps = visited_steps(deps.plan, deps.trace)
+    model = profile.summary_model
+    if model is None or not steps or any(c.name == "summarize_steps" for c in deps.trace):
+        return
+    async with _Traced(deps, "summarize_steps", None) as call:
+        try:
+            assert deps.plan is not None
+            prompt = summary_input(deps.plan, deps.trace, turn_trace(deps).messages, steps)
+            summaries, responses = await asyncio.wait_for(
+                summarize(model, prompt, steps, max_tokens=profile.summary_max_tokens), timeout
+            )
+        except Exception as e:
+            call.ok = False
+            logger.warning("step summary failed: %s", type(e).__name__)
+            return
+    if summaries:
+        activity.step_summaries = summaries
+    if responses:
+        activity.usage = model_usage(list(responses), activity.usage)
 
 
 def _note(activity: Activity, key: str, value: str | Sequence[str]) -> None:
@@ -138,13 +184,31 @@ def _note(activity: Activity, key: str, value: str | Sequence[str]) -> None:
         activity.metadata = {**(activity.metadata or {}), key: note}
 
 
-def _finish(activity: Activity, deps: EngineDeps, started: float) -> None:
-    """Set the activity's tool calls from the trace, and the turn's duration; never raises.
+def _finish(result: TurnResult, deps: EngineDeps, duration_ms: int) -> None:
+    """Set the activity's start, tool calls (in start order), model requests and `duration_ms`; never raises.
 
-    A failure is logged by type and the activity kept without them: it must not fail a turn, nor hide its error.
+    As the server checks them: ids unique across both lists (a repeat loses its id) and every parent among them. A
+    failure is logged by type and the activity kept without them: it must not fail a turn, nor hide its error.
     """
+    activity, clock = result.activity, turn_trace(deps)
     try:
-        tools = [ToolCall.model_validate(c.model_dump(exclude_unset=True)) for c in deps.trace[:MAX_TOOL_CALLS]]
-        activity.tools, activity.duration_ms = tools, int((time.monotonic() - started) * 1000)
+        calls = [ToolCall.model_validate(c.model_dump(exclude_unset=True)) for c in deps.trace[:MAX_TOOL_CALLS]]
+        seen = set[str | None]()
+
+        def unique[CallT: (ToolCall, ModelCall)](c: CallT) -> CallT:
+            if c.id is not None and c.id in seen:
+                return type(c)(**c.model_dump(exclude={"id"}, exclude_unset=True))
+            seen.add(c.id)
+            return c
+
+        calls, model_calls = [unique(c) for c in calls], [unique(m) for m in turn_model_calls(deps)]
+        ids = {c.id for c in [*calls, *model_calls]}
+        calls, model_calls = without_orphans(calls, ids), without_orphans(model_calls, ids)
+        activity.occurred_at, activity.duration_ms = clock.started_at, duration_ms
+        activity.tools = calls
+        if model_calls:
+            activity.model_calls = model_calls
     except Exception as e:
         logger.warning("turn timing failed: %s", type(e).__name__)
+    finally:
+        end_turn(deps)

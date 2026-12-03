@@ -1,7 +1,5 @@
 """The agentic loop: a Pydantic AI agent that follows one execution plan using a profile's tools and final-action checks."""
 
-import re
-import time
 from collections.abc import Callable
 from typing import Any
 
@@ -23,9 +21,10 @@ from pydantic_ai.models import Model
 from pydantic_ai.usage import RequestUsage
 
 from ..types import ModelUsage
+from ._traced_model import model_name as _model_name
 from .plan import ExecutionPlan
 from .profile import AgentProfile, Check
-from .registry import EngineDeps, Refusal, step_reached, trace_call
+from .registry import EngineDeps, Refusal, _Traced, step_reached, turn_trace
 
 OUTPUT_RETRIES = 2  # across all final actions, not per output tool as Pydantic AI counts them
 
@@ -52,30 +51,28 @@ async def run_final_action_checks[DepsT: EngineDeps](
     code, without any `:detail`, is added to `vetoes`. The traced spans keep their names for continuity: each
     check's own name, `validator` when a check raises, and `validate` for the loop's output validator.
     """
-    deps = ctx.deps
     name = final_action_name(profile, output)
-    reached = step_reached(deps)
-    # A final action no step lists (they're always offered) is checked at the step the turn is at.
+    reached = step_reached(ctx.deps)
+    # A final action no step lists (they're always offered) is checked at the step the turn is at. The `validate`
+    # pass and its checks all take this step.
     step = (plan.step_for(name, reached) if name else None) or reached
-
-    def trace(check: str, start: float, ok: bool) -> None:
-        trace_call(deps, check, step, start, ok)
-
     failed: list[Check] = []
     checks = profile.final_action_checks(ctx, plan, output)
-    while True:
-        start = time.monotonic()
-        try:
-            check = await anext(checks)
-        except StopAsyncIteration:
-            break
-        except Exception:
-            trace("validator", start, False)
-            raise
-        trace(check.name, start, check.code is None)
-        if check.code is not None:
-            vetoes.append(check.code.split(":", 1)[0])
-            failed.append(check)
+    # One `validate` call per pass, failed if any check failed, with each check nested under it.
+    with _Traced(ctx.deps, "validate", step) as validate:
+        while True:
+            # Named for the check once it yields; an exception is traced as a failed `validator`.
+            with _Traced(ctx.deps, "validator", step) as call:
+                try:
+                    check = await anext(checks)
+                except StopAsyncIteration:
+                    call.discard = True
+                    break
+                call.name, call.ok = check.name, check.code is None
+            if check.code is not None:
+                vetoes.append(check.code.split(":", 1)[0])
+                failed.append(check)
+        validate.ok = not failed
     return failed
 
 
@@ -128,10 +125,35 @@ async def run_plan[DepsT: EngineDeps](
     def last_codes() -> str:
         return ",".join(dict.fromkeys(c.code or "" for c in list(rejected.values())[-1]))
 
+    clock = turn_trace(deps)
     with capture_run_messages() as messages:
+        clock.messages = messages  # for the step summary, also of a turn that fails
         try:
-            run = await agent.run(profile.prompt(deps), deps=deps, model=model, usage_limits=profile.usage_limits)
-            terminal = run.output
+            # As `agent.run` does, node by node, to time each model request on the turn's clock. Inline, so a failed
+            # turn's error_frames stay `run_plan` then the agent's own.
+            async with agent.iter(
+                profile.prompt(deps), deps=deps, model=model, usage_limits=profile.usage_limits
+            ) as run:
+                node = run.next_node
+                while not Agent.is_end_node(node) and run.result is None:
+                    if not Agent.is_model_request_node(node):
+                        node = await run.next(node)
+                        continue
+                    step = step_reached(deps) or plan.workflow.graph.entry_step
+                    with clock.model_call(_model_name(model.model_name), step=step) as span:
+                        try:
+                            node = await run.next(node)
+                        except UsageLimitExceeded:
+                            span.discard()  # refused before any request was made
+                            raise
+                        if Agent.is_call_tools_node(node):
+                            response = node.model_response
+                            span.model = _model_name(response.model_name or model.model_name)
+                            span.input_tokens = response.usage.input_tokens
+                            span.output_tokens = response.usage.output_tokens
+                            span.cached_input_tokens = response.usage.cache_read_tokens
+                assert run.result is not None
+                terminal = run.result.output
         except UsageLimitExceeded:
             terminal = profile.fallback_action("step_cap")
         except _RetriesExhausted:
@@ -168,16 +190,23 @@ def _stop_code(error: UnexpectedModelBehavior, veto: ModelRetry | None, last_cod
     return "output_retries"  # plain text, or arguments no final action accepts, until the retries ran out
 
 
-def model_usage(messages: list[ModelMessage]) -> list[ModelUsage]:
-    """The usage of the responses in `messages`, one entry per model."""
+def model_usage(messages: list[ModelMessage], usage: list[ModelUsage] | None = None) -> list[ModelUsage]:
+    """Return `usage` with the tokens of every response in `messages` added, one entry per model.
+
+    The loop's usage, and the step summary's added to it. Model names are made ones the SDK accepts: any model name
+    must not fail a finished turn.
+    """
     by_model: dict[str, RequestUsage] = {}
+    for u in usage or []:
+        by_model[u.model] = RequestUsage(
+            input_tokens=u.input_tokens, output_tokens=u.output_tokens, cache_read_tokens=u.cached_input_tokens or 0
+        )
     for m in messages:
         if isinstance(m, ModelResponse):
-            by_model.setdefault(m.model_name or "unknown", RequestUsage()).incr(m.usage)
+            by_model.setdefault(_model_name(m.model_name or "unknown"), RequestUsage()).incr(m.usage)
     return [
         ModelUsage(
-            # The SDK only accepts names matching its pattern; any model name must not fail a finished turn.
-            model=re.sub(r"[^A-Za-z0-9._:/@-]", "_", model_name).lstrip("._:/@-")[:100] or "unknown",
+            model=model_name,
             input_tokens=u.input_tokens,
             output_tokens=u.output_tokens,
             cached_input_tokens=u.cache_read_tokens,

@@ -1,6 +1,7 @@
 """A minimal synthetic agent: two async tools, two final actions, final-action checks and recording hooks."""
 
 from dataclasses import dataclass, field
+from datetime import datetime
 
 import pytest
 from pydantic import BaseModel, Field
@@ -16,6 +17,7 @@ from entrove.engine import AgentProfile, Check, ExecutionPlan, Refusal, ToolRegi
 class Deps:
     plan: ExecutionPlan | None = None
     trace: list = field(default_factory=list)
+    now: datetime | None = None
     calls: list = field(default_factory=list)
 
 
