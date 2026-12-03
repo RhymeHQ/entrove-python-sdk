@@ -1,4 +1,5 @@
-"""`claim()`: run one ticket turn under a claimed lease, marking it `failed` if the turn doesn't finish."""
+"""`claim()`: run one ticket turn under a claimed lease, marking it `failed` if the turn raises and releasing it if
+the turn returns without finishing."""
 
 from __future__ import annotations
 
@@ -11,7 +12,15 @@ from typing import TYPE_CHECKING, Any
 
 from ._base_client import ActivityInput, RequestInput, activity_payload
 from ._exceptions import ClaimLost
-from .types import ActivityClaim, ActivityMode, ActivityModeName, ActivityRequest, ActivityResult, StoredActivity
+from .types import (
+    ActivityClaim,
+    ActivityMode,
+    ActivityModeName,
+    ActivityRequest,
+    ActivityResult,
+    ClaimRelease,
+    StoredActivity,
+)
 
 if TYPE_CHECKING:
     from ._async_client import AsyncEntroveClient
@@ -40,6 +49,7 @@ class _ClaimHandle:
         chosen = claim.activity.mode if claim.activity.mode is not None else mode
         self._mode = None if chosen is None else str(chosen)
         self._finished = False
+        self._released = False
         # The ticket, in API names, for the exit's `failed` post; `finish()` posts the caller's own activity instead.
         self._ticket = None if request is None else request.to_api()
 
@@ -68,6 +78,8 @@ class _ClaimHandle:
             raise RuntimeError(f"cannot {action} a lost claim")
         if self._finished:
             raise RuntimeError(f"cannot {action} a finished claim")
+        if self._released:
+            raise RuntimeError(f"cannot {action} a released claim")
 
     def _renew_args(self) -> dict[str, Any]:
         self._check_open("renew")
@@ -79,6 +91,15 @@ class _ClaimHandle:
             raise ClaimLost(self.external_id, claim.result)
         self._claim = claim
         return claim
+
+    def _release_args(self) -> dict[str, Any]:
+        self._check_open("release")
+        return {"claim_token": self._token}
+
+    def _after_release(self, release: ClaimRelease) -> ClaimRelease:
+        # Whatever the result, the lease is no longer this handle's: `not_held` and `finished` mean it already wasn't.
+        self._released = True
+        return release
 
     def _status_item(self, status: str) -> dict[str, Any]:
         item: dict[str, Any] = {"externalId": self.external_id, "status": status}
@@ -98,17 +119,17 @@ class _ClaimHandle:
         return item
 
     def _after_finish(self, result: ActivityResult) -> ActivityResult:
-        # A rejected final post leaves the turn unrecorded, so exit still marks it `failed`.
+        # A rejected final post leaves the turn unrecorded, so exit still marks it `failed` or releases it.
         self._finished = result.ok
         return result
 
-    def _needs_failed_post(self) -> bool:
+    def _held(self) -> bool:
         # After a lost claim the activity is another worker's, so posting `failed` would clobber its lease.
-        return self.ok and not self._finished and not self._lost
+        return self.ok and not self._finished and not self._lost and not self._released
 
 
 class Claim(_ClaimHandle):
-    """The handle `Entrove.claim()` yields: run the turn only if `ok`, then `finish()` it."""
+    """The handle `Entrove.claim()` yields: run the turn only if `ok`, then `finish()` or `release()` it."""
 
     def __init__(self, client: EntroveClient, *args: Any) -> None:
         super().__init__(*args)
@@ -126,9 +147,13 @@ class Claim(_ClaimHandle):
         """
         return self._after_renew(self._client.claim_activity(self.external_id, **self._renew_args()))
 
+    def release(self) -> ClaimRelease:
+        """End the lease without finishing the turn, so another worker can claim it at once; the handle is then done."""
+        return self._after_release(self._client.release_claim(self.external_id, **self._release_args()))
+
 
 class AsyncClaim(_ClaimHandle):
-    """The handle `AsyncEntrove.claim()` yields: run the turn only if `ok`, then `await finish()` it."""
+    """The handle `AsyncEntrove.claim()` yields: run the turn only if `ok`, then `await finish()` or `release()` it."""
 
     def __init__(self, client: AsyncEntroveClient, *args: Any) -> None:
         super().__init__(*args)
@@ -146,10 +171,14 @@ class AsyncClaim(_ClaimHandle):
         """
         return self._after_renew(await self._client.claim_activity(self.external_id, **self._renew_args()))
 
+    async def release(self) -> ClaimRelease:
+        """End the lease without finishing the turn, so another worker can claim it at once; the handle is then done."""
+        return self._after_release(await self._client.release_claim(self.external_id, **self._release_args()))
 
-def _log_masked(err: BaseException) -> None:
+
+def _log_masked(action: str, err: BaseException) -> None:
     # Only the type: the error's text can carry request content, and the turn's own exception is what matters.
-    logger.warning("Could not mark an unfinished claim failed: %s", type(err).__name__)
+    logger.warning("Could not %s an unfinished claim: %s", action, type(err).__name__)
 
 
 @contextmanager
@@ -171,14 +200,19 @@ def claim_context(
     try:
         yield handle
     except BaseException:
-        if handle._needs_failed_post():
+        # Record the failure; `failed` can be claimed again at once.
+        if handle._held():
             try:
                 client.post_activity(handle._status_item("failed"))
             except Exception as post_err:
-                _log_masked(post_err)
+                _log_masked("mark failed", post_err)
         raise
-    if handle._needs_failed_post():
-        client.post_activity(handle._status_item("failed"))
+    # Returned without finishing: hand the turn back untouched.
+    if handle._held():
+        try:
+            handle.release()
+        except Exception as release_err:
+            _log_masked("release", release_err)
 
 
 @asynccontextmanager
@@ -200,11 +234,16 @@ async def aclaim_context(
     try:
         yield handle
     except BaseException:
-        if handle._needs_failed_post():
+        # Record the failure; `failed` can be claimed again at once.
+        if handle._held():
             try:
                 await client.post_activity(handle._status_item("failed"))
             except Exception as post_err:
-                _log_masked(post_err)
+                _log_masked("mark failed", post_err)
         raise
-    if handle._needs_failed_post():
-        await client.post_activity(handle._status_item("failed"))
+    # Returned without finishing: hand the turn back untouched.
+    if handle._held():
+        try:
+            await handle.release()
+        except Exception as release_err:
+            _log_masked("release", release_err)

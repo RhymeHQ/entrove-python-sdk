@@ -132,6 +132,17 @@ def _turn(handle, fake, block):
         return
     if block == "finish":
         handle.finish({"status": "done", "summary": "Replied"})
+    elif block == "release":
+        assert handle.release().result == "released"
+        with pytest.raises(RuntimeError):
+            handle.finish({"status": "done"})
+    elif block == "lost":
+        fake.clock = lambda: T0 + timedelta(seconds=300)
+        assert fake.claim_activity("t1", lease_seconds=300).result == "claimed"  # another worker takes over
+        with pytest.raises(ClaimLost):
+            handle.renew()
+    elif block == "return-and-the-release-fails":
+        fake.error = InternalServerError("boom", status_code=500)
     elif block.startswith("raise"):
         if block == "raise-and-the-failed-post-fails":
             fake.error = InternalServerError("boom", status_code=500)
@@ -139,18 +150,33 @@ def _turn(handle, fake, block):
 
 
 @pytest.mark.parametrize(
-    ("before", "age", "result", "block", "posts"),
+    ("before", "age", "result", "block", "posts", "released"),
     [
-        (None, timedelta(0), "claimed", "finish", ["done"]),
-        ("pending", timedelta(seconds=299), "held", "finish", []),
-        ("pending", timedelta(seconds=300), "claimed", "raise", ["failed"]),
-        ("failed", timedelta(0), "claimed", "return", ["failed"]),
-        ("no_action", timedelta(0), "finished", "finish", []),
-        (None, timedelta(0), "claimed", "raise-and-the-failed-post-fails", []),
+        (None, timedelta(0), "claimed", "finish", ["done"], False),
+        ("pending", timedelta(seconds=299), "held", "finish", [], False),
+        ("pending", timedelta(seconds=300), "claimed", "raise", ["failed"], False),
+        ("failed", timedelta(0), "claimed", "return", [], True),
+        ("no_action", timedelta(0), "finished", "finish", [], False),
+        (None, timedelta(0), "claimed", "raise-and-the-failed-post-fails", [], False),
+        (None, timedelta(0), "claimed", "release", [], True),
+        (None, timedelta(0), "claimed", "lost", [], False),
+        (None, timedelta(0), "claimed", "return-and-the-release-fails", [], False),
     ],
-    ids=["new", "held", "takeover-after-expiry", "failed", "finished", "failed-post-fails"],
+    ids=[
+        "new",
+        "held",
+        "raise-after-takeover",
+        "return-releases",
+        "finished",
+        "failed-post-fails",
+        "explicit-release",
+        "lost",
+        "release-fails",
+    ],
 )
-def test_fake_claim_marks_unfinished_turns_failed(before, age, result, block, posts):
+def test_fake_claim_exit_marks_raised_turns_failed_and_releases_unfinished_ones(
+    before, age, result, block, posts, released
+):
     now = T0
     fake = FakeEntrove(clock=lambda: now)
     if before is not None:
@@ -169,6 +195,10 @@ def test_fake_claim_marks_unfinished_turns_failed(before, age, result, block, po
     if posts == ["failed"]:
         mode = handle.activity.mode  # the stored mode
         assert fake.posted[-1] == {"externalId": "t1", "status": "failed", "mode": mode, "request": TICKET}
+    # One release at most, under the claim's own token; then another worker can claim the turn at once.
+    assert fake.releases == ([{"externalId": "t1", "claimToken": fake.claims[0]["claimToken"]}] if released else [])
+    if released:
+        assert fake.claim_activity("t1", lease_seconds=300).result == "claimed"
 
 
 def test_fake_claim_finish_posts_once_under_the_claimed_id():
@@ -209,17 +239,20 @@ def test_fake_claim_renew_after_a_takeover_raises_claim_lost():
     assert fake.posted == []  # no `failed` over the other worker's lease
 
 
-def test_async_fake_claim_marks_a_failed_turn():
+@pytest.mark.parametrize("raises", [True, False])
+def test_async_fake_claim_marks_a_raised_turn_failed_and_releases_a_returned_one(raises):
     fake = AsyncFakeEntrove()
 
     async def run() -> None:
         async with fake.claim("t1", lease_seconds=300) as handle:
             assert handle.ok
-            raise ValueError("the turn broke")
+            if raises:
+                raise ValueError("the turn broke")
 
-    with pytest.raises(ValueError):
+    with pytest.raises(ValueError) if raises else nullcontext():
         asyncio.run(run())
-    assert fake.posted == [{"externalId": "t1", "status": "failed", "mode": "live"}]
+    assert fake.posted == ([{"externalId": "t1", "status": "failed", "mode": "live"}] if raises else [])
+    assert [r["externalId"] for r in fake.releases] == ([] if raises else ["t1"])
 
 
 def test_fake_returns_a_scripted_result_once():
