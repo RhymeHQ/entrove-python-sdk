@@ -1,24 +1,22 @@
-"""Redact PII from activities before they leave the agent.
+"""Redact PII from what an agent sends to Entrove, before it is sent.
 
-`RedactingEntrove` and `AsyncRedactingEntrove` are drop-in clients that send `redact_activity(activity)` on every post.
-Patterns (emails, phone numbers, card numbers, IBANs, URLs and IPv4 addresses) and rule-based detectors (dates of birth,
-national ids, addresses, codes) run first; then an optional `redactor`, such as `SpacyRedactor` from the `ner` extra,
-masks what rules can't catch, such as names. Entrove's own DLP on receipt is the fail-safe.
+Call `redact_activity(activity, redactor=...)` on each activity before posting it, and `redact_text` on a
+`search_intents` summary. Patterns (emails, phone numbers, card numbers, IBANs, URLs and IPv4 addresses) and rule-based
+detectors (dates of birth, national ids, addresses, codes) run first; then an optional `redactor`, such as
+`SpacyRedactor` from the `ner` extra, masks what rules can't catch, such as names. `redact_activity` raises
+`RedactionRefused` when an id holds PII and `RedactionUnavailable` when the redactor fails: the caller decides what to
+send. Entrove's own DLP on receipt is the fail-safe.
 """
 
 from ._activity import redact_activity
-from ._client import AsyncRedactingEntrove, RedactingEntrove
 from ._pii import PiiKind, Redacted, redact_text
-from ._redactor import AsyncRedactor, RedactionUnavailable, Redactor
-from ._spacy import AsyncSpacyRedactor, SpacyRedactor
+from ._redactor import RedactionRefused, RedactionUnavailable, Redactor
+from ._spacy import SpacyRedactor
 
 __all__ = [
-    "AsyncRedactingEntrove",
-    "AsyncRedactor",
-    "AsyncSpacyRedactor",
     "PiiKind",
     "Redacted",
-    "RedactingEntrove",
+    "RedactionRefused",
     "RedactionUnavailable",
     "Redactor",
     "SpacyRedactor",

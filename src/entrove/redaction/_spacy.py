@@ -6,7 +6,6 @@ releases rather than PyPI. By default only person names are masked, as `[name]`,
 
 from __future__ import annotations
 
-import asyncio
 import re
 import threading
 from collections.abc import Mapping, Sequence
@@ -37,7 +36,16 @@ def _install_hint(model: str) -> str:
     )
 
 
-class _SpacyNer:
+class SpacyRedactor:
+    """A `Redactor` that masks named entities with a spaCy model, all texts in one `nlp.pipe` call.
+
+    `model` is a model's package name or path, passed to `spacy.load` on first use, or a loaded `Language`. `labels`
+    maps entity labels to placeholders: by default person names (`PERSON`, `PER`) become `[name]`. Placeholders in
+    the text are kept as they are, and a run of the same placeholder becomes one. If the model can't be loaded,
+    calls raise `RedactionUnavailable`. Raises `ImportError` at once if spaCy isn't installed (the `ner` extra).
+    Thread-safe, so an async agent can run it with `asyncio.to_thread`.
+    """
+
     def __init__(self, model: str | Path | Language, *, labels: Mapping[str, str] | None = None) -> None:
         try:
             import spacy  # noqa: F401
@@ -81,7 +89,7 @@ class _SpacyNer:
         self._language()
         return self
 
-    def _mask(self, texts: list[str]) -> list[str]:
+    def __call__(self, texts: list[str]) -> list[str]:
         nlp = self._language()
         disable = [name for name in nlp.pipe_names if nlp.get_pipe_meta(name).factory not in _NER_FACTORIES]
         with self._lock:
@@ -100,26 +108,3 @@ class _SpacyNer:
         for start, end, placeholder in sorted(spans, reverse=True):
             text = text[:start] + f"[{placeholder}]" + text[end:]
         return self._runs.sub(r"[\1]", text) if self._runs else text
-
-
-class SpacyRedactor(_SpacyNer):
-    """A `Redactor` that masks named entities with a spaCy model, in batches; see `RedactingEntrove`.
-
-    `model` is a model's package name or path, passed to `spacy.load` on first use, or a loaded `Language`. `labels`
-    maps entity labels to placeholders: by default person names (`PERSON`, `PER`) become `[name]`. Placeholders in
-    the text are kept as they are, and a run of the same placeholder becomes one. If the model can't be loaded,
-    calls raise `RedactionUnavailable`. Raises `ImportError` at once if spaCy isn't installed (the `ner` extra).
-    """
-
-    def __call__(self, texts: list[str]) -> list[str]:
-        return self._mask(texts)
-
-
-class AsyncSpacyRedactor(_SpacyNer):
-    """An `AsyncRedactor` for `AsyncRedactingEntrove`: `SpacyRedactor`, run in a worker thread so the loop never blocks.
-
-    `load()` is synchronous: call it at startup, before the loop serves requests.
-    """
-
-    async def __call__(self, texts: list[str]) -> list[str]:
-        return await asyncio.to_thread(self._mask, texts)

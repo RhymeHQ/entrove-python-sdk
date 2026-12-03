@@ -11,6 +11,7 @@ from urllib.parse import quote, unquote, unquote_plus
 
 from ..types import Activity
 from ._pii import holds_unmaskable_pii, redact_text
+from ._redactor import RedactionRefused, RedactionUnavailable, Redactor
 
 logger = logging.getLogger("entrove.redaction")
 
@@ -52,7 +53,7 @@ def _cut(text: str, limit: int | None) -> str:
     return text[:end] + "…"
 
 
-# Free text a redactor must have masked before it is sent: when the redactor fails, these are left out of the activity.
+# Free text only a redactor can make safe, such as a customer's own words; patterns alone leave names in it.
 FREE_TEXT = ("requester", "ask", "output", "input_text")
 
 type _Path = tuple[str | int, ...]
@@ -60,7 +61,7 @@ type _Path = tuple[str | int, ...]
 
 @dataclass(frozen=True)
 class TextSlot:
-    """One redactable string in an activity: where it is, its limit, and whether it is left out if redaction fails."""
+    """One redactable string in an activity: where it is, its limit, and whether it is in `FREE_TEXT`."""
 
     path: _Path
     limit: int | None = None
@@ -180,6 +181,14 @@ def _id_fields(data: dict[str, Any]) -> list[tuple[str, Any]]:
     ]
 
 
+def _refused_field(data: dict[str, Any]) -> str | None:
+    """The first id field holding PII that can't be masked, by its API path; None if there's none."""
+    for path, value in _id_fields(data):
+        if isinstance(value, str) and holds_unmaskable_pii(value):
+            return path
+    return None
+
+
 @dataclass
 class ActivityText:
     """An activity taken apart for redaction: its fields, its text slots and their pattern-redacted text.
@@ -194,8 +203,12 @@ class ActivityText:
 
     @classmethod
     def of(cls, activity: Activity) -> ActivityText:
+        """Raises `RedactionRefused` if an id field holds PII."""
         # By field name and unset fields left out, so `build` sets exactly the fields the activity set.
         data = activity.model_dump(by_alias=False, exclude_unset=True)
+        # Before anything is logged, since the external id itself may be what holds the PII.
+        if (refused := _refused_field(data)) is not None:
+            raise RedactionRefused(refused)
         _metadata_keys_redacted(data)
         slots = text_slots(data)
         texts: list[str] = []
@@ -207,34 +220,43 @@ class ActivityText:
             texts += [redact_text(part).text for part in parts]
         return cls(data, slots, texts, rebuilds)
 
-    def refused_field(self) -> str | None:
-        """The first id field holding PII that can't be masked, by its API path; None if there's none."""
-        for path, value in _id_fields(self.data):
-            if isinstance(value, str) and holds_unmaskable_pii(value):
-                return path
-        return None
-
-    def build(self, *, free_text: bool = True) -> Activity:
-        """The activity with each slot's text cut to its limit; without the free-text fields if `free_text` is False.
-
-        A free-text field is left out, not cleared: a null would clear the stored value.
-        """
+    def build(self) -> Activity:
+        """The activity with each slot's text cut to its limit."""
         data = self.data
         for slot, (start, count, rebuild) in zip(self.slots, self._rebuilds, strict=True):
             _set(data, slot.path, _cut(rebuild(self.texts[start : start + count]), slot.limit))
-        if not free_text:
-            for slot in self.slots:
-                if slot.free_text:
-                    data.pop(str(slot.path[0]), None)
         return Activity.model_validate(data)
 
 
-def redact_activity(activity: Activity) -> Activity:
-    """A copy with every free-text field redacted by pattern, then cut to the server's limits.
+def _masked(texts: list[str], redactor: Redactor) -> list[str]:
+    """`texts` through the redactor; any failure, or the wrong number of texts back, is `RedactionUnavailable`."""
+    try:
+        masked = redactor(texts)
+    except RedactionUnavailable:
+        raise
+    except Exception as e:
+        raise RedactionUnavailable(f"PII redaction is unavailable: the redactor raised {type(e).__name__}") from None
+    if not isinstance(masked, list) or len(masked) != len(texts):
+        raise RedactionUnavailable("PII redaction is unavailable: the redactor returned the wrong number of texts")
+    return masked
 
-    The text fields (`requester`, `ask`, `summary`, `outcome`, `escalation_reason`, `output`, `input_text`), each
-    reference's `ref`, the query values and fragment of `request.url` and each reference's `url`, and every key and
-    string in `metadata` are redacted. Only fields already set are touched, so an unset
-    field stays unset rather than becoming an explicit null, which the API would read as "clear it".
+
+def redact_activity(activity: Activity, *, redactor: Redactor | None = None) -> Activity:
+    """A copy of `activity` that is safe to send: PII masked in every free-text field, then cut to the server's limits.
+
+    Redacted: the text fields (`requester`, `ask`, `summary`, `outcome`, `escalation_reason`, `output`,
+    `input_text`), each reference's `ref`, the query values and fragment of `request.url` and each reference's `url`,
+    and every key and string in `metadata`. Patterns and rules run first, then `redactor`, if given, in one call over
+    every non-empty text. Only fields already set are touched, so an unset field stays unset rather than becoming an
+    explicit null, which the API would read as "clear it".
+
+    Raises `RedactionRefused` if an id field (`externalId`, `request.id`, `intent`, workflow and step keys and ids,
+    tool names) holds an email, phone, card or IBAN number or a national id, and `RedactionUnavailable` if the redactor
+    fails. Neither error includes the text. To redact in an async agent, run it in a thread:
+    `await asyncio.to_thread(redact_activity, activity, redactor=redactor)`.
     """
-    return ActivityText.of(activity).build()
+    item = ActivityText.of(activity)
+    if redactor and (todo := [i for i, text in enumerate(item.texts) if text]):
+        for i, text in zip(todo, _masked([item.texts[i] for i in todo], redactor), strict=True):
+            item.texts[i] = text
+    return item.build()
