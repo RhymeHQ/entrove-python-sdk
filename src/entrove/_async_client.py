@@ -25,6 +25,7 @@ from ._base_client import (
     parse_activity_claim,
     parse_body,
     parse_stored_activity,
+    release_request,
     status_error,
     transport_error,
     workflow_request,
@@ -38,6 +39,7 @@ from .types import (
     ActivityMode,
     ActivityModeName,
     ActivityResult,
+    ClaimRelease,
     IntentSearchResult,
     Me,
     PostAllResult,
@@ -69,6 +71,8 @@ class AsyncEntroveClient(Protocol):
         claim_token: str | None = None,
         request: RequestInput | None = None,
     ) -> ActivityClaim: ...
+
+    async def release_claim(self, external_id: str, *, claim_token: str) -> ClaimRelease: ...
 
     def claim(
         self,
@@ -169,6 +173,16 @@ class AsyncEntrove(BaseClient):
         """
         path, body = claim_request(external_id, lease_seconds, mode, occurred_at, claim_token, request)
         return parse_activity_claim(await self._request("POST", path, body), path)
+
+    async def release_claim(self, external_id: str, *, claim_token: str) -> ClaimRelease:
+        """End the lease held under `claim_token` without finishing the turn, so another worker can claim it at once.
+
+        The activity stays `pending`. `result` is `released` if the token held the lease, `not_held` if another token
+        holds it or there is no live claim, and `finished` if the activity is final. Raises `NotFoundError`
+        (`activity_not_found`) if nothing was posted or claimed under that id.
+        """
+        path, body = release_request(external_id, claim_token)
+        return parse_body(ClaimRelease, await self._request("POST", path, body), "POST", path)
 
     def claim(
         self,

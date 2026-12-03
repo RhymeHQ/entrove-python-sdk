@@ -40,6 +40,7 @@ from .types import (
     ActivityResult,
     ClaimRequest,
     ItemError,
+    ReleaseRequest,
     StoredActivity,
     ToolDefinition,
 )
@@ -177,6 +178,11 @@ def parse_activity_claim(data: Any, path: str) -> ActivityClaim:
     if isinstance(data, dict) and isinstance(data.get("activity"), dict):
         data = {**data, "activity": {**data["activity"], "requestId": data.get("requestId")}}
     return parse_body(ActivityClaim, data, "POST", path)
+
+
+def release_request(external_id: str, claim_token: str) -> tuple[str, dict[str, Any]]:
+    """The path and JSON body for `POST /activities/{externalId}/release`, checking the arguments."""
+    return f"{activity_path(external_id)}/release", ReleaseRequest(claim_token=claim_token).to_api()
 
 
 def _is_local(host: str | None) -> bool:

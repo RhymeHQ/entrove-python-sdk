@@ -235,6 +235,16 @@ def test_claim_activity_rejects_bad_arguments_without_a_request(make_client, lea
     assert transport.calls == []
 
 
+@pytest.mark.parametrize("result", ["released", "not_held", "finished"])
+def test_release_claim_sends_the_token_and_parses_the_result(make_client, result):
+    client, transport = make_client(respond(200, {"requestId": "req_r", "result": result}))
+    release = client.release_claim("zendesk:4822:1", claim_token="worker-1:turn-7")
+    call = transport.calls[0]
+    assert (call.method, str(call.url)) == ("POST", f"{BASE_URL}/activities/zendesk%3A4822%3A1/release")
+    assert transport.body() == {"claimToken": "worker-1:turn-7"}
+    assert (release.request_id, release.result) == ("req_r", result)
+
+
 def test_get_activity_not_found(make_client, sleeps):
     client, transport = make_client(respond(404, {"error": "nope", "code": "activity_not_found"}))
     with pytest.raises(NotFoundError) as exc:

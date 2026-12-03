@@ -28,6 +28,7 @@ MetadataScalar = str | int | float | bool | None
 MetadataValue = MetadataScalar | list[MetadataScalar]
 ToolName = Annotated[str, Field(pattern=r"^[A-Za-z0-9_][A-Za-z0-9._:/-]{0,99}$")]
 ActionName = Annotated[str, Field(pattern=r"^[a-z][a-z0-9_]{0,63}$")]
+ClaimToken = Annotated[str, Field(pattern=r"^[A-Za-z0-9._:-]{1,100}$")]
 
 
 class _Request(BaseModel):
@@ -294,7 +295,7 @@ class ClaimRequest(_Request):
     lease_seconds: int = Field(ge=1, le=MAX_LEASE_SECONDS)
     mode: ActivityMode | ActivityModeName | None = None
     occurred_at: AwareDatetime | None = None
-    claim_token: str = Field(pattern=r"^[A-Za-z0-9._:-]{1,100}$")
+    claim_token: ClaimToken
     request: ActivityRequest | None = None
 
     _reject_null = _not_null("mode", "occurred_at", "request")
@@ -312,6 +313,24 @@ class ActivityClaim(_Response):
     request_id: str
     result: Literal["claimed", "held", "finished"]
     activity: StoredActivity
+
+
+class ReleaseRequest(_Request):
+    """The body for `POST /activities/{externalId}/release`."""
+
+    claim_token: ClaimToken
+
+
+class ClaimRelease(_Response):
+    """What `release_claim` did.
+
+    `released`: the claim token held the lease, which has now ended; the activity stays `pending` and can be claimed at
+    once. `not_held`: another claim token holds the lease, or there is no live claim. `finished`: it is done, handed
+    over or no_action.
+    """
+
+    request_id: str | None = None
+    result: Literal["released", "not_held", "finished"]
 
 
 @dataclass(frozen=True)

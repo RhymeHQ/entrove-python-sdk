@@ -2,8 +2,9 @@
 activities and runs workflows.
 
 The fakes build each request body exactly as the real clients do and record it. Posts upsert by `externalId` as the
-API does (`created`, `updated`, or `stale` for a `pending` or `failed` after a final status), and `claim_activity`
-follows the API's lease and claim-token rule against the same store and `clock`; a claim that creates an activity
+API does (`created`, `updated`, or `stale` for a `pending` or `failed` after a final status), `claim_activity`
+follows the API's lease and claim-token rule against the same store and `clock`, and `release_claim` ends the lease of
+the token that holds it, leaving the activity `pending` and claimable at once; a claim that creates an activity
 keeps its `request`. Nothing else is modelled: no other field is stored or merged,
 `search_intents` returns all of `intents`, and `get_workflow` returns the `workflows` entry as is (it doesn't map tools).
 """
@@ -27,6 +28,7 @@ from ._base_client import (
     claim_request,
     intent_search_body,
     only_result,
+    release_request,
     workflow_request,
 )
 from ._claim import AsyncClaim, Claim, aclaim_context, claim_context
@@ -41,6 +43,7 @@ from .types import (
     ActivityResult,
     ActivityStatus,
     BatchCounts,
+    ClaimRelease,
     Intent,
     IntentSearchResult,
     ItemError,
@@ -83,8 +86,12 @@ class _Recorder:
         self.workflows = dict(workflows or {})
         # One entry per `claim_activity` call: the external id (`externalId`) and the body as sent, in API names.
         self.claims: list[dict[str, Any]] = []
+        # One entry per `release_claim` call: the external id (`externalId`) and the body as sent, in API names.
+        self.releases: list[dict[str, Any]] = []
         # The claim token of each activity's current lease, as the server keeps it (never returned).
         self._claim_tokens: dict[str, str] = {}
+        # Activities whose lease was released: still `pending`, but claimable at once until claimed again.
+        self._released: set[str] = set()
         # The activities posted or claimed so far, by `externalId`, as `get_activity` returns them (apart from `request_id`).
         self.activities: dict[str, StoredActivity] = {}
         # Stamps `updated_at` (and `occurred_at` when a new activity has none); pass your own to age a claim.
@@ -212,6 +219,7 @@ class _Recorder:
             stored.status == ActivityStatus.PENDING
             and now - stored.updated_at < timedelta(seconds=lease_seconds)
             and self._claim_tokens.get(external_id) != token
+            and external_id not in self._released
         ):
             result = "held"
         else:
@@ -219,21 +227,40 @@ class _Recorder:
             result = "claimed"
         if result == "claimed":
             self._claim_tokens[external_id] = token
+            self._released.discard(external_id)
         self.activities[external_id] = stored
         request_id = self._request_id()
         return ActivityClaim(
             request_id=request_id, result=result, activity=stored.model_copy(update={"request_id": request_id})
         )
 
+    def _release(self, external_id: str, claim_token: str) -> ClaimRelease:
+        self._raise_pending_error()
+        _, body = release_request(external_id, claim_token)
+        self.releases.append({"externalId": external_id, **body})
+        stored = self._stored(external_id)
+        if stored.status in _FINAL:
+            result = "finished"
+        elif stored.status == ActivityStatus.PENDING and self._claim_tokens.get(external_id) == claim_token:
+            del self._claim_tokens[external_id]
+            self._released.add(external_id)
+            result = "released"
+        else:
+            result = "not_held"
+        return ClaimRelease(request_id=self._request_id(), result=result)
+
     def _get_activity(self, external_id: str) -> StoredActivity:
         self._raise_pending_error()
         activity_path(external_id)
+        return self._stored(external_id).model_copy(update={"request_id": self._request_id()})
+
+    def _stored(self, external_id: str) -> StoredActivity:
         stored = self.activities.get(external_id)
         if stored is None:
             raise NotFoundError(
                 "Activity not found", status_code=404, code="activity_not_found", request_id=self._request_id()
             )
-        return stored.model_copy(update={"request_id": self._request_id()})
+        return stored
 
     def _search_intents(self, summary: str, limit: int | None) -> IntentSearchResult:
         self._raise_pending_error()
@@ -269,7 +296,8 @@ class _Recorder:
 
 
 class FakeEntrove(_Recorder):
-    """Recording `Entrove`: see `batches`, `posted`, `claims`, `me_calls`, `intent_searches` and `workflow_requests`.
+    """Recording `Entrove`: see `batches`, `posted`, `claims`, `releases`, `me_calls`, `intent_searches` and
+    `workflow_requests`.
 
     Seed `activities`, script responses with `intents` and `workflows`, and the next call with `error`, `result` or
     `intent_search_result`.
@@ -311,6 +339,9 @@ class FakeEntrove(_Recorder):
     ) -> ActivityClaim:
         return self._claim(external_id, lease_seconds, mode, occurred_at, claim_token, request)
 
+    def release_claim(self, external_id: str, *, claim_token: str) -> ClaimRelease:
+        return self._release(external_id, claim_token)
+
     def claim(
         self,
         external_id: str,
@@ -337,7 +368,8 @@ class FakeEntrove(_Recorder):
 
 
 class AsyncFakeEntrove(_Recorder):
-    """Recording `AsyncEntrove`: see `batches`, `posted`, `claims`, `me_calls`, `intent_searches` and `workflow_requests`.
+    """Recording `AsyncEntrove`: see `batches`, `posted`, `claims`, `releases`, `me_calls`, `intent_searches` and
+    `workflow_requests`.
 
     Seed `activities`, script responses with `intents` and `workflows`, and the next call with `error`, `result` or
     `intent_search_result`.
@@ -378,6 +410,9 @@ class AsyncFakeEntrove(_Recorder):
         request: RequestInput | None = None,
     ) -> ActivityClaim:
         return self._claim(external_id, lease_seconds, mode, occurred_at, claim_token, request)
+
+    async def release_claim(self, external_id: str, *, claim_token: str) -> ClaimRelease:
+        return self._release(external_id, claim_token)
 
     def claim(
         self,
