@@ -288,13 +288,6 @@ def _looks_like_code(token: str) -> bool:
     return 4 <= len(bare) <= 32 and (any(c.isdigit() for c in bare) or ("-" in token and bare.isupper()))
 
 
-def _redact_code_windows(text: str) -> tuple[str, bool]:
-    spans = _window_values(text)
-    for start, end in reversed(spans):
-        text = text[:start] + "[code]" + text[end:]
-    return text, bool(spans)
-
-
 # No keyword needed: three or more dash-separated groups of 3–6 letters and digits, with digits in two groups at least
 # and letters in two groups at least ("GCSYN-7Q4F-9K2M-X3PL", "AB12-CD34-EF56"). Dates, UUIDs, order ids such as
 # "ORD-889214" and "ORD-2026-000123", "state-of-the-art", versions and ids with ":" don't have that shape.
@@ -332,25 +325,19 @@ _RULES: list[tuple[HeuristicKind, re.Pattern[str], _Check | None, int]] = [
 ]
 
 
-def redact_heuristics(text: str) -> tuple[str, set[HeuristicKind]]:
-    """Replace dates of birth, national ids and addresses with `[dob]`, `[id]` and `[address]`."""
-    kinds: set[HeuristicKind] = set()
-    for kind, pattern, check, group in _RULES:
+type Pass = Callable[[str], list[tuple[int, int]]]
 
-        def replace(
-            m: re.Match[str], kind: HeuristicKind = kind, check: _Check | None = check, group: int = group
-        ) -> str:
-            if check and not check(m):
-                return m[0]
-            kinds.add(kind)
-            start, end = m.start(group) - m.start(), m.end(group) - m.start()
-            return m[0][:start] + f"[{kind}]" + m[0][end:]
 
-        text = pattern.sub(replace, text)
-    text, found = _redact_code_windows(text)
-    if found:
-        kinds.add("code")
-    return text, kinds
+def _rule_pass(pattern: re.Pattern[str], check: _Check | None, group: int) -> Pass:
+    return lambda text: [m.span(group) for m in pattern.finditer(text) if check is None or check(m)]
+
+
+# Each pass gives the spans to mask in the text as the passes before it left it; the caller masks them, and keeps the
+# map back to the text as given.
+PASSES: list[tuple[HeuristicKind, Pass]] = [
+    *((kind, _rule_pass(pattern, check, group)) for kind, pattern, check, group in _RULES),
+    ("code", _window_values),
+]
 
 
 def national_ids(text: str) -> list[str]:

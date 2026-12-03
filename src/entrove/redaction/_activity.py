@@ -19,8 +19,8 @@ logger = logging.getLogger("entrove.redaction")
 
 # Agent-forge's limit on a URL; a redacted one over it is sent as its scheme and host alone.
 URL_LIMIT = 2048
-# Text is cut to its limit plus this before it is redacted, so a long field costs no more than a short one; the cut
-# after redaction then drops this slack, and whatever partial PII the first cut left in it.
+# Text over its limit plus this is cut to it before it is redacted, so a long field costs no more than a short one;
+# the cut after redaction then drops this many characters from the end too, so PII the first cut split can't be sent.
 _SLACK = 64
 # A reference's own limits.
 SYSTEM_LIMIT = 40
@@ -46,13 +46,17 @@ def _utf16_len(char: str) -> int:
     return 2 if ord(char) > 0xFFFF else 1
 
 
-def _cut(text: str, limit: int | None) -> str:
-    """Cut text that is over `limit` UTF-16 units to fit it, ending in `…`, never inside a placeholder."""
-    if limit is None or sum(_utf16_len(c) for c in text) <= limit:
+def _cut(text: str, limit: int | None, *, precut: bool = False) -> str:
+    """Cut text that is over `limit` UTF-16 units to fit it, ending in `…`, never inside a placeholder.
+
+    Text that was `precut` before it was redacted also loses its last `_SLACK` characters, where PII the precut split
+    may be left unmasked, and always ends in `…`.
+    """
+    if limit is None or (not precut and sum(_utf16_len(c) for c in text) <= limit):
         return text
-    end, units = 0, 0
+    end, units, stop = 0, 0, max(len(text) - _SLACK, 0) if precut else len(text)
     # Room for the ellipsis; stopping on whole characters never splits a surrogate pair.
-    while units + _utf16_len(text[end]) <= limit - 1:
+    while end < stop and units + _utf16_len(text[end]) <= limit - 1:
         units += _utf16_len(text[end])
         end += 1
     for match in _PLACEHOLDER.finditer(text):
@@ -243,7 +247,8 @@ class ActivityText:
     data: dict[str, Any]
     slots: list[TextSlot]
     texts: list[str]
-    _rebuilds: list[tuple[int, int, _Rebuild]] = field(default_factory=list)  # per slot: its texts and rebuild
+    # Per slot: its texts, its rebuild, and whether it was cut before it was redacted.
+    _rebuilds: list[tuple[int, int, _Rebuild, bool]] = field(default_factory=list)
 
     @classmethod
     def of(cls, activity: Activity) -> ActivityText:
@@ -256,21 +261,22 @@ class ActivityText:
         _metadata_keys_redacted(data)
         slots = text_slots(data)
         texts: list[str] = []
-        rebuilds: list[tuple[int, int, _Rebuild]] = []
+        rebuilds: list[tuple[int, int, _Rebuild, bool]] = []
         for slot in slots:
             value = _get(data, slot.path)
-            if slot.limit is not None:
+            precut = slot.limit is not None and len(value) > slot.limit + _SLACK
+            if precut and slot.limit is not None:
                 value = value[: slot.limit + _SLACK]
             parts, rebuild = _url(value) if slot.path[-1] == "url" else _plain(value)
-            rebuilds.append((len(texts), len(parts), rebuild))
+            rebuilds.append((len(texts), len(parts), rebuild, precut))
             texts += [redact_text(part).text for part in parts]
         return cls(data, slots, texts, rebuilds)
 
     def build(self) -> Activity:
         """The activity with each slot's text cut to its limit."""
         data = self.data
-        for slot, (start, count, rebuild) in zip(self.slots, self._rebuilds, strict=True):
-            _set(data, slot.path, _cut(rebuild(self.texts[start : start + count]), slot.limit))
+        for slot, (start, count, rebuild, precut) in zip(self.slots, self._rebuilds, strict=True):
+            _set(data, slot.path, _cut(rebuild(self.texts[start : start + count]), slot.limit, precut=precut))
         try:
             return Activity.model_validate(data)
         except ValidationError:

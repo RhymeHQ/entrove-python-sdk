@@ -64,6 +64,8 @@ def test_pii_is_masked_in_every_free_text_field():
         # Redacted before it is cut, so a long email can't be cut in half and slip through.
         ("output", "x" * 3990 + " " + EMAIL, "x" * 3990 + " [email]"),
         ("summary", "a" * 495 + f" {EMAIL} and more text", "a" * 495 + " …"),
+        # Cut before redaction too: the card split there is dropped, though the redacted text is under the limit.
+        ("summary", f"{EMAIL} " * 24 + "x" * 50 + " 4111 1111 1111 1111", "[email] " * 23 + "…"),
         # The server counts UTF-16 units: an emoji is two, and is never split.
         ("summary", "a" + "😀" * 250, "a" + "😀" * 249 + "…"),
         # A reference at its limit that redaction lengthens is cut, not refused by validation.

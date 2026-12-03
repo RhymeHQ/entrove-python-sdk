@@ -174,5 +174,89 @@
   {
     "input": "Trace 05102333-898e-4e2f-9cc2-a59b72cec3bd",
     "expected": "Trace 05102333-898e-4e2f-9cc2-a59b72cec3bd"
+  },
+  {
+    "input": "Card 4111 1111 1111 1111 123",
+    "expected": "Card [card] 123"
+  },
+  {
+    "input": "Card 4111111111111111 123",
+    "expected": "Card [card] 123"
+  },
+  {
+    "input": "Card 4111 1111 1111 1111 12/27",
+    "expected": "Card [card] 12/27"
+  },
+  {
+    "input": "2 5555 5555 5555 4444",
+    "expected": "2 [card]"
+  },
+  {
+    "input": "Paid with card-4111111111111111",
+    "expected": "Paid with card-[card]"
+  },
+  {
+    "input": "Card 4111.1111.1111.1111",
+    "expected": "Card [card]"
+  },
+  {
+    "input": "Card 4111–1111–1111–1111",
+    "expected": "Card [card]"
+  },
+  {
+    "input": "Card 4111\n1111\n1111\n1111",
+    "expected": "Card [card]"
+  },
+  {
+    "input": "Card ４１１１ １１１１ １１１１ １１１１",
+    "expected": "Card [card]"
+  },
+  {
+    "input": "Card 4111​1111​1111​1111",
+    "expected": "Card [card]"
+  },
+  {
+    "input": "IBAN DE89  3704 0044 0532 0130 00",
+    "expected": "IBAN [iban]"
+  },
+  {
+    "input": "IBAN GB82WEST12345698765432 ABCD",
+    "expected": "IBAN [iban] ABCD"
+  },
+  {
+    "input": "AB12-CD34-EF56 GB82WEST12345698765432",
+    "expected": "AB12-CD34-EF56 [iban]"
+  },
+  {
+    "input": "Ref SW19 NL91ABNA0417164300",
+    "expected": "Ref SW19 [iban]"
+  },
+  {
+    "input": "iban gb82 west 1234 5698 7654 32",
+    "expected": "iban [iban]"
+  },
+  {
+    "input": "IBAN GB82-WEST-1234-5698-7654-32",
+    "expected": "IBAN [iban]"
+  },
+  {
+    "input": "Call +44 7700 900123",
+    "expected": "Call [phone]"
+  },
+  {
+    "input": "Call +44 7700\n900123",
+    "expected": "Call [phone]"
+  },
+  {
+    "input": "Mail ｊａｎｅ＠ｅｘａｍｐｌｅ．ｃｏｍ now",
+    "expected": "Mail [email] now"
+  },
+  {
+    "input": "Mail jane@example.com.123",
+    "expected": "Mail [email].123"
+  },
+  {
+    "input": "Ｏｒｄｅｒ １２３",
+    "expected": "Ｏｒｄｅｒ １２３"
   }
 ]

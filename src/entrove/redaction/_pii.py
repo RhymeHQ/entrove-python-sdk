@@ -3,8 +3,9 @@
 Email, IBAN, card and phone are ported from agent-forge `backend/src/lib/pii.ts` and must keep matching exactly what it
 matches: the cases in `tests/redaction/fixtures/pii_cases.json` are shared with it. URL and IPv4 are the SDK's own.
 
-Text is normalised first (NFKC, zero-width characters removed), and what is returned is the normalised text with
-placeholders in it. UUIDs are set aside before any rule runs and put back after, so nothing inside one is ever masked.
+Rules match a normalised copy of the text (each code point NFKC-normalised, zero-width characters removed), and each
+match is masked at its span in the text as given, so text outside a mask is returned exactly as it was sent. UUIDs are
+set aside before any rule runs, so nothing inside one is ever masked.
 Every pattern does bounded work per position, so redaction time grows linearly with the text.
 """
 
@@ -15,7 +16,7 @@ from collections.abc import Callable
 from dataclasses import dataclass
 from typing import Literal
 
-from ._heuristics import national_ids, redact_heuristics
+from ._heuristics import PASSES, national_ids
 
 type PiiKind = Literal["email", "phone", "card", "iban", "url", "ip", "dob", "id", "address", "code"]
 
@@ -28,37 +29,67 @@ class Redacted:
     kinds: frozenset[PiiKind]
 
 
-_ZERO_WIDTH = re.compile(r"[\u200b-\u200d\u2060\ufeff]")
+_ZERO_WIDTH = frozenset("\u200b\u200c\u200d\u2060\ufeff")
 _UUID = re.compile(r"(?<![0-9A-Fa-f])[0-9A-Fa-f]{8}(?:-[0-9A-Fa-f]{4}){3}-[0-9A-Fa-f]{12}(?![0-9A-Fa-f])")
-# Each UUID is swapped for one private-use character, which no rule matches or treats as part of a word.
-_TOKEN_BASE = 0xF0000
-_TOKEN_MAX = 0xFFFD
+# A UUID is matched against as this one private-use character, which no rule matches or treats as part of a word.
+_UUID_TOKEN = "\U000f0000"
 
 
-def normalise(text: str) -> str:
-    """NFKC, without zero-width characters: what every rule matches against."""
-    return unicodedata.normalize("NFKC", _ZERO_WIDTH.sub("", text))
+class _Working:
+    """The text the rules match against, and for each of its characters the span of the text as given it came from.
 
+    Masks are placeholders here; `result` puts them into the text as given at those spans.
+    """
 
-def _set_aside_uuids(text: str) -> tuple[str, list[str]]:
-    uuids: list[str] = []
+    def __init__(self, given: str) -> None:
+        self.given = given
+        chars: list[str] = []
+        self.spans: list[tuple[int, int]] = []
+        for i, c in enumerate(given):
+            if c not in _ZERO_WIDTH:
+                normal = unicodedata.normalize("NFKC", c)
+                chars.append(normal)
+                self.spans += [(i, i + 1)] * len(normal)
+        self.text = "".join(chars)
+        self.mask_ids = [0] * len(self.text)  # which mask a character belongs to; 0 for none
+        self._masks = 0
+        self.replace(_UUID_TOKEN, [m.span() for m in _UUID.finditer(self.text)], mask=False)
 
-    def token(m: re.Match[str]) -> str:
-        if len(uuids) >= _TOKEN_MAX:
-            return m[0]
-        uuids.append(m[0])
-        return chr(_TOKEN_BASE + len(uuids) - 1)
+    def replace(self, new: str, found: list[tuple[int, int]], *, mask: bool = True) -> None:
+        """Replace each of `found` (sorted, not overlapping) with `new`, mapped to the span its characters came from."""
+        if not found:
+            return
+        text, spans, ids, last = [], [], [], 0
+        for start, end in found:
+            self._masks += 1
+            span = (self.spans[start][0], self.spans[end - 1][1])
+            text += [self.text[last:start], new]
+            spans += [*self.spans[last:start], *[span] * len(new)]
+            ids += [*self.mask_ids[last:start], *[self._masks if mask else 0] * len(new)]
+            last = end
+        self.text = "".join(text) + self.text[last:]
+        self.spans = spans + self.spans[last:]
+        self.mask_ids = ids + self.mask_ids[last:]
 
-    return _UUID.sub(token, text), uuids
-
-
-_TOKEN = re.compile(f"[{chr(_TOKEN_BASE)}-{chr(_TOKEN_BASE + _TOKEN_MAX - 1)}]")
-
-
-def _put_back_uuids(text: str, uuids: list[str]) -> str:
-    if not uuids:
-        return text
-    return _TOKEN.sub(lambda m: uuids[i] if (i := ord(m[0]) - _TOKEN_BASE) < len(uuids) else m[0], text)
+    def result(self) -> str:
+        """The text as given, with each mask's placeholder in place of the span it came from."""
+        out: list[str] = []
+        upto, k = 0, 0
+        while k < len(self.text):
+            start, end = self.spans[k]
+            if mask := self.mask_ids[k]:
+                j = k
+                while j < len(self.text) and self.mask_ids[j] == mask:
+                    j += 1
+                out += [self.given[upto:start], self.text[k:j]]
+                upto, k = max(upto, end), j
+            else:
+                if end > upto:
+                    out.append(self.given[upto:end])
+                    upto = end
+                k += 1
+        out.append(self.given[upto:])
+        return "".join(out)
 
 
 def _luhn_ok(match: str) -> bool:
@@ -167,21 +198,29 @@ def _matches(text: str, pattern: re.Pattern[str], spans: _Spans) -> list[_Span]:
     return [span for m in pattern.finditer(text) for span in spans(m)]
 
 
+def _redact(text: str, *, heuristics: bool) -> Redacted:
+    working = _Working(text)
+    kinds: set[PiiKind] = set()
+    passes: list[tuple[PiiKind, Callable[[str], list[_Span]]]] = [
+        (kind, lambda t, p=pattern, s=spans: _matches(t, p, s)) for kind, pattern, spans in _RULES
+    ]
+    if heuristics:
+        passes += PASSES
+    for kind, find in passes:
+        if found := find(working.text):
+            kinds.add(kind)
+            working.replace(f"[{kind}]", found)
+    return Redacted(working.result(), frozenset(kinds))
+
+
+def redact_patterns(text: str) -> Redacted:
+    """`redact_text` without the rule-based detectors: the part ported from agent-forge, which must match it."""
+    return _redact(text, heuristics=False)
+
+
 def redact_text(text: str) -> Redacted:
     """Replace contact details, payment numbers, dates of birth, national ids and addresses with their [kind]."""
-    text, uuids = _set_aside_uuids(normalise(text))
-    kinds: set[PiiKind] = set()
-    for kind, pattern, spans in _RULES:
-        found = _matches(text, pattern, spans)
-        if found:
-            kinds.add(kind)
-            parts, last = [], 0
-            for start, end in found:
-                parts += [text[last:start], f"[{kind}]"]
-                last = end
-            text = "".join(parts) + text[last:]
-    text, more = redact_heuristics(text)
-    return Redacted(_put_back_uuids(text, uuids), frozenset(kinds | more))
+    return _redact(text, heuristics=True)
 
 
 # What can't be masked in an id without breaking it, so an activity with one in an id is not sent.
@@ -194,7 +233,7 @@ def holds_unmaskable_pii(text: str) -> bool:
     A match made of digits alone is taken for a numeric ticket or order id, which may happen to pass a Luhn or NIR check
     or look like a national phone number; a phone written with `+`, spaces or dashes still counts.
     """
-    text, _ = _set_aside_uuids(normalise(text))
+    text = _Working(text).text
     found = [
         text[start:end]
         for kind, pattern, spans in _RULES
