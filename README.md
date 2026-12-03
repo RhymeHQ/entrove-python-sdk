@@ -175,6 +175,57 @@ Without `claim_token=`, each `claim_activity` call generates its own token and r
 
 `release_claim(external_id, claim_token=token)` ends the lease held under `token` without finishing the turn. It returns a `ClaimRelease` whose `result` is `released` (the lease has ended; the activity stays `pending` and can be claimed at once), `not_held` (another token holds the lease, there is no live claim, or the activity is `failed`) or `finished` (the activity is `done`, `handed_over` or `no_action`). An id nothing was posted or claimed under raises `NotFoundError`.
 
+### Tool calls
+
+`tools` and `model_calls` let the Evaluator draw a turn as a waterfall: one bar per tool call or model request, placed by when it started and sized by how long it took, grouped by workflow step. `ToolTrace` times them for you on a monotonic clock, as offsets from the turn's start, so send `trace.started_at` as `occurred_at` (the start of the turn) and keep `duration_ms` for the whole turn:
+
+```python
+import asyncio
+
+from entrove import Activity, ActivityRequest, ToolTrace
+
+
+async def get_order(order_id: str) -> dict:
+    return {"id": order_id}
+
+
+async def get_customer(order_id: str) -> dict:
+    return {"order": order_id}
+
+
+async def turn() -> Activity:
+    trace = ToolTrace()  # pass started_at= to count from when you picked up the ticket
+
+    async def traced(name: str, call):
+        async with trace.call(name, step="find-order"):  # an exception inside records ok=False and propagates
+            return await call
+
+    with trace.model_call("claude-sonnet-4-6", step="find-order") as span:
+        span.input_tokens, span.output_tokens = 1200, 80  # from the model's response
+    await asyncio.gather(traced("get_order", get_order("A1")), traced("get_customer", get_customer("A1")))
+
+    return Activity(
+        external_id="zendesk:4821:3",
+        status="done",
+        request=ActivityRequest(source="zendesk", id="4821"),
+        occurred_at=trace.started_at,
+        duration_ms=trace.elapsed_ms(),
+        tools=trace.calls,
+        model_calls=trace.model_calls,
+    )
+
+
+client.post_activity(await turn())
+```
+
+- The two lookups ran together, so they show as overlapping bars. Each list is in the order calls started, keeps the first 500 (as many as an activity takes) and warns past that.
+- A tool call or model request can have an `id`, and a call made inside another (a tool that runs a sub-agent) names it as `parent_id`. Ids are unique across `tools` and `model_calls`.
+- `model_calls` carries each request's timing and tokens; `usage` stays the per-model totals.
+- Send only timing, keys and token counts: never tool arguments, results, prompts or error messages.
+- Calls without `offset_ms` are drawn end to end in list order.
+
+**Don't send `offset_ms`, `step`, `id`, `parent_id` or `model_calls` until the Entrove server accepts them.** Its `tools` items are strict, so a server without them rejects the activity (`invalid_field`) instead of ignoring the keys.
+
 ### Batching
 
 `post_activities` takes up to 100 activities per call. To send more, use `post_all`. It posts them in order, in batches of up to 100:

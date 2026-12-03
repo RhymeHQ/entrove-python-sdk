@@ -21,6 +21,7 @@ from ._exceptions import (
     RateLimitError,
     UnsupportedMediaTypeError,
 )
+from ._trace import CallSpan, ToolTrace
 from .types import (
     MAX_BATCH,
     MAX_INTENT_RESULTS,
@@ -44,6 +45,7 @@ from .types import (
     ItemError,
     ItemWarning,
     Me,
+    ModelCall,
     ModelUsage,
     PostAllResult,
     Reference,
@@ -91,6 +93,7 @@ __all__ = [
     "ClaimLost",
     "ClaimRelease",
     "BatchCounts",
+    "CallSpan",
     "ConflictError",
     "DroppedActivity",
     "Entrove",
@@ -104,6 +107,7 @@ __all__ = [
     "ItemError",
     "ItemWarning",
     "Me",
+    "ModelCall",
     "ModelUsage",
     "NotFoundError",
     "PayloadTooLargeError",
@@ -118,6 +122,7 @@ __all__ = [
     "StoredActivity",
     "ToolCall",
     "ToolDefinition",
+    "ToolTrace",
     "UnsupportedMediaTypeError",
     "WorkflowEdge",
     "WorkflowGraph",
