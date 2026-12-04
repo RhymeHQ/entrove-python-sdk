@@ -531,6 +531,10 @@ def test_fake_latest_activity_serves_the_newest_turn_on_the_request_like_the_api
             }
         )
     fake.post_activity({"externalId": "zd:1:c", "status": "done", "step": {"key": "other"}, "runId": "zd:1:x"})
+    # A newer turn the agent chose not to act on doesn't hide the paused run.
+    later = datetime(2026, 12, 4, 11, tzinfo=UTC)
+    fake.claim_activity("zd:1:d", lease_seconds=60, occurred_at=later, claim_token="t", request=ticket)
+    fake.post_activity({"externalId": "zd:1:d", "status": "no_action", "claimToken": "t"})
 
     latest = fake.latest_activity(ticket)
     assert latest is not None and latest.step is not None
