@@ -5,7 +5,7 @@ support tickets in the style of Runa's agentic CS agent (gift cards, payouts). N
 model or the network.
 
 ```
-uv run python -m evals.redaction                        # dev and test, 300 tickets each, seed 0
+uv run python -m evals.redaction                        # dev, test and fresh, 300 tickets each, seed 0
 uv run python -m evals.redaction --split test --n 1000 --show-leaks 20
 uv run python -m evals.redaction --spec path/to/pii_shapes.json --json
 uv run python -m evals.redaction --spec path/to/pii_shapes.json --known   # plus each ticket's known fields
@@ -38,6 +38,14 @@ tickets every time. Each ticket has gold spans `{start, end, kind, detail}` and 
   intake forms, internal notes, side conversations with issuers. `test` is written differently: chat transcripts,
   quoted replies, `key=value` and JSON-ish dumps, terse lowercase messages, shorthand notes. Tune on dev; report both.
   The split also changes the seed, so dev and test values differ too.
+- **A third family, `fresh`,** held out again for `username`, `pin` and `gift_code` after `test` had been read for
+  them, written without looking at the detector. Styles neither other family uses, in all seven languages: SMS
+  shorthand, bare answers to an agent's question, bulleted and numbered lists, values in quotes, «», backticks,
+  parentheses or (digits only) square brackets, and English form, CSV, YAML, query-string and tool-call dumps. It also
+  writes the values in ways the others don't, each its own `detail`: `pin/cvv`, `pin/otp`, `pin/spaced`,
+  `gift_code/lowercase`, `gift_code/spaced`, `gift_code/split` (over two lines), and usernames shaped `at`
+  (`@first_last`), `camel`, `dashed` and `year`. Names, a few phones and the usual negatives sit around them, but
+  `fresh` is only meant to be read for those three kinds. Don't tune on it.
 
 - **Known fields.** Each ticket also carries the structured fields the agentic CS agent holds, as `known` keyed by
   placeholder kind: the requester's email always; the requester's name as the full name (75%), the first name only

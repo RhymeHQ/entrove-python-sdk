@@ -1,6 +1,6 @@
 """`uv run python -m evals.redaction`: score `entrove.redaction.redact_text` on synthetic tickets.
 
-uv run python -m evals.redaction                       # dev and test, 300 tickets each, seed 0
+uv run python -m evals.redaction                       # dev, test and fresh, 300 tickets each, seed 0
 uv run python -m evals.redaction --split test --n 1000 --show-leaks 20
 uv run python -m evals.redaction --spec pii_shapes.json --json
 """
@@ -84,7 +84,7 @@ def main(argv: list[str] | None = None) -> None:
     parser = argparse.ArgumentParser(
         prog="python -m evals.redaction", description="Score entrove.redaction on synthetic tickets."
     )
-    parser.add_argument("--split", choices=["dev", "test"], help="one template family; both when omitted")
+    parser.add_argument("--split", choices=["dev", "test", "fresh"], help="one template family; all three when omitted")
     parser.add_argument("--spec", help="a redaction spec (JSON or Markdown) passed to redact_text(text, spec=...)")
     parser.add_argument(
         "--known",
@@ -103,7 +103,7 @@ def main(argv: list[str] | None = None) -> None:
     redact = _redactor(args.spec, args.known)
     results: dict[str, object] = {}
     dump = open(args.dump, "w", encoding="utf-8") if args.dump else None  # noqa: SIM115
-    for split in [args.split] if args.split else ["dev", "test"]:
+    for split in [args.split] if args.split else ["dev", "test", "fresh"]:
         samples = generate(split, args.n, args.seed)
         if dump:
             for s in samples:

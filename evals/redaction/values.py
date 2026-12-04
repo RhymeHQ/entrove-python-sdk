@@ -200,6 +200,19 @@ def username(rng: random.Random, p: Person) -> str:
     )
 
 
+def handle(rng: random.Random, p: Person) -> tuple[str, str]:
+    """A username in a shape `username` doesn't make, for the fresh split: (value, shape)."""
+    f, la = ascii_fold(p.first).replace("-", ""), ascii_fold(p.last).replace("-", "")
+    shape = rng.choice(["at", "camel", "dashed", "year"])
+    if shape == "at":
+        return f"@{f}_{la}", shape
+    if shape == "camel":
+        return f"{f.capitalize()}{la.capitalize()}{rng.randint(1, 99)}", shape
+    if shape == "dashed":
+        return f"{f}-{la}-{rng.randint(1, 99)}", shape
+    return f"{la}{rng.randint(1975, 2006)}", shape
+
+
 # --- phones -----------------------------------------------------------------------------------------------------------
 
 

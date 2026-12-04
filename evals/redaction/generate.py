@@ -117,6 +117,33 @@ def _nid(t: _Ticket) -> list[Piece]:
     return [(v.NATIONAL_IDS[kind](t.rng), "national_id", None, kind)]
 
 
+def _pin_spaced(t: _Ticket) -> list[Piece]:
+    p = v.digits(t.rng, 4)
+    return [(t.rng.choice([" ".join(p), f"{p[:2]} {p[2:]}"]), "pin", None, "spaced")]
+
+
+def _gift_split(t: _Ticket) -> list[Piece]:
+    """A gift code broken over two lines, as copied from a narrow PDF or typed in an SMS."""
+    code = v.gift_code(t.rng)
+    if "-" in code:
+        parts = code.split("-")
+        cut = len(parts) // 2
+        text = "-".join(parts[:cut]) + t.rng.choice(["-\n", "\n"]) + "-".join(parts[cut:])
+    else:
+        text = code[: len(code) // 2] + "\n" + code[len(code) // 2 :]
+    return [(text, "gift_code", None, "split")]
+
+
+def _gift_spaced(t: _Ticket) -> list[Piece]:
+    code = v.gift_code(t.rng)
+    return [(code.replace("-", " ") if "-" in code else v.group(code, [4] * 8), "gift_code", None, "spaced")]
+
+
+def _handle(t: _Ticket) -> list[Piece]:
+    value, shape = v.handle(t.rng, t.person)
+    return [(value, "username", None, shape)]
+
+
 def _neg(kind: str, make: Callable[[random.Random], str]) -> Callable[[_Ticket], list[Piece]]:
     return lambda t: [(make(t.rng), None, kind, "")]
 
@@ -145,10 +172,18 @@ _SLOTS: dict[str, Callable[[_Ticket], list[Piece]]] = {
     "dob": lambda t: _gold("dob", t.lang)(v.dob(t.rng, t.lang)),
     "nid": _nid,
     "username": lambda t: _gold("username")(v.username(t.rng, t.person)),
+    "handle": _handle,
     # payment and Runa
     "card": lambda t: _gold("card")(v.card(t.rng)),
     "pin": lambda t: _gold("pin")(v.pin(t.rng)),
     "gift_code": lambda t: _gold("gift_code")(v.gift_code(t.rng)),
+    # fresh split only: other ways the same values are written
+    "cvv": lambda t: _gold("pin", "cvv")(v.digits(t.rng, t.rng.choice([3, 3, 4]))),
+    "otp": lambda t: _gold("pin", "otp")(v.digits(t.rng, 6)),
+    "pin_spaced": _pin_spaced,
+    "gift_lc": lambda t: _gold("gift_code", "lowercase")(v.gift_code(t.rng).lower()),
+    "gift_split": _gift_split,
+    "gift_spaced": _gift_spaced,
     "serial": lambda t: _gold("card_serial")(v.serial(t.rng)),
     "iban": lambda t: _gold("iban", t.lang)(v.iban(t.rng, t.lang)),
     "sort_code": lambda t: _gold("sort_code")(v.sort_code(t.rng)),
@@ -167,6 +202,14 @@ _SLOTS: dict[str, Callable[[_Ticket], list[Piece]]] = {
     "n_sku": _neg("sku", v.neg_sku),
     "n_brand": _neg("brand", v.neg_brand),
     "n_kb": _neg("kb_term", v.neg_kb),
+}
+
+# Each split's template family and how a ticket is put together from it. `fresh` is a second held-out family, for
+# usernames, PINs and gift codes only, written after `test` was read for those kinds.
+SPLITS = {
+    "dev": (templates.DEV, templates.compose_dev),
+    "test": (templates.TEST, templates.compose_test),
+    "fresh": (templates.FRESH, templates.compose_fresh),
 }
 
 _HOLE = re.compile(r"\{(\w+)\}")
@@ -270,24 +313,28 @@ def _name_form(text: str, span: Span) -> str:
     return "mid_sentence"
 
 
+# A bracket may wrap a slot of digits only ("PIN [{pin}]"): kept as given, "[4821]" can't be read as a placeholder.
+_DIGITS_IN_BRACKETS = re.compile(r"\[\{(?:pin|cvv|otp|pin_spaced)\}\]")
+
+
 def check_templates() -> None:
     """Fail fast on a template hole with no slot, or a bracket a placeholder could be confused with."""
-    for split, family in (("dev", templates.DEV), ("test", templates.TEST)):
-        for lang, parts in family.items():
+    for split in SPLITS:
+        for lang, parts in SPLITS[split][0].items():
             for part, items in parts.items():
                 for item in items:
                     for hole in _HOLE.findall(item):
                         if hole not in _SLOTS:
                             raise ValueError(f"{split}/{lang}/{part}: unknown slot {{{hole}}}")
-                    if "[" in item or "]" in item:
+                    bare = _DIGITS_IN_BRACKETS.sub("", item)
+                    if "[" in bare or "]" in bare:
                         raise ValueError(f"{split}/{lang}/{part}: brackets are reserved for placeholders")
 
 
 def generate(split: str, n: int, seed: int) -> list[Sample]:
-    """`n` tickets of the `dev` or `test` template family, the same for the same seed."""
+    """`n` tickets of the `dev`, `test` or `fresh` template family, the same for the same seed."""
     v.check_unseen()
-    family = templates.DEV if split == "dev" else templates.TEST
-    compose = templates.compose_dev if split == "dev" else templates.compose_test
+    family, compose = SPLITS[split]
     # The split is part of the seed, so dev and test values differ as well as their templates.
     rng = random.Random(f"{split}:{seed}")
     langs, weights = zip(*templates.LANG_WEIGHTS.items(), strict=True)

@@ -1,5 +1,40 @@
 # Redaction eval: baseline
 
+## Fresh split for usernames, PINs and gift codes (2026-12-04)
+
+`test` is spent for these three kinds (its leaks were read while building the spec), so `--split fresh` holds them out
+again: new templates in styles no other family uses and new ways of writing the values (see the README). Scored on
+the code at `f7d5c7d`, `--split fresh --n 1000 --seed 0 --known`, without and with `examples/redaction/agentic_cs.json`.
+`dev` and `test` tickets are byte-identical to before.
+
+| split | kind | n | no spec + known | spec + known |
+|---|---|---|---|---|
+| test | username | 40 | 0.000 | 0.000 |
+| test | pin | 593 | 0.754 | 0.879 |
+| test | gift_code | 169 | 0.888 | 0.923 |
+| **fresh** | username | 1008 | 0.420 | 0.420 |
+| **fresh** | pin | 1708 | 0.444 | 0.444 |
+| **fresh** | gift_code | 2207 | 0.595 | 0.595 |
+
+Span recall. On fresh the spec adds nothing for these kinds; it lifts `error_code` survival 0.872 → 0.942 and brand
+0.945 → 1.000, and precision 0.971 → 0.976 (fresh's overall figures mix in names and aren't the point).
+
+By detail on fresh (span recall; the same with and without the spec):
+
+| detail | n | recall | | detail | n | recall |
+|---|---|---|---|---|---|---|
+| pin (plain) | 780 | 0.591 | | gift_code (plain) | 1264 | 0.773 |
+| pin/cvv | 460 | 0.239 | | gift_code/lowercase | 395 | 0.744 |
+| pin/otp | 282 | 0.479 | | gift_code/spaced | 299 | 0.134 |
+| pin/spaced | 186 | 0.285 | | gift_code/split | 249 | 0.004 |
+| username (plain) | 418 | 0.000 | | username/at | 136 | 1.000 |
+| username/camel | 164 | 0.634 | | username/dashed | 136 | 0.669 |
+| username/year | 154 | 0.597 | | | | |
+
+Negatives on fresh that something masks (survival, no spec → spec): `sku` 0.734 → 0.734, `error_code` 0.872 → 0.942,
+`brand` 0.945 → 1.000, `version` 0.986, `ticket_id` 1.000 → 0.998; amounts, dates, timestamps and capitalised words
+all survive.
+
 ## Example spec tidied over the generic layer (2026-12-04)
 
 The example spec (`examples/redaction/agentic_cs.json`) drops what the generic layer does as well: its name cues and
