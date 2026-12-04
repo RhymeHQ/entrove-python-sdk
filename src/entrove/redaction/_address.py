@@ -121,12 +121,18 @@ _AFTER = re.compile(rf"{_JOIN}(?:{_UNIT})(?![\w])")
 _POST_AFTER = re.compile(rf"(?:{_JOIN}|{_JOIN_LINE})(?:{_POSTTOWN})(?![\w-])")
 _UNIT_START = re.compile(rf"(?:{_UNIT}){_JOIN}")
 _POSTTOWN_START = re.compile(rf"(?:{_POSTTOWN})(?![\w-])")
-# A month and a day, not a street: "On March 12, 2026 I ordered" isn't a street, postcode and town.
+# A month word, so a date, not a street: "On March 12, 2026 I ordered", "12 March 2026 My order".
 _MONTH_DAY = re.compile(
     r"(?<![^\W_])(?i:jan|feb|mar|apr|may|jun|jul|aug|sep|sept|oct|nov|dec|january|february|march|april|june|july"
     r"|august|september|october|november|december|januar|februar|marts|märz|maj|mai|juni|juli|oktober|dezember"
     r"|janvier|février|mars|avril|juin|juillet|août|septembre|octobre|novembre|décembre|enero|febrero|marzo|abril"
-    r"|mayo|junio|julio|agosto|septiembre|octubre|noviembre|diciembre|januari|februari|maart|mei|augustus)\.?[ \t]{1,3}\d"
+    r"|mayo|junio|julio|agosto|septiembre|octubre|noviembre|diciembre|januari|februari|maart|mei|augustus)\.?(?![^\W_])"
+)
+# A number of something, not a house number: "send to Runa 500 DKK", "I live in Denmark 5 years".
+_NOT_HOUSE_AFTER = re.compile(
+    r"[ \t]{0,3}(?:[$€£¥%]|(?<![^\W_])(?:USD|EUR|GBP|DKK|SEK|NOK|CHF|PLN|kr|zł|(?i:euros?|dollars?|pounds?|years?|months?"
+    r"|weeks?|days?|hours?|minutes?|times|år|måneder|uger|dage|timer|jahre|monate|wochen|tage|stunden|ans|mois|jours"
+    r"|heures|años|meses|semanas|días|horas|jaar|maanden|weken|dagen|uur|lat|miesięcy|tygodni|dni|godzin|uhr))(?![^\W_]))"
 )
 
 _ADDRESS_WORDS = (
@@ -182,13 +188,13 @@ def find_addresses(text: str) -> list[tuple[int, int]]:
     # Any capitalised words and a number, with a postcode and town after them: "Lange Voorhout 58, 2514 JK Den Haag".
     for m in _STREET_LOOSE.finditer(text):
         start, end, _, posted = _extend(text, *m.span())
-        if posted and not _MONTH_DAY.search(text, m.start(), m.end()):
+        if posted and not _MONTH_DAY.search(text, m.start(), m.end()) and not _NOT_HOUSE_AFTER.match(text, m.end()):
             spans.append((start, end))
     for _, cue_end in cues:
         at = cue_end
         if unit := _UNIT_START.match(text, at):
             at = unit.end()
-        if loose := _STREET_LOOSE.match(text, at):
+        if (loose := _STREET_LOOSE.match(text, at)) and not _NOT_HOUSE_AFTER.match(text, loose.end()):
             spans.append(_extend(text, cue_end if unit else loose.start(), loose.end())[:2])
         elif post := _POSTTOWN_START.match(text, at):
             spans.append((cue_end, post.end()))

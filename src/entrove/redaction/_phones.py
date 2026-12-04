@@ -73,7 +73,7 @@ _PHONE_VERBS = (
 # Not inside a placeholder: "[phone]" earlier on the line is no phone word.
 _PHONE_WORD = re.compile(rf"(?<![^\W_])(?<!\[)(?:(?P<noun>(?i:{_PHONE_NOUNS}))|(?i:{_PHONE_VERBS}))(?![^\W_])")
 _LOOK_BACK = 48  # characters before a number, on its line, where a phone word counts
-_NEXT = 4  # characters between a phone noun and a number right after it ("Tlf. ", "Tel.: ")
+_NEXT = re.compile(r"[ \t.:#=-]{0,4}")  # between a phone noun and a number right after it ("Tlf. ", "Tel.: ")
 
 
 def _valid(digits: str, regions: tuple[str, ...]) -> bool:
@@ -95,7 +95,9 @@ def _cue(text: str, start: int) -> str | None:
     cues = list(_PHONE_WORD.finditer(text, line_start, start))
     if not cues:
         return None
-    return ("noun_next" if start - cues[-1].end() <= _NEXT else "noun") if cues[-1]["noun"] else "verb"
+    if not cues[-1]["noun"]:
+        return "verb"
+    return "noun_next" if _NEXT.fullmatch(text, cues[-1].end(), start) else "noun"
 
 
 def phone_finder(regions: tuple[str, ...]) -> Callable[[str], list[tuple[int, int]]]:

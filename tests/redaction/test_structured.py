@@ -32,6 +32,7 @@ SPEC = RedactionSpec.load(Path(__file__).parents[2] / "examples/redaction/agenti
         ("Mi dirección es Calle Mayor 53, 3ºIzq.", "Mi dirección es [address]."),
         ("address: Lange Voorhout 58-H; Meir 12, 2000 Antwerpen", "address: [address]; [address]"),
         ("Jeg bor på Kirkebakken 4. On March 12, 2026 I wrote", "Jeg bor på [address]. On March 12, 2026 I wrote"),
+        ("send to Runa 500 DKK; 12 March 2026 My order", "send to Runa 500 DKK; 12 March 2026 My order"),
         ("3 Musketeers Way, Spring 2024 at Gate 12", "3 Musketeers Way, Spring 2024 at Gate 12"),
         # Digit-group runs before the card rule: a closed-loop PAN, a serial, a bank account.
         ("card 7450 6291 7527 9475 321, serial 2656 3767 5940 2565 0866 9692", "card [card], serial [code]"),
