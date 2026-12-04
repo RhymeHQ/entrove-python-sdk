@@ -1,7 +1,7 @@
 """Synthetic values for the generator: names, contact details, ids with valid check digits, codes and hard negatives.
 
 Every value is made up from a seeded `random.Random`. Names are common given names and surnames, mixed across
-countries; none is meant to point at a real person. Domains are `example.*`, `*.test` or webmail hosts with made-up
+countries, plus rare and invented ones the SDK's name lists lack (`UNSEEN_FIRST`, `UNSEEN_LAST`); none is meant to point at a real person. Domains are `example.*`, `*.test` or webmail hosts with made-up
 local parts. Phone numbers use each country's format with random digits (UK mobiles in Ofcom's drama range).
 """
 
@@ -155,8 +155,11 @@ def check_unseen() -> None:
                 raise ValueError(f"unseen name {name!r} is also in the eval's seen pools")
 
 
-def unseen_person(rng: random.Random, lang: str) -> Person:
-    return Person(rng.choice(UNSEEN_FIRST), rng.choice(UNSEEN_LAST), lang)
+def unseen_person(rng: random.Random, lang: str, split: str) -> Person:
+    """An unseen name, from dev's half of the pools (even places) or test's (odd), so a rule fitted to dev's unseen
+    names isn't fitted to test's. The pools are grouped by region, so each half spans every region."""
+    half = slice(0, None, 2) if split == "dev" else slice(1, None, 2)
+    return Person(rng.choice(UNSEEN_FIRST[half]), rng.choice(UNSEEN_LAST[half]), lang)
 
 
 def person(rng: random.Random, lang: str) -> Person:

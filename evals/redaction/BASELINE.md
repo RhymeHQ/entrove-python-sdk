@@ -10,8 +10,12 @@ The generator changed so the eval measures generalisation, not memorisation:
   ones. `generate()` calls `values.check_unseen()` first, which fails if any word of them, case- and accent-folded, is
   in any `src/entrove/redaction/data/names/*.txt` or in the eval's own seen pools. In both splits each ticket's
   requester and other person are, independently, given an unseen name 20% of the time, drawn from a side RNG
-  (`unseen:<ticket id>`), so nothing else in the ticket changes. Name rows `seen names` / `unseen names` (in
-  `by_name_source`) split name recall by it.
+  (`unseen:<ticket id>`), so nothing else in the ticket changes. Dev draws from the even places of the pools and test
+  from the odd ones (each half spans every region), so a rule fitted to dev's unseen names isn't fitted to test's.
+  Name rows `seen names` / `unseen names` / `agent names` (in `by_name_source`) split name recall by it; agents are
+  never unseen and never known fields, so they have their own row. "Seen" means from the eval's own pools, which
+  are mostly but not all in the SDK's first-name list; the SDK ships no surname list, so seen surnames are unlisted
+  too, and the two groups also differ in shape (unseen names are single words, long, none word-like).
 - **Fresh test wording.** The five test lines a detection worker saw were replaced with new keys and order:
   `sort … acct …` → `a/c no. {account}, branch {sort_code}`; `reg … kto …` → `kontonr {account}, regnr {sort_code}`;
   `dob={dob}` in the `requester_name=` dump → a `crm>` line with `born {dob}`; `username …, pw reset` → `i log in as
@@ -20,24 +24,29 @@ The generator changed so the eval measures generalisation, not memorisation:
   unseen name, where only the name and what derives from it (email, username) differ. Test tickets are a new draw
   from the same template mix: the new lines fill their holes in a different order, which shifts the RNG stream, so
   test tickets differ from the first changed line on (10880 gold spans vs 11006). They are stable for a seed again
-  from here.
+  from here. On dev, 18 of the 740 unchanged tickets still differ in `known`: an unseen other person who appears only
+  as the cardholder field, not in the text.
+- **Not reworded.** Test still has `dob {dob}` in two English lines and `<key>={dob}` dumps in the six other
+  languages, so most test `dob` spans are in wording of the kind the worker saw; and the new Danish `regnr` is close
+  to dev's `reg.nr.`. The reworded CRM line's name (`| holder {full}`) is classed `mid_sentence`, where
+  `requester_name={full}` was `header`, which shifts the test name-form rows a little.
 
 All four modes, `--n 1000 --seed 0`, engine at `73b7fd6` (engine, names and vault merged; struct not yet),
 `--spec examples/redaction/agentic_cs.json`. "v1" is the old data on the same engine, for comparison; the scorer has
 no vault mode.
 
-| split | mode | span recall v1 → v2 | char recall v2 | precision v2 | neg. survival v2 | name v1 → v2 | seen names | unseen names |
-|---|---|---|---|---|---|---|---|---|
-| dev | no spec | 0.406 → 0.406 | 0.521 | 0.990 | 0.970 | 0.000 → 0.000 | 0.000 | 0.000 |
-| dev | `--known` | 0.696 → 0.696 | 0.740 | 0.993 | 0.970 | 0.703 → 0.703 | 0.681 | 0.802 |
-| dev | `--spec` | 0.882 → 0.879 | 0.889 | 0.994 | 0.970 | 0.995 → 0.987 | 0.996 | 0.949 |
-| dev | `--spec --known` | 0.883 → 0.881 | 0.890 | 0.994 | 0.970 | 0.998 → 0.991 | 0.999 | 0.956 |
-| test | no spec | 0.299 → 0.305 | 0.442 | 0.994 | 0.975 | 0.000 → 0.000 | 0.000 | 0.000 |
-| test | `--known` | 0.677 → 0.683 | 0.752 | 0.995 | 0.975 | 0.723 → 0.722 | 0.696 | 0.856 |
-| test | `--spec` | 0.872 → 0.868 | 0.893 | 0.995 | 0.971 | 0.971 → 0.963 | 0.974 | 0.909 |
-| test | `--spec --known` | 0.874 → 0.873 | 0.897 | 0.995 | 0.971 | 0.975 → 0.974 | 0.976 | 0.965 |
+| split | mode | span recall v1 → v2 | char recall v2 | precision v2 | neg. survival v2 | name v1 → v2 | seen | unseen | agent |
+|---|---|---|---|---|---|---|---|---|---|
+| dev | no spec | 0.406 → 0.406 | 0.520 | 0.990 | 0.970 | 0.000 → 0.000 | 0.000 | 0.000 | 0.000 |
+| dev | `--known` | 0.696 → 0.696 | 0.740 | 0.993 | 0.970 | 0.703 → 0.703 | 0.821 | 0.802 | 0.004 |
+| dev | `--spec` | 0.882 → 0.879 | 0.889 | 0.994 | 0.970 | 0.995 → 0.986 | 0.995 | 0.946 | 1.000 |
+| dev | `--spec --known` | 0.883 → 0.880 | 0.890 | 0.994 | 0.970 | 0.998 → 0.990 | 0.998 | 0.954 | 1.000 |
+| test | no spec | 0.299 → 0.305 | 0.442 | 0.994 | 0.975 | 0.000 → 0.000 | 0.000 | 0.000 | 0.000 |
+| test | `--known` | 0.677 → 0.683 | 0.751 | 0.995 | 0.975 | 0.723 → 0.722 | 0.827 | 0.858 | 0.002 |
+| test | `--spec` | 0.872 → 0.868 | 0.893 | 0.995 | 0.971 | 0.971 → 0.964 | 0.973 | 0.913 | 0.977 |
+| test | `--spec --known` | 0.874 → 0.873 | 0.897 | 0.995 | 0.971 | 0.975 → 0.974 | 0.975 | 0.968 | 0.977 |
 
-Names: dev n = 2681 seen / 611 unseen, test 4101 / 805.
+Name spans: dev 2220 seen / 611 unseen / 461 agent, test 3450 / 805 / 651.
 
 Test kinds behind the reworded lines, span recall v1 → v2 (all four modes alike unless noted):
 
@@ -51,12 +60,13 @@ Test kinds behind the reworded lines, span recall v1 → v2 (all four modes alik
 
 What the numbers say:
 
-- **The name detector partly memorises its list.** With the spec, unseen names are masked at 0.949 (dev) and 0.909
-  (test) against 0.996 and 0.974 for seen ones: a 5–7 point gap the v1 data couldn't show. Known fields close most of it on test (0.965) because a name in a field is matched as
-  given.
-- **Known fields alone do better on unseen names** (0.80 / 0.86) than on seen ones (0.68 / 0.70), most likely because the seen pools
-  hold the short and word-like names (Will, Mei, Rich) the known-value matcher skips on purpose, while the unseen ones
-  are long and distinctive.
+- **Name detection does worse on names it wasn't written around.** With the spec, unseen names are masked at 0.946
+  (dev) and 0.913 (test) against 0.995 and 0.973 for seen ones: a 5–6 point gap the v1 data couldn't show. Part of
+  it may be shape rather than list membership (see "seen" above); non-ASCII letters aren't the cause (the reviewer
+  measured non-ASCII unseen names only 2–3 points below ASCII ones). Known fields close most of the gap on test
+  (0.968), since a name in a field is matched as given.
+- **Known fields alone treat seen and unseen names alike** (0.82 / 0.80 dev, 0.83 / 0.86 test): matching a given
+  value doesn't depend on a list. Agents' names are never fields and stay at 0.00 without the spec.
 - **The bank line was being remembered.** With the spec, test `bank_account` drops from 0.70 to 0.41 once `acct` and
   `kto` are reworded (`a/c no.`, `kontonr`); `sort_code` stays at 0.14 and `username` at 0.00. `dob` is unchanged in
   substance (the `born` line is caught about as well as `dob=`).

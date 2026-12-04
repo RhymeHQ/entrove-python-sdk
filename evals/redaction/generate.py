@@ -68,7 +68,7 @@ type Piece = tuple[str, str | None, str | None, str]
 class _Ticket:
     """One ticket's cast and values, so the same person, email or card reads the same everywhere in it."""
 
-    def __init__(self, rng: random.Random, lang: str, sample_id: str) -> None:
+    def __init__(self, rng: random.Random, lang: str, split: str, sample_id: str) -> None:
         self.rng, self.lang = rng, lang
         self.person = v.person(rng, lang)
         self.other = v.person(rng, lang)
@@ -76,10 +76,10 @@ class _Ticket:
         side = random.Random(f"unseen:{sample_id}")
         self.unseen: set[str] = set()
         if side.random() < v.UNSEEN_SHARE:
-            self.person = v.unseen_person(side, lang)
+            self.person = v.unseen_person(side, lang, split)
             self.unseen |= {self.person.first.casefold(), self.person.last.casefold()}
         if side.random() < v.UNSEEN_SHARE:
-            self.other = v.unseen_person(side, lang)
+            self.other = v.unseen_person(side, lang, split)
             self.unseen |= {self.other.first.casefold(), self.other.last.casefold()}
         self.agent = rng.choice(v.AGENTS)
         self.agent_last = v.person(rng, rng.choice(v.LANGS)).last
@@ -295,7 +295,7 @@ def generate(split: str, n: int, seed: int) -> list[Sample]:
     for i in range(n):
         lang = rng.choices(langs, weights)[0]
         sample = Sample(f"{split}-{seed}-{i:04}", split, lang, "")
-        t = _Ticket(rng, lang, sample.id)
+        t = _Ticket(rng, lang, split, sample.id)
         for part in compose(rng, family, lang):
             _render(part, t, sample)
         for span in sample.spans:
