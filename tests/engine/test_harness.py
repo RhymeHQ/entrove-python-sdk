@@ -458,7 +458,8 @@ def test_decide_resume_applies_the_design_table(flow, earlier, workflow, decisio
             [("validate", "review")],
             StepRef(key="review", completed=True, stop_reason="handed_over"),
         ),
-        # Still choosing when it stopped: the earlier, completed step is recorded as it was, so the next turn chooses.
+        # Still choosing when it stopped: the earlier, completed step is kept, so the next turn chooses again, with this
+        # turn's own stop reason, which decides whether it can.
         (
             _earlier(ASK),
             {"find": [("act", "has an order"), ("review", "no order")]},
@@ -466,7 +467,7 @@ def test_decide_resume_applies_the_design_table(flow, earlier, workflow, decisio
             ("`act`, `review`",),
             None,
             [],
-            StepRef(key="find", completed=True, stop_reason="awaiting_reply"),
+            StepRef(key="find", completed=True, stop_reason="output_retries"),
         ),
         # Re-entering: told which of its model tool calls succeeded (once each) and which only failed; at that step even
         # when the turn ends without a stepped call.
