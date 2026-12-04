@@ -33,6 +33,8 @@ MetadataValue = MetadataScalar | list[MetadataScalar]
 ToolName = Annotated[str, Field(pattern=r"^[A-Za-z0-9_][A-Za-z0-9._:/-]{0,99}$")]
 ActionName = Annotated[str, Field(pattern=r"^[a-z][a-z0-9_]{0,63}$")]
 ClaimToken = Annotated[str, Field(pattern=r"^[A-Za-z0-9._:-]{1,100}$")]
+# Why a turn stopped at its step, e.g. `awaiting_reply`; agent-forge decides which reasons can resume.
+StopReason = Annotated[str, Field(pattern=r"^[a-z][a-z0-9_]{0,63}$")]
 
 
 def check_external_id(external_id: str) -> str:
@@ -136,12 +138,18 @@ class WorkflowRef(_Request):
 
 
 class StepRef(_Request):
-    """A workflow step by `key` or `id`."""
+    """A workflow step by `key` or `id`.
+
+    `completed` says whether the engine finished the step (e.g. its question was sent), and `stop_reason` why the turn
+    stopped there. The server keeps the step first posted, and the latest `completed` and `stop_reason`.
+    """
 
     key: str | None = Field(default=None, min_length=1, max_length=200)
     id: str | None = None
+    completed: bool | None = None
+    stop_reason: StopReason | None = None
 
-    _reject_null = _not_null("key", "id")
+    _reject_null = _not_null("key", "id", "completed", "stop_reason")
 
     @model_validator(mode="after")
     def _one_of(self) -> Self:
@@ -248,6 +256,10 @@ class Activity(_Request):
     # The lease's claim token, for a turn claimed with `claim_activity`: while a claim's lease is live, the server
     # writes a post only under its token and answers `not_held` otherwise. `Claim.finish()` sends its own.
     claim_token: ClaimToken | None = None
+    # The run this turn belongs to: the external id of the run's first turn. Set once, like `resumed_from`, the
+    # external id of the turn this one resumes.
+    run_id: str | None = Field(default=None, pattern=r"^[A-Za-z0-9._:-]{1,200}$")
+    resumed_from: str | None = Field(default=None, pattern=r"^[A-Za-z0-9._:-]{1,200}$")
 
     _reject_null = _not_null(
         "mode",
@@ -263,8 +275,10 @@ class Activity(_Request):
         "model_calls",
         "step_summaries",
         "metadata",
+        "run_id",
+        "resumed_from",
     )
-    _external_id = field_validator("external_id")(check_external_id)
+    _external_id = field_validator("external_id", "run_id", "resumed_from")(check_external_id)
 
     @model_validator(mode="after")
     def _call_ids(self) -> Self:

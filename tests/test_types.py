@@ -66,6 +66,8 @@ def test_activity_rejects_unknown_fields_and_bad_ids():
     with pytest.raises(ValidationError):
         Activity(external_id="..", status="done")  # only dots: a path segment that names another route
     with pytest.raises(ValidationError):
+        Activity(external_id="a", status="done", run_id="..")  # run ids follow the external id's rules
+    with pytest.raises(ValidationError):
         Activity(external_id="a", status="done", action="DraftReply")
 
 
@@ -229,6 +231,11 @@ def test_call_timing_serializes_in_camel_case():
         {"name": "get_order", "ok": True, "durationMs": 5, "offsetMs": 10, "step": "find", "id": "t1", "parentId": "m1"}
     ]
     assert a.to_api()["modelCalls"] == [{"model": "m", "offsetMs": 0, "durationMs": 9, "id": "m1", "inputTokens": 3}]
+    # The run and the step's end, sent only when set.
+    step = StepRef(key="ask", completed=True, stop_reason="awaiting_reply")
+    resumed = Activity(external_id="t:2", status="done", step=step, run_id="t:1", resumed_from="t:1").to_api()
+    sent = (resumed["step"], resumed["runId"], resumed["resumedFrom"])
+    assert sent == ({"key": "ask", "completed": True, "stopReason": "awaiting_reply"}, "t:1", "t:1")
 
 
 @pytest.mark.parametrize(

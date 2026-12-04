@@ -36,7 +36,8 @@ async def run_turn[DepsT: EngineDeps](
 ) -> TurnResult:
     """Run one unit of work through the workflow the caller fetched, with the profile's tools, final-action checks and hooks.
 
-    `external_id` is the activity's; an invalid one raises `ValueError` before the turn starts. The activity's
+    `external_id` is the activity's, and its `run_id`: every turn starts a fresh run. An invalid one raises
+    `ValueError` before the turn starts. The activity's
     `occurred_at` is the turn's start: `deps.now` if the deps have it, else the first `traced_step` or this call,
     whichever came first. Every call's `offset_ms`, the `model_calls` and `duration_ms` count from it.
     """
@@ -58,7 +59,7 @@ async def stop_turn[DepsT: EngineDeps](
 
 
 def _start(external_id: str, workflow: WorkflowPrompt | None, deps: EngineDeps) -> TurnResult:
-    activity = Activity(external_id=external_id, status=ActivityStatus.PENDING)
+    activity = Activity(external_id=external_id, status=ActivityStatus.PENDING, run_id=external_id)
     turn_trace(deps)  # the turn's clock starts here unless the deps' `now` or a traced_step started it
     if workflow is not None:
         activity.workflow = workflow.workflow_ref()
@@ -77,17 +78,24 @@ async def _run[DepsT: EngineDeps](
 
     Once commit has returned the turn's writes are made: nothing after it makes the turn failed. A failure to
     build the timing is logged and the turn recorded without it; a failure to record it is raised as it is.
+
+    A turn of the loop with a step records whether it finished it: once commit returns, `completed` with the stop
+    reason of the final action the loop chose, or not `completed` with why the run couldn't end (a fallback), or
+    `checks_failed` when enforce replaced the loop's choice. It overwrites what enforce or commit set there.
     """
     activity, vetoes, usage = result.activity, list[str](), list[ModelUsage]()
+    stopped: str | None = None  # why the loop couldn't end, when its final action is the fallback
+    chosen: str | None = None  # the final action the loop chose, which passed its checks
     try:
         deps.plan = plan
         if plan.stop_reason is None:
             assert model is not None
-            result.terminal = await run_plan(plan, deps, vetoes, usage, profile=profile, model=model)
+            result.terminal, stopped = await run_plan(plan, deps, vetoes, usage, profile=profile, model=model)
             if usage:
                 activity.usage = usage
             # Where the loop was when it ended: a fallback's mapped step may be one it never reached.
             name = final_action_name(profile, result.terminal)
+            chosen = None if stopped else name
             if step := step_reached(deps) or plan.step_for(name or "", None):
                 activity.step = StepRef(key=step)
         else:
@@ -101,12 +109,21 @@ async def _run[DepsT: EngineDeps](
         if name := final_action_name(profile, result.terminal):
             activity.action = name
         activity.status = profile.registry.statuses[name] if name else ActivityStatus.NO_ACTION
+        # The step's (completed, stop_reason), or None to set neither (stop_turn). Worked out before commit, so that
+        # setting it after can't fail the turn. By name, not identity: enforce may rebuild the same action.
+        end: tuple[bool, str | None] | None = None
+        if stopped:
+            end = (False, stopped)
+        elif chosen:
+            end = (True, profile.registry.stop_reasons.get(chosen)) if name == chosen else (False, "checks_failed")
         # Traced as `commit`, with no step: the writes, and any traced calls inside them as its children. The last
         # statement that can fail the turn.
         async with _Traced(deps, "commit", None):
             await profile.commit(deps, plan, result)
     except Exception as e:
         raise await _failed(e, deps, result, profile, usage) from e
+    if end is not None:
+        _end_step(activity, *end)
     duration_ms = turn_trace(deps).elapsed_ms()  # the turn, up to the summary: that is timed on its own
     await _summarize(deps, activity, profile, profile.summary_timeout)  # never raises
     _finish(result, deps, duration_ms)
@@ -135,6 +152,7 @@ async def _failed[DepsT: EngineDeps](
         activity.usage = usage
     if step := step_reached(deps):
         activity.step = StepRef(key=step)
+    _end_step(activity, False, "error")
     _note(activity, "error_type", type(error).__name__)
     _note(activity, "error_frames", error_frames(error))
     duration_ms = turn_trace(deps).elapsed_ms()
@@ -175,6 +193,14 @@ async def _summarize[DepsT: EngineDeps](
         activity.step_summaries = summaries
     if responses:
         activity.usage = model_usage(list(responses), activity.usage)
+
+
+def _end_step(activity: Activity, completed: bool, stop_reason: str | None) -> None:
+    """Set whether the activity's step, if it has one, was completed, and why the turn stopped there."""
+    if (step := activity.step) is not None:
+        step.completed = completed
+        if stop_reason is not None:
+            step.stop_reason = stop_reason
 
 
 def _note(activity: Activity, key: str, value: str | Sequence[str]) -> None:

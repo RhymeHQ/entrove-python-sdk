@@ -77,7 +77,7 @@ async def lookup(ctx: RunContext[Deps], ref: str) -> str:
     return "found"
 
 
-REGISTRY.register_terminal("reply", Reply, status="done")
+REGISTRY.register_terminal("reply", Reply, status="done", stop_reason="awaiting_reply")
 REGISTRY.register_terminal("hand_off", HandOff, status="handed_over")
 
 
