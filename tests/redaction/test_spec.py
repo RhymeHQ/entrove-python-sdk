@@ -150,14 +150,14 @@ def test_bad_known_values_raise_without_the_values(known, error):
 TICKET = """Dear Mr van Dijk,
 Order E-01KY4F1WQNJ1WAAZMJFSS56NJ6 (fakeshop:123456) failed with RE4012 / CARD_DECLINED.
 Card 6036123456789012, serial 12345678901234567890, PIN for the return: 482. Link: spend.example.com/-/Xk2pQ9wLm4
-CPR-nr 1505851111, BSN 111000002, PESEL 44051401359. Sort code 12-34-56, account number 12345678.
+CPR 010190-1234 (not 010190-1234@example.com), BSN 111000002, PESEL 44051401359. Sort code 12-34-56, account number 12345678.
 Venlig hilsen
 Runa van der Berg
 Thanks Runa, ticket 4412, 25.00 EUR, v1.2.3."""
 CLEAN = """Dear Mr [name],
 Order [id] ([id]) failed with RE4012 / CARD_DECLINED.
 Card [card], serial [code], PIN for the return: [code]. Link: [url]
-CPR-nr [id], BSN [id], PESEL [id]. Sort code [code], account number [code].
+CPR [id] (not [email]), BSN [id], PESEL [id]. Sort code [code], account number [code].
 Venlig hilsen
 [name]
 Thanks Runa, ticket 4412, 25.00 EUR, v1.2.3."""
@@ -171,7 +171,8 @@ def test_the_example_spec_redacts_a_synthetic_ticket():
     result = redact_text(TICKET, spec=EXAMPLES / "agentic_cs.md")
 
     assert result.text == CLEAN
-    assert result.kinds == {"name", "id", "card", "code", "url"}
+    # A shape with a validator runs before the built-in phone rule, so the dashed CPR is [id]; never inside an email.
+    assert result.kinds == {"name", "id", "card", "code", "url", "email"}
     assert redact_text(CLEAN, spec=SPEC) == Redacted(CLEAN, frozenset())
 
 

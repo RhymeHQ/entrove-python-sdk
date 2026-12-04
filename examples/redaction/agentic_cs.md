@@ -130,7 +130,7 @@ Closed-loop gift card PANs often fail Luhn, so the built-in card rule misses the
 
 ## dk_cpr
 
-The built-in phone rule masks most NNNNNN-NNNN numbers first, as [phone]; this shape documents the format and refuses a CPR in an id.
+With a validator, this shape runs before the built-in rules, so a dashed CPR is [id], not [phone]; it also refuses a CPR in an id.
 
 ```json
 {
@@ -138,7 +138,7 @@ The built-in phone rule masks most NNNNNN-NNNN numbers first, as [phone]; this s
   "mask": "{9:6}-{9:4}",
   "validate": "dk_cpr",
   "refuse_in_ids": true,
-  "note": "The built-in phone rule masks most NNNNNN-NNNN numbers first, as [phone]; this shape documents the format and refuses a CPR in an id.",
+  "note": "With a validator, this shape runs before the built-in rules, so a dashed CPR is [id], not [phone]; it also refuses a CPR in an id.",
   "examples": ["010190-1234", "311299-0007"]
 }
 ```

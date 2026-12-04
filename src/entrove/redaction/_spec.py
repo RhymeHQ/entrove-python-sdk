@@ -122,6 +122,7 @@ class _Shape:
     examples: tuple[str, ...]
     not_: tuple[str, ...]
     refuse_in_ids: bool
+    validated: bool  # runs before the built-in rules, so its kind wins: a dashed CPR is [id], not [phone]
 
 
 def _fail(where: str, problem: str) -> RedactionSpecError:
@@ -188,7 +189,8 @@ def _shape(index: int, data: Any, kinds: frozenset[str]) -> _Shape:
             return outside_placeholders(text, spans)
 
         whole = re.compile(regex, re.IGNORECASE if ignore_case else 0)
-        return _Shape(name, kind, find_mask, whole, None, examples, not_, _flag(where, data, "refuse_in_ids"))
+        refuse = _flag(where, data, "refuse_in_ids")
+        return _Shape(name, kind, find_mask, whole, None, examples, not_, refuse, check is not None)
 
     cues = _strings(where, "after", data["after"], required=True)
     within = data["within_words"]
@@ -200,7 +202,8 @@ def _shape(index: int, data: Any, kinds: frozenset[str]) -> _Shape:
     def find_window(text: str) -> list[_Span]:
         return _window(text, keyword, value, within, check)
 
-    return _Shape(name, kind, find_window, None, value, examples, not_, _flag(where, data, "refuse_in_ids"))
+    refuse = _flag(where, data, "refuse_in_ids")
+    return _Shape(name, kind, find_window, None, value, examples, not_, refuse, check is not None)
 
 
 # Characters a keyword window reads past its keyword: room for `within_words` words and a value, so each keyword costs
@@ -339,9 +342,14 @@ class RedactionSpec:
 
     # --- used by `_pii` ---
 
+    def early_passes(self) -> list[tuple[str, Find]]:
+        """The passes of shapes with a validator, in the order given: they run before the built-in rules, since a
+        checksum or a real date makes their kind more certain than a built-in's."""
+        return [(s.kind, s.find) for s in self._shapes if s.validated]
+
     def passes(self) -> list[tuple[str, Find]]:
-        """Each shape's pass, in the order given, then the name cues."""
-        passes = [(s.kind, s.find) for s in self._shapes]
+        """The other shapes' passes, in the order given, then the name cues: they run after the built-in rules."""
+        passes = [(s.kind, s.find) for s in self._shapes if not s.validated]
         return passes + ([("name", self._cues)] if self._cues else [])
 
     def keep_spans(self, text: str) -> list[_Span]:

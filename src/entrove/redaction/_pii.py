@@ -8,8 +8,9 @@ match is masked at its span in the text as given, so text outside a mask is retu
 set aside before any rule runs, so nothing inside one is ever masked, unless it is part of an email address.
 Every pattern does bounded work per position, so redaction time grows linearly with the text.
 
-A `RedactionSpec` adds the client's own shapes, keyword windows and name cues after the built-in rules, and the values
-its `keep` entries match are set aside with the UUIDs. `known` values are masked after the built-in rules too. With
+A `RedactionSpec` adds the client's own shapes, keyword windows and name cues after the built-in rules; shapes with a
+validator run before them instead, outside emails and URLs, so their kind wins. The values its `keep` entries match are
+set aside with the UUIDs. `known` values are masked after the built-in rules too. With
 neither, redaction is exactly as without them.
 """
 
@@ -72,8 +73,7 @@ class _Working:
         self.replace(_UUID_TOKEN, [u for u in uuids if not any(s <= u[0] < e for s, e in emails)], mask=False)
         if keep is not None:
             # A kept value inside an email address or URL doesn't stop the address or URL from being found.
-            guarded = [m.span() for pattern in (_EMAIL, _URL) for m in pattern.finditer(self.text)]
-            self.replace(_KEEP_TOKEN, outside(self.text, keep(self.text), guarded), mask=False)
+            self.replace(_KEEP_TOKEN, outside(self.text, keep(self.text), _addresses(self.text)), mask=False)
 
     def replace(self, new: str, found: list[tuple[int, int]], *, mask: bool = True) -> None:
         """Replace each of `found` (sorted, not overlapping) with `new`, mapped to the span its characters came from."""
@@ -228,7 +228,9 @@ def _redact(
 ) -> Redacted:
     working = _Working(text, _keep(spec, known or []) if spec is not None else None)
     kinds: set[str] = set()
-    passes: list[_Pass] = [(kind, lambda t, p=pattern, s=spans: _matches(t, p, s)) for kind, pattern, spans in _RULES]
+    # A validated spec shape runs first, but never inside an email address or URL, which are then found whole.
+    passes: list[_Pass] = [(kind, _outside_addresses(find)) for kind, find in spec.early_passes()] if spec else []
+    passes += [(kind, lambda t, p=pattern, s=spans: _matches(t, p, s)) for kind, pattern, spans in _RULES]
     if heuristics:
         passes += PASSES
     passes += (known or []) + (spec.passes() if spec is not None else [])
@@ -237,6 +239,15 @@ def _redact(
             kinds.add(kind)
             working.replace(f"[{kind}]", _non_overlapping(found))
     return Redacted(working.result(), frozenset(typing.cast(set[PiiKind], kinds)))
+
+
+def _addresses(text: str) -> list[_Span]:
+    """The spans of email addresses and URLs in `text`."""
+    return [m.span() for pattern in (_EMAIL, _URL) for m in pattern.finditer(text)]
+
+
+def _outside_addresses(find: Callable[[str], list[_Span]]) -> Callable[[str], list[_Span]]:
+    return lambda t: outside(t, find(t), _addresses(t))
 
 
 def _keep(spec: RedactionSpec, known: list[_Pass]) -> Callable[[str], list[_Span]]:
