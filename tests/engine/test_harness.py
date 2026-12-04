@@ -185,6 +185,8 @@ def test_the_final_action_check_retries_and_the_fallbacks(
     assert (result.activity.action, result.activity.status) == (name, profile.registry.statuses[name])
     step = result.activity.step
     assert step is not None and (step.completed, step.stop_reason) == stop
+    if not any(c.step for c in result.activity.tools or []):  # stopped before any stepped call: at the entry step
+        assert step.key == "find"
     assert len(offered) == requests
     # Vetoes are the failed checks' codes, without their detail.
     assert (result.activity.metadata or {}).get("vetoes", []) == ["refund"] * vetoes
@@ -421,14 +423,15 @@ ASK = ("find", True, "awaiting_reply")
         (_earlier(("gone", False, "error")), {}, ("fresh", "unknown_step")),
         (_earlier(("act", False, "step_cap"), resumable=False), {}, ("fresh", "not_resumable")),
         (_earlier(ASK), {}, ("fresh", "flow_finished")),  # completed, and no outgoing path
+        (_earlier(ASK, mode="shadow"), {"find": [("act", None)]}, ("fresh", "other_mode")),
     ],
 )
 def test_decide_resume_applies_the_design_table(flow, earlier, workflow, decision):
-    resume = decide_resume(earlier, None if workflow is None else _paths(flow, **workflow))
+    resume = decide_resume(earlier, None if workflow is None else _paths(flow, **workflow), mode="live")
 
     assert (resume.start, resume.reason) == decision
-    # A fresh run keeps the earlier turn as context, unless there is none or it is still in flight.
-    assert (resume.earlier is None) == (decision[1] in ("no_earlier_turn", "in_flight"))
+    # A fresh run keeps the earlier turn as context, unless there is none, it is in flight or of the other mode.
+    assert (resume.earlier is None) == (decision[1] in ("no_earlier_turn", "in_flight", "other_mode"))
 
 
 # What the model is told, the step its first request and calls are at, and the activity's step, run and resume.
@@ -440,7 +443,7 @@ def test_decide_resume_applies_the_design_table(flow, earlier, workflow, decisio
             _earlier(ASK, runId="t:-1"),
             {"find": [("act", None)]},
             (("send", {"to": "ok"}), OK),
-            "completed step `find` (stop reason `awaiting_reply`). Carry on at step `act`",
+            ("`find`", "`awaiting_reply`", "`act`"),
             "act",
             [("send", "act"), ("validate", "act")],
             StepRef(key="act", completed=True, stop_reason="awaiting_reply"),
@@ -450,18 +453,32 @@ def test_decide_resume_applies_the_design_table(flow, earlier, workflow, decisio
             _earlier(ASK),
             {"find": [("act", "has an order"), ("review", "no order")]},
             (("hand_off", {"reason": "vip"}),),
-            "choosing as the workflow says: `act`, `review`.",
+            ("`find`", "`act`, `review`"),
             None,
             [("validate", "review")],
             StepRef(key="review", completed=True, stop_reason="handed_over"),
         ),
-        # Re-entering: told its calls are done; at that step even when the turn ends without a stepped call.
+        # Still choosing when it stopped: the earlier, completed step is recorded as it was, so the next turn chooses.
         (
-            _earlier(("review", False, "error"), status="failed", calls=[("lookup", True), ("send", False)]),
+            _earlier(ASK),
+            {"find": [("act", "has an order"), ("review", "no order")]},
+            ("I can help.",),
+            ("`act`, `review`",),
+            None,
+            [],
+            StepRef(key="find", completed=True, stop_reason="awaiting_reply"),
+        ),
+        # Re-entering: told which of its model tool calls succeeded (once each) and which only failed; at that step even
+        # when the turn ends without a stepped call.
+        (
+            _earlier(
+                ("review", False, "error"),
+                status="failed",
+                calls=[("lookup", True), ("validate", False), ("send", False), ("lookup", True)],
+            ),
             {},
             ("I can help.",),
-            "stopped partway through step `review` (stop reason `error`). Carry on in that step with the new input. "
-            "These calls already ran in it; don't make them again: `lookup` (ok), `send` (failed).",
+            ("`review`", "`error`", "succeeded in it; don't make them again: `lookup`.", "may be retried", "`send`."),
             "review",
             [],
             StepRef(key="review", completed=False, stop_reason="output_retries"),
@@ -471,14 +488,19 @@ def test_decide_resume_applies_the_design_table(flow, earlier, workflow, decisio
             _earlier(("act", False, "step_cap"), status="handed_over", resumable=False, action="hand_off"),
             {},
             (("lookup", {"ref": "a"}), OK),
-            "An earlier turn on this request ended with status `handed_over` at step `act` of workflow `wf`, not "
-            "completed (stop reason `step_cap`), action `hand_off`. This turn starts the workflow from the beginning.",
+            ("`handed_over`", "`act`", "`wf`", "not completed", "`step_cap`", "`hand_off`"),
             "find",
             [("lookup", "find"), ("validate", "act")],
             StepRef(key="act", completed=True, stop_reason="awaiting_reply"),
         ),
     ],
-    ids=["after_one_path", "after_branching", "reenter_with_done_calls", "fresh_with_context"],
+    ids=[
+        "after_one_path",
+        "after_branching",
+        "after_branching_unsettled",
+        "reenter_with_done_calls",
+        "fresh_with_context",
+    ],
 )
 def test_a_turn_resumes_where_the_earlier_one_stopped(
     flow, deps, profile, scripted, earlier, edges, calls, told, first_step, trace, step
@@ -504,7 +526,8 @@ def test_a_turn_resumes_where_the_earlier_one_stopped(
         run_turn(workflow, deps, external_id="t:1", profile=profile, model=FunctionModel(capture), resume=resume)
     ).activity
 
-    assert instructions[0].startswith(flow.prompt) and told in instructions[0]
+    assert instructions[0].startswith(flow.prompt) and all(t in instructions[0] for t in told)
+    assert "`validate`" not in instructions[0]  # the engine's own spans are not the model's calls
     assert (activity.model_calls or [])[0].step == first_step
     traced = [(c.name, c.step) for c in activity.tools or [] if c.name not in ("no_refund", "commit")]
     assert traced[: len(trace)] == trace

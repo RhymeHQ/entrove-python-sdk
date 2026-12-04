@@ -10,7 +10,7 @@ from __future__ import annotations
 from dataclasses import dataclass
 from typing import TYPE_CHECKING, Any
 
-from ..types import WorkflowPrompt
+from ..types import StepRef, WorkflowPrompt
 
 if TYPE_CHECKING:
     from .registry import ToolRegistry
@@ -37,6 +37,9 @@ class ExecutionPlan:
     # for a fresh turn, which starts at the entry step.
     start: tuple[str, ...] = ()
     at: str | None = None
+    # While a resumed turn chooses among several next steps: the earlier turn's completed end step, recorded as it was
+    # if the turn settles on none of them.
+    carried: StepRef | None = None
     # The SDK's own text on the earlier turn, added to the workflow's instructions; ids and codes only.
     context: str = ""
 

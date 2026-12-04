@@ -537,7 +537,7 @@ async def where_to_start(
     workflow = None
     if pinned and pinned[0] == intent_id:  # intake found the new input is still about the same thing
         workflow = await entrove.get_workflow(pinned[0], tools=tools, version=pinned[1])
-    resume = decide_resume(latest, workflow)
+    resume = decide_resume(latest, workflow, mode="live")
     if workflow is None or resume.start == "fresh":  # a fresh run takes the newest published version
         workflow = await entrove.get_workflow(intent_id, tools=tools)
     return workflow, resume
@@ -552,13 +552,13 @@ The earlier turn's end step, whether the engine completed it and `resumable` dec
 
 | The earlier turn | `Resume.start`, `reason` | What `run_turn` does |
 |---|---|---|
-| Completed its end step, which has outgoing paths | `after`, `completed` | Starts at the next step. With one unconditional path, the turn is at that step from the start; with several or conditional ones, the model is told the step keys to choose from, and a call resolves to the first of them that lists its tool. Earlier steps aren't redone. |
-| Didn't complete its end step | `reenter`, `incomplete` | Carries on in that step, and the model is told the calls that turn made there (`step_calls`, by name, ok or failed: the previous turn's only) are already done and not to make them again. |
+| Completed its end step, which has outgoing paths | `after`, `completed` | Starts at the next step. With one unconditional path, the turn is at that step from the start; with several or conditional ones, the model is told the step keys to choose from, and a call resolves to the first of them that lists its tool. If the turn settles on none of them, the earlier turn's end step is recorded again as it was, so the next turn chooses again. Earlier steps aren't redone. |
+| Didn't complete its end step | `reenter`, `incomplete` | Carries on in that step. Of the calls to the agent's tools that turn made there (`step_calls`: the previous turn's only), the model is told, once each by name, which succeeded and must not be made again, and which only failed and may be retried if the step still needs them. |
 | Completed its end step, which has no outgoing paths | `fresh`, `flow_finished` | A new run from the entry step. |
 | Not `resumable`; no step; no workflow; another intent or workflow; another version; a step the workflow doesn't have | `fresh`, `not_resumable`, `no_step`, `no_workflow`, `other_workflow`, `version_mismatch`, `unknown_step` | A new run, told the earlier turn's status, end step, workflow key, whether it completed it, its stop reason and action. |
-| None, or still `pending` (another turn in flight) | `fresh`, `no_earlier_turn`, `in_flight` | Exactly a turn without `resume`. |
+| None, still `pending` (another turn in flight), or of another mode than `mode` | `fresh`, `no_earlier_turn`, `in_flight`, `other_mode` | Exactly a turn without `resume`. |
 
-A resumed turn's activity copies the earlier turn's `run_id` (its `external_id` when it has none) and sets `resumed_from` to the earlier `external_id`; a fresh one starts its own run. A resumed turn must run the version its run is pinned to: any other raises `ValueError` before the turn starts. What the model is told is the SDK's own short text, added to the workflow's instructions, with only ids and codes from the earlier activity (step keys, tool and action names, stop reasons), never stored text. Final-action checks, enforce, commit, fallbacks and the step's `completed` and `stop_reason` work exactly as in any turn. Shadow turns should resume only from shadow ones: pass the new turn's `mode`.
+A resumed turn's activity copies the earlier turn's `run_id` (its `external_id` when it has none) and sets `resumed_from` to the earlier `external_id`; a fresh one starts its own run. A resumed turn must run the version its run is pinned to: any other raises `ValueError` before the turn starts. What the model is told is the SDK's own short text, added to the workflow's instructions, with only ids and codes from the earlier activity (step keys, tool and action names, stop reasons), never stored text. Final-action checks, enforce, commit, fallbacks and the step's `completed` and `stop_reason` work exactly as in any turn. Shadow turns resume only from shadow ones and live from live: pass the new turn's `mode` to both `latest_activity` and `decide_resume`. A turn that stops before any stepped call (a fallback) records the step it started at, the entry step or where it resumed, never the fallback action's step.
 
 ## Errors and retries
 

@@ -7,10 +7,20 @@ tool and action names, stop reasons), never stored text.
 
 from __future__ import annotations
 
+import re
+from collections.abc import Collection
 from dataclasses import dataclass
 from typing import Literal
 
-from ..types import ActivityStatus, LatestActivity, WorkflowPrompt, WorkflowStep
+from ..types import (
+    ActivityMode,
+    ActivityModeName,
+    ActivityStatus,
+    LatestActivity,
+    StepRef,
+    WorkflowPrompt,
+    WorkflowStep,
+)
 
 MAX_DONE_CALLS = 50  # the most earlier calls the model is told about by name
 
@@ -49,15 +59,22 @@ class Resume:
         return self.earlier.external_id if self.resumes and self.earlier else None
 
 
-def decide_resume(latest: LatestActivity | None, workflow: WorkflowPrompt | None) -> Resume:
+def decide_resume(
+    latest: LatestActivity | None,
+    workflow: WorkflowPrompt | None,
+    *,
+    mode: ActivityMode | ActivityModeName | None = None,
+) -> Resume:
     """Decide how a turn continues from `latest` (from `latest_activity`), given `workflow` fetched at its pinned version.
 
     Fetch the workflow with `get_workflow(*latest.pinned_workflow)` once intake has checked the new input is still
     about the same thing; pass None otherwise. A fresh decision means the turn runs the newest published version, so
-    fetch it again without `version`.
+    fetch it again without `version`. Pass the new turn's `mode`: a turn never continues a run of the other mode.
     """
     if latest is None:
         return Resume("fresh", "no_earlier_turn")
+    if mode is not None and latest.mode is not None and latest.mode != mode:
+        return Resume("fresh", "other_mode")  # a shadow turn's run is never a live one's, nor its context
     if latest.status == ActivityStatus.PENDING:
         return Resume("fresh", "in_flight")  # another turn is still running: nothing settled to continue
     step, pinned = latest.step, latest.workflow
@@ -92,16 +109,19 @@ def _next_steps(workflow: WorkflowPrompt, node: WorkflowStep) -> list[str]:
 
 @dataclass(frozen=True)
 class StartPoint:
-    """Where a turn of the loop starts: see `ExecutionPlan.start`, `at` and `context`."""
+    """Where a turn of the loop starts: see `ExecutionPlan.start`, `at`, `carried` and `context`."""
 
     start: tuple[str, ...] = ()
     at: str | None = None
+    carried: StepRef | None = None
     context: str = ""
 
 
-def start_point(resume: Resume | None, workflow: WorkflowPrompt) -> StartPoint:
+def start_point(resume: Resume | None, workflow: WorkflowPrompt, tools: Collection[str] = ()) -> StartPoint:
     """Where a turn of `workflow` starts under `resume`, and what the model is told; raises `ValueError` for a resume
-    whose workflow isn't the one its run is pinned to."""
+    whose workflow isn't the one its run is pinned to, or that starts after a step with nowhere to go.
+
+    Of the earlier turn's calls, only those to `tools` (the model's) are named, once each."""
     earlier = resume.earlier if resume else None
     if resume is None or earlier is None:
         return StartPoint()
@@ -116,18 +136,28 @@ def start_point(resume: Resume | None, workflow: WorkflowPrompt) -> StartPoint:
     done += f" step {_code(node.key)}{_stop(earlier)}."
     if resume.start == "reenter":
         text = f"{done} Carry on in that step with the new input."
-        if calls := earlier.step_calls:
-            names = [f"{_code(c.name)} ({'failed' if c.ok is False else 'ok'})" for c in calls[:MAX_DONE_CALLS]]
-            more = f" and {len(calls) - MAX_DONE_CALLS} more" if len(calls) > MAX_DONE_CALLS else ""
-            text += f" These calls already ran in it; don't make them again: {', '.join(names)}{more}."
-        return StartPoint((node.key,), node.key, text)
+        # A call that succeeded once is done, even if a later attempt failed; one that only failed may be retried.
+        ran = [c for c in earlier.step_calls if c.name in tools]
+        done_calls = list(dict.fromkeys(c.name for c in ran if c.ok is not False))
+        failed = [n for n in dict.fromkeys(c.name for c in ran if c.ok is False) if n not in done_calls]
+        if done_calls:
+            text += f" These calls already succeeded in it; don't make them again: {_names(done_calls)}."
+        if failed:
+            text += f" These failed in it and may be retried if the step still needs them: {_names(failed)}."
+        return StartPoint((node.key,), node.key, context=text)
     targets = _next_steps(workflow, node)
+    if not targets:
+        raise ValueError("a resumed turn can't start after a step with no outgoing path")
     if len(targets) == 1 and len(node.next) == 1 and node.next[0].condition is None:
         text = f"{done} Carry on at step {_code(targets[0])} with the new input; don't redo the steps before it."
-        return StartPoint((targets[0],), targets[0], text)
+        return StartPoint((targets[0],), targets[0], context=text)
     choices = ", ".join(_code(t) for t in targets)
     text = f"{done} Carry on at the step its paths lead to, choosing as the workflow says: {choices}. Don't redo it."
-    return StartPoint(tuple(targets), None, text)
+    # Until the turn settles on a path, it is still after the earlier, completed step: if it settles none, that step
+    # is recorded again as it was, so the next turn chooses again.
+    reason = earlier.step.stop_reason if earlier.step else None
+    carried = StepRef(key=node.key, completed=True, **({"stop_reason": reason} if reason else {}))
+    return StartPoint(tuple(targets), None, carried, text)
 
 
 def _fresh_context(earlier: LatestActivity) -> str:
@@ -148,6 +178,11 @@ def _stop(earlier: LatestActivity) -> str:
     return f" (stop reason {_code(reason)})" if reason else ""
 
 
+def _names(names: list[str]) -> str:
+    more = f" and {len(names) - MAX_DONE_CALLS} more" if len(names) > MAX_DONE_CALLS else ""
+    return ", ".join(_code(n) for n in names[:MAX_DONE_CALLS]) + more
+
+
 def _code(value: str) -> str:
-    """An id or code from the earlier activity, quoted as code."""
-    return "`" + value.replace("`", "")[:200] + "`"
+    """An id or code from the earlier activity, quoted as code, keeping only the characters ids and keys use."""
+    return "`" + re.sub(r"[^A-Za-z0-9._:/ -]", "", value)[:200] + "`"
