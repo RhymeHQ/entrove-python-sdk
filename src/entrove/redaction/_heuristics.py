@@ -192,7 +192,7 @@ _CODE_WORDS = "|".join(
         r"código\s+de\s+verificación|código\s+de\s+un\s+solo\s+uso|tarjeta\s+regalo|cupón",
         r"codice\s+di\s+verifica|codice\s+monouso|carta\s+regalo|buono(?:\s+regalo)?",
         # The bare words last, so "code de vérification" is tried before "code".
-        r"pin(?:[- ]code)?|code|código|codice",
+        r"pin(?:[- ]?code)?|code|código|codice|koden?|kod|kodu",
     ]
 )
 _PASSWORD_WORDS = r"password|passwort|kennwort|pwd|mot\s+de\s+passe|contraseña|parola\s+d['’]ordine"
@@ -202,7 +202,8 @@ _SEP = rf"(?:[ \t]*[:#=][ \t]*|[ \t]+)(?:{_FILLER}(?:[ \t]*:)?[ \t]+)?"
 # Digits in space-separated groups ("482 910"), or letters and digits, dash-grouped ("ABCD-EFGH-JKLM"). Bounded, as
 # no code is longer than 32 characters, so a long run of dashes or digits costs little at each position.
 _VALUE = r"\d{1,8}(?: \d{2,8}){1,15}|[A-Za-z0-9]{1,32}(?:-[A-Za-z0-9]{1,32}){0,15}"
-_CODE = re.compile(rf"(?<!\w)((?i:{_CODE_WORDS}){_SEP})({_VALUE})(?![\w-])")
+# The value may be quoted: "koden «KBQGHLCDD»".
+_CODE = re.compile(rf"(?<!\w)((?i:{_CODE_WORDS}){_SEP}[«\"“‘']?)({_VALUE})(?![\w-])")
 # A password needs ":", "=" or "is" after the word, and may hold any character but a space.
 _PASSWORD = re.compile(
     rf"(?<!\w)((?i:{_PASSWORD_WORDS})(?:[ \t]*[:=][ \t]*|[ \t]+{_FILLER}(?:[ \t]*:)?[ \t]+))([^\s\[\]]{{4,64}})"
@@ -260,7 +261,7 @@ _AMOUNT_AFTER = re.compile(r"[^\S\n]*(?:[%$€£]|(?i:eur|usd|gbp|chf|dollars?|e
 # "your code for order 12345 is 4821": the value right after one of these is a reference, kept; the window goes on.
 _REFERENCE_WORDS = frozenset("order ticket invoice case line tracking ref bestellung commande pedido ordine".split())
 # "code review 4821": the keyword names something else.
-_NOT_A_CODE_AFTER = re.compile(r"\s*(?i:review(?:s|ed|er|ers|ing)?|base|block|snippet)(?!\w)")
+_NOT_A_CODE_AFTER = re.compile(r"\s*(?i:review(?:s|ed|er|ers|ing)?|base|block|snippet|pocztow\w*|postal)(?!\w)")
 
 
 def _words(gap: str) -> list[str]:

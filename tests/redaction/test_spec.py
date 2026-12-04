@@ -97,7 +97,7 @@ def _spec(**fields: object) -> dict[str, object]:
         ({"version": 2, "shapes": []}, "version must be 1"),
         ({"version": 1, "vocabulary": ["x"]}, "vocabulary entries are at most 100 characters"),
         ({"version": 1, "regions": ["XX"]}, "1 unknown regions"),
-        ({"version": 1, "leftover_ids": True}, "leftover_ids needs regions"),
+        ({"version": 1, "regions": [], "leftover_ids": True}, "leftover_ids needs regions"),
     ],
 )
 def test_a_bad_spec_fails_at_load_without_quoting_examples(data, message):
@@ -129,8 +129,8 @@ def test_a_bad_spec_fails_at_load_without_quoting_examples(data, message):
         (
             {"name": ["Jane"]},
             "Kind regards,\nJane Thompson. From: Kwame Jane. Yesterday Jane wrote. Jane Ann Bea Cat Dot",
-            # a run of more than three is left, so a second pass takes no more
-            "Kind regards,\n[name] [name]. From: [name] [name]. Yesterday [name] wrote. [name] Ann Bea Cat Dot",
+            # "Ann Bea Cat Dot" is taken by the generic layer's given names
+            "Kind regards,\n[name] [name]. From: [name] [name]. Yesterday [name] wrote. [name] [name]",
         ),
         # Nor a chat timestamp's zone, a noun after a possessive, or a label: only a given name joins from before.
         (

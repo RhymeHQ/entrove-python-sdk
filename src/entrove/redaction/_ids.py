@@ -116,9 +116,9 @@ def usernames(text: str) -> list[Span]:
 # --- bank details on a bank line ---------------------------------------------------------------------------------
 
 _BANK_WORD = re.compile(
-    r"(?<![^\W_])(?i:account|acct|acc|a/c|bank|sort|konto|kontonr|kontonummer|reg|regnr|reg\.[ \t]?nr|"
+    r"(?<!\w)(?i:account|acct|acc|a/c|bank|sort|konto|kontonr|kontonummer|reg|regnr|reg\.[ \t]?nr|"
     r"registreringsnummer|udbetaling|payout|refund|rekening|compte|cuenta|rachunek|konta|blz|bankleitzahl|clearing"
-    r"|routing|transit)(?![^\W_])"
+    r"|routing|transit)(?!\w)"
 )
 _BANK_NUMBER = re.compile(
     r"(?<![\w\[\]./:#@$€£+-])(?:\d{2}(?P<sep>[ -])\d{2}(?P=sep)\d{2}|\d{6,12})(?![\w\]]|[.,:/-]\d)"

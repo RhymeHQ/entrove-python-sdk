@@ -5,7 +5,8 @@ Everything here is rules and small word lists in `data/names`: a list of given n
 written capitalised but aren't names (function words, greetings, labels, everyday support nouns, in the languages the
 SDK sees), and names that are also everyday words ("Grace", "Will", "Brown"). A given name counts on its own; one that
 is also a word counts only with a surname after it. A spec's `vocabulary` (brands, products, help-centre terms) and
-`not_names` are never taken as a name. These passes run only with a spec.
+`not_names` are never taken as a name, nor a gift card's brand ("a Ted Baker gift card"). These passes run in the
+generic layer, spec or none.
 """
 
 from __future__ import annotations
@@ -143,11 +144,12 @@ class NameRules:
         return [("name", self.protect(f)) for f in finds if f is not None]
 
     def protect(self, find: Find) -> Find:
-        """`find`, without what touches a placeholder or lies within a vocabulary phrase: "Ted Baker" alone is a
-        brand, but "Zara Ahmed" and "Maria Costa" are names that hold one."""
+        """`find`, without what touches a placeholder, names a gift card's brand ("a Ted Baker gift card", "carte
+        cadeau Fnac") or lies within a vocabulary phrase: "Ted Baker" alone is a brand, but "Zara Ahmed" and "Maria
+        Costa" are names that hold one."""
 
         def protected(text: str) -> list[_Span]:
-            found = outside_placeholders(text, find(text))
+            found = [s for s in outside_placeholders(text, find(text)) if not _brand(text, *s)]
             if not found or not (vocabulary := self._vocabulary_spans(text)):
                 return found
             starts = [s for s, _ in vocabulary]
@@ -337,6 +339,30 @@ class NameRules:
         words = [w[0] for w in _WORD.finditer(name)]
         kept = [w for w in words if len(w) > 1 and _bare(w) not in self.stop and w.casefold() not in _PARTICLES]
         return _folded(" ".join(kept))
+
+
+# Gift-card words a brand sits right before ("Ted Baker gift card") or, without a preposition but Romance "de", right
+# after ("kartę podarunkową Pandora", "tarjeta regalo de Tim Hortons"): a person there would be "gift card for Jane".
+_GIFT = (
+    r"e-?gift(?:[ \t-]?card)?|gift[ \t-]?(?:card|voucher|certificate)s?|giftcards?|vouchers?|gavekort(?:et)?|presentkort"
+    r"|gåvokort|gutschein(?:e|s)?|geschenk(?:karte|gutschein)n?|cartes?[ \t]cadeaux?|bons?[ \t]d['’]achat|cadeau(?:kaart|bon)"
+    r"|tarjetas?[ \t]regalo|cheques?[ \t]regalo|kart[aęy][ \t]podarunkow(?:a|ą|ej)|bony?[ \t]podarunkow[ey]"
+)
+_GIFT_AFTER = re.compile(rf"[ \t]{{1,3}}(?i:{_GIFT})(?![^\W_])")
+_GIFT_BEFORE = re.compile(rf"(?<![^\W_])(?i:{_GIFT})(?:[ \t]{{1,3}}de)?[ \t]{{1,3}}$")
+# A field that holds a brand or product: "Brand: Ted Baker", "merchant=John Lewis".
+_BRAND_KEY = re.compile(
+    r"(?<![^\W_])(?i:brand|merchant|retailer|store|shop|butik|marke|marque|marca|winkel|sklep|product|produkt|produit"
+    r"|producto)[ \t]*[:=][ \t]*$"
+)
+
+
+def _brand(text: str, start: int, end: int) -> bool:
+    """Whether text[start:end] names the brand of a gift card next to it."""
+    before = max(0, start - 40)
+    return bool(_GIFT_AFTER.match(text, end) or _GIFT_BEFORE.search(text, before, start)) or bool(
+        _BRAND_KEY.search(text, before, start)
+    )
 
 
 def _local_parts(local: str) -> list[str]:
