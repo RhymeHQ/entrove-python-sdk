@@ -33,7 +33,7 @@ SPEC = RedactionSpec.load(Path(__file__).parents[2] / "examples/redaction/agenti
         # Usernames, handles, bank lines, links without a scheme.
         ("My username on the site is walshf, and @jo_doe85", "My username on the site is [id], and [id]"),
         ("the user is happy", "the user is happy"),
-        ("payout to sort 12-34-56 acct 12345678", "payout to sort [id] acct [id]"),
+        ("Refund to my bank 12-34-56, 12345678", "Refund to my bank [id], [id]"),
         ("open payout.example.test/claim/Xk2pQ9wLm4Ab1 or example.com/help", "open [url] or example.com/help"),
         # Dates of birth after more keywords, any full date long ago, but not a recent one after a code keyword.
         ("fødselsdato er 16. november 1991; verified via 1975-03-02", "fødselsdato er [dob]; verified via [dob]"),
