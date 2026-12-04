@@ -65,8 +65,15 @@ _NOT_NAMES = frozenset(
     grüße gruß beste viele liebe lieber hallo guten tag salut bonjour bonsoir madame monsieur mesdames messieurs
     cordialement merci à tous vous kundenservice kundeservice kundendienst client cliente clients kunde kunden
     mr mrs ms miss mx dr prof herr frau hr fr mme mlle
+    """.split()
+)
+# Words that, capitalised next to a name, start or carry on the sentence rather than the name: "[name] Can you",
+# "Call [name]". Only for `name_neighbours`: after a cue they may be a name ("Hi My,").
+_NOT_NEIGHBOURS = _NOT_NAMES | frozenset(
+    """
     can could would should is are was were it this that my our his her their what when where why how do does did have
-    has had also but or if as on at by of from with about yesterday today tomorrow
+    has had also but or if as on at by of from with about yesterday today tomorrow call ask tell contact email mail
+    phone text ring send see cc attn
     """.split()
 )
 
@@ -117,9 +124,21 @@ _BEFORE_NAME = re.compile(rf"((?:{_NAME_WORD}[ \t]{{1,4}}){{1,3}})(?=\[name\])")
 _WORD = re.compile(_NAME_WORD)
 
 
-def _name_word(word: str, not_names: frozenset[str]) -> bool:
-    lower = re.sub(r"['’]s$", "", word.casefold())
-    return word[0].isupper() and lower not in _NOT_NAMES and lower not in not_names and lower not in _PARTICLES
+def _name_word(text: str, w: re.Match[str], not_names: frozenset[str]) -> bool:
+    """A whole capitalised word ("Jane", not the "AB" of "AB12345") that isn't a stop word or one of `not_names`."""
+    lower = re.sub(r"['’]s$", "", w[0].casefold())
+    whole = not text[w.end() : w.end() + 1].isalnum()
+    return whole and w[0][0].isupper() and lower not in _NOT_NEIGHBOURS | not_names | _PARTICLES
+
+
+_LAST_WORD = re.compile(rf"(?<![^\W\d_]){_NAME_WORD}$")
+
+
+def _word_before_is_name(text: str, at: int, not_names: frozenset[str]) -> bool:
+    """Whether the word right before `at`, past spaces, is a name word."""
+    before = text[max(0, at - 50) : at].rstrip(" \t")
+    last = _LAST_WORD.search(before)
+    return last is not None and _name_word(before, last, not_names)
 
 
 def name_neighbours(not_names: frozenset[str]) -> Find:
@@ -129,16 +148,20 @@ def name_neighbours(not_names: frozenset[str]) -> Find:
     After the mask, words are taken up to the first that isn't one; possessive `'s` stays. Before it, words are taken
     back to the first that isn't one, but the first word of a sentence only when the name ends its line or is followed
     by a comma ("Ama [name],"), since a capitalised word there may just start the sentence ("Yesterday [name] wrote").
+    A run of more than three name words is left whole, so redacting again changes nothing.
     """
 
     def find(text: str) -> list[_Span]:
         spans: list[_Span] = []
         for m in _AFTER_NAME.finditer(text):
-            end = -1
+            end, taken = -1, 0
             for w in _WORD.finditer(text, m.start(1), m.end(1)):
-                if not _name_word(w[0], not_names):
+                if not _name_word(text, w, not_names):
                     break
-                end = w.end()
+                end, taken = w.end(), taken + 1
+            beyond = _WORD.match(text, end + len(text[end:]) - len(text[end:].lstrip(" \t"))) if end > 0 else None
+            if taken == 3 and beyond is not None and _name_word(text, beyond, not_names):
+                continue  # a run longer than three: not taken at all, so a second pass doesn't take more
             if end > 0:
                 start = m.start(1) + len(text[m.start(1) : end]) - len(text[m.start(1) : end].lstrip(" \t"))
                 if text.endswith(("'s", "’s"), start, end) and end - start > 2:
@@ -146,12 +169,12 @@ def name_neighbours(not_names: frozenset[str]) -> Find:
                 spans.append((start, end))
         for m in _BEFORE_NAME.finditer(text):
             words = list(_WORD.finditer(text, m.start(1), m.end(1)))
-            start = -1
+            start, taken = -1, 0
             for w in reversed(words):
-                if not _name_word(w[0], not_names):
+                if not _name_word(text, w, not_names):
                     break
-                start = w.start()
-            if start < 0:
+                start, taken = w.start(), taken + 1
+            if start < 0 or (taken == 3 and _word_before_is_name(text, start, not_names)):
                 continue
             before = text[:start].rstrip(" \t")
             after = text[m.end(1) + len(_NAME_MASK) :]

@@ -123,8 +123,9 @@ def test_a_bad_spec_fails_at_load_without_quoting_examples(data, message):
         # A capitalised word next to a known name is the rest of it, but not a word that only starts the sentence.
         (
             {"name": ["Jane"]},
-            "Kind regards,\nJane Thompson. From: Kwame Jane. Yesterday Jane wrote",
-            "Kind regards,\n[name] [name]. From: [name] [name]. Yesterday [name] wrote",
+            "Kind regards,\nJane Thompson. From: Kwame Jane. Yesterday Jane wrote. Jane Ann Bea Cat Dot",
+            # a run of more than three is left, so a second pass takes no more
+            "Kind regards,\n[name] [name]. From: [name] [name]. Yesterday [name] wrote. [name] Ann Bea Cat Dot",
         ),
         # A part shorter than four letters only capitalised: "do" and "an" stay words.
         ({"name": ["Đỗ Văn An"]}, "do you have an update, An? Do", "do you have an update, [name]? [name]"),
