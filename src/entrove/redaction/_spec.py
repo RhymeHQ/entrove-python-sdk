@@ -8,11 +8,12 @@ and the index of an example, never the example itself.
 JSON: `{"version": 1, "shapes": [...], "keep": [...], "name_cues": [...], "not_names": [...], "vocabulary": [...],
 "regions": [...], "leftover_ids": false}`; `regions` names which of `_structured`'s detectors and `_defaults`' regional
 shapes run (all, if left out). Every spec includes `_defaults`, the generic layer, after its own shapes and cues.
-A shape is either a format mask (`{"name", "kind", "mask", "examples", ...}`) or a keyword window (`{"name", "kind",
-"after", "within_words", "value", "examples", ...}`), or examples alone, from which `_infer` infers a mask (and a
-validator, if none is given); see `_mask` for the mask language and `RedactionSpec.describe` to review an inferred
-mask. `vocabulary` lists the client's brands, products and
-help-centre terms, never taken for a name; see `_names`. Markdown: optional prose, then an optional ```json
+A shape is either a format mask (`{"name", "kind", "mask", "examples", ...}`), a keyword window (`{"name", "kind",
+"after", "within_words", "value", "examples", "not_after"?, ...}`), a reply (`{"name", "kind", "asked", "value",
+"within_words"?, "not_after"?, "examples", ...}`: a value given in answer to a question; see `_replies`), or examples
+alone, from which `_infer` infers a mask (and a validator, if none is given); see `_mask` for the mask language and
+`RedactionSpec.describe` to review an inferred mask. `vocabulary` lists the client's brands, products and help-centre
+terms, never taken for a name; see `_names`. Markdown: optional prose, then an optional ```json
 block with every top-level key but `shapes` before the first `## ` heading, then one `## <shape name>` section per
 shape holding one ```json block.
 """
@@ -39,6 +40,7 @@ from ._known import fold
 from ._mask import VALIDATORS, MaskError, compile_mask
 from ._names import NameRules, brands, given_names, stop_words
 from ._phones import PLANS
+from ._replies import REPLY_WORDS, reply_finder
 
 type _Span = tuple[int, int]
 type Find = Callable[[str], list[_Span]]
@@ -54,7 +56,7 @@ class RedactionSpecError(ValueError):
 _NAME = re.compile(r"[a-z][a-z0-9_]{0,63}")
 _TOP_KEYS = {"version", "shapes", "keep", "name_cues", "not_names", "vocabulary", "regions", "leftover_ids"}
 _SHAPE_KEYS = {"name", "kind", "mask", "after", "within_words", "value", "validate", "examples", "not"}
-_SHAPE_KEYS |= {"refuse_in_ids", "ignore_case", "note"}
+_SHAPE_KEYS |= {"refuse_in_ids", "ignore_case", "note", "asked", "not_after"}
 _KEEP_KEYS = {"mask", "examples", "ignore_case", "note"}
 _LIMITS = {
     "shapes": 200,
@@ -64,6 +66,8 @@ _LIMITS = {
     "vocabulary": 2000,
     "examples": 50,
     "after": 50,
+    "asked": 50,
+    "not_after": 50,
     "regions": 50,
 }
 _MAX_TEXT = 500  # characters in an example, a cue or a note
@@ -312,6 +316,9 @@ def _shape(index: int, data: Any, kinds: frozenset[str]) -> _Shape:
     not_ = _strings(where, "not", data.get("not"), required=False)
     if "note" in data and not isinstance(data["note"], str):
         raise _fail(where, "note is a string")
+    not_after = frozenset(w.casefold() for w in _strings(where, "not_after", data.get("not_after"), required=False))
+    if "asked" in data:
+        return _asked_shape(where, data, kind, check, examples, not_, not_after, ignore_case)
     window = {"after", "within_words", "value"} & set(data)
     inferred = "mask" not in data and not window
     if inferred:  # examples alone: the mask, and a validator if none is given, are inferred from them
@@ -349,11 +356,42 @@ def _shape(index: int, data: Any, kinds: frozenset[str]) -> _Shape:
     keyword = re.compile(rf"(?<!\w)(?i:{alternation})(?![\w\]])")
 
     def find_window(text: str) -> list[_Span]:
-        return _window(text, keyword, value, within, check)
+        return _window(text, keyword, value, within, check, not_after)
 
     refuse = _flag(where, data, "refuse_in_ids")
     described |= {"after": list(cues), "within_words": within, "value": data["value"]}
+    if not_after:
+        described["not_after"] = sorted(not_after)
     return _Shape(name, kind, find_window, None, examples, not_, refuse, check is not None, described)
+
+
+def _asked_shape(
+    where: str,
+    data: dict[str, Any],
+    kind: str,
+    check: Callable[[str], bool] | None,
+    examples: tuple[str, ...],
+    not_: tuple[str, ...],
+    not_after: frozenset[str],
+    ignore_case: bool,
+) -> _Shape:
+    """A value given in reply to a question for one of `asked`; see `_replies`. Its examples are whole exchanges."""
+    if {"mask", "after"} & set(data) or "value" not in data:
+        raise _fail(where, "a reply shape gives asked and value, and no mask or after")
+    cues = _strings(where, "asked", data["asked"], required=True)
+    within = data.get("within_words", REPLY_WORDS)
+    if not isinstance(within, int) or isinstance(within, bool) or not 1 <= within <= _MAX_WINDOW:
+        raise _fail(where, f"within_words is a whole number from 1 to {_MAX_WINDOW}")
+    _, value = _compile(where, data["value"], ignore_case=ignore_case, value=True)
+    alternation = "|".join(_cue_regex(c) for c in sorted(cues, key=lambda c: (-len(c), c)))
+    cue = re.compile(rf"(?<!\w)(?i:{alternation})(?![\w\]])")
+    find = reply_finder(cue, not_after, value, within, check)
+    described = {"name": data["name"], "kind": kind, "validate": data.get("validate"), "inferred": False}
+    described |= {"asked": list(cues), "within_words": within, "value": data["value"]}
+    if not_after:
+        described["not_after"] = sorted(not_after)
+    refuse = _flag(where, data, "refuse_in_ids")
+    return _Shape(data["name"], kind, find, None, examples, not_, refuse, check is not None, described)
 
 
 # Characters a keyword window reads past its keyword: room for `within_words` words and a value, so each keyword costs
@@ -363,13 +401,21 @@ _VALUE_ROOM = 160
 
 
 def _window(
-    text: str, keyword: re.Pattern[str], value: re.Pattern[str], within: int, check: Callable[[str], bool] | None
+    text: str,
+    keyword: re.Pattern[str],
+    value: re.Pattern[str],
+    within: int,
+    check: Callable[[str], bool] | None,
+    not_after: frozenset[str] = frozenset(),
 ) -> list[_Span]:
-    """Values within `within` words after a keyword, in its sentence. Unlike the built-in code window, nothing (error,
-    order, an amount) ends or skips it: a spec's own validators and `not` examples say what isn't a value."""
+    """Values within `within` words after a keyword, in its sentence, unless the word before the keyword is one of
+    `not_after` ("error code"). Unlike the built-in code window, nothing else (order, an amount) ends or skips it: a
+    spec's own validators and `not` examples say what isn't a value."""
     spans: set[_Span] = set()
     ends = [m.start() for m in _SENTENCE_END.finditer(text)] + [len(text)]
     for cue in keyword.finditer(text):
+        if not_after and (before := _words(text[max(0, cue.start() - 24) : cue.start()])) and before[-1] in not_after:
+            continue
         # A value must start within the words' room, and may run on past it by up to a whole value (128 characters at
         # most), so one at the edge is matched whole, not in part.
         sentence_end = ends[bisect_left(ends, cue.end())]
@@ -597,7 +643,9 @@ def _default_shapes(regions: tuple[str, ...], taken: set[str]) -> list[_Shape]:
         dataclasses.replace(
             shape,
             default=True,
-            find=not_dates_or_amounts(shape.find) if "after" in shape.described else not_after_ticket_words(shape.find),
+            find=not_dates_or_amounts(shape.find)
+            if {"after", "asked"} & set(shape.described)
+            else not_after_ticket_words(shape.find),
         )
         for shape, (only, data) in zip(shapes, defaults.SHAPES, strict=True)
         if data["name"] not in taken and (only is None or set(only) & set(regions))

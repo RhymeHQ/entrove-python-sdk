@@ -54,6 +54,18 @@ def test_the_generic_layer_is_the_default():
         ("The serial number of the machine is 1234567890123456", "The serial number of the machine is [code]"),
         # A quoted code after a code word, in any of the languages.
         ("men koden «KBQGHLCDD» virker ikke, pincode 9412", "men koden «[code]» virker ikke, pincode [code]"),
+        # An IBAN check passing by chance doesn't start inside a dashed code or take in the words after it.
+        ("gavekortkoden KD6W-FC56-3X5A-TGQC virker ikke", "gavekortkoden [code] virker ikke"),
+        # A value in reply to a question for a PIN; not after "error", nor a question for an error's code.
+        (
+            "Agent: What is the PIN on the card?\nCustomer: 4821\nAgent: Any error PIN message?\nCustomer: yes, 404",
+            "Agent: What is the PIN on the card?\nCustomer: [code]\nAgent: Any error PIN message?\nCustomer: yes, 404",
+        ),
+        # A random-looking token; not a timestamp, a word with a number, or one after an order word.
+        (
+            "tried k3j9x2m1p0 at 20261103T120000Z on iPhone15Pro, order 4F7K2M9Q1X",
+            "tried [code] at 20261103T120000Z on iPhone15Pro, order 4F7K2M9Q1X",
+        ),
     ],
 )
 def test_generic_rules(text, expected):

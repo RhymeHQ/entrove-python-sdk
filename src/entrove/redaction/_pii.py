@@ -29,10 +29,11 @@ from dataclasses import dataclass
 from typing import Any, Literal
 
 from ._heuristics import PASSES, national_ids, outside
-from ._known import compile_known
+from ._known import KnownNames, compile_known
 from ._mask import UUID_TOKEN
 from ._spec import RedactionSpec, name_neighbours, resolve
 from ._structured import structured as structured_passes
+from ._tokens import handle_finder
 
 type PiiKind = Literal["email", "phone", "card", "iban", "url", "ip", "dob", "id", "address", "code", "name"]
 KINDS: frozenset[str] = frozenset(typing.get_args(PiiKind.__value__))
@@ -387,6 +388,10 @@ def _detect(
     if spec is not None and (spread := spec.names.propagate(working.masked("name"), working.masked("email"))):
         # Each name found so far, and each name in an email address, wherever else it is written.
         run("name", spread)
+    if spec is not None:
+        # Handles built from a name held or found ("janed84", "[name].[name]"); see `_tokens`.
+        held = [v for _, find in known or [] if isinstance(find, KnownNames) for v in find.values]
+        run("id", handle_finder([*held, *working.masked("name")], spec.names.common))
     if spec is not None or known:
         # Last, so a surname next to a known first name, or a cue's name, joins it; only with a spec or known values,
         # so a `[name]` already in the text changes nothing without them.

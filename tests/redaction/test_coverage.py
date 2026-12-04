@@ -81,8 +81,10 @@ def _leaks(spec: RedactionSpec, secret: str, context: str, inserted: str) -> lis
 
 @pytest.mark.parametrize(
     ("spec", "shape"),
-    # The spec's own shapes and the generic layer's (`_defaults`), which `describe()` leaves out.
-    [(SPEC, dict(s.described)) for s in SPEC._shapes] + [(INFERRED, s) for s in INFERRED.describe() if s["inferred"]],
+    # The spec's own shapes and the generic layer's (`_defaults`), which `describe()` leaves out; a reply shape's value
+    # needs a question before it, which these contexts don't give (`test_spec` covers it).
+    [(SPEC, dict(s.described)) for s in SPEC._shapes if "asked" not in s.described]
+    + [(INFERRED, s) for s in INFERRED.describe() if s["inferred"]],
     ids=lambda p: p["name"] + ("-inferred" if p["inferred"] else "") if isinstance(p, dict) else "",
 )
 def test_every_shape_masks_generated_values_in_every_context(spec, shape):

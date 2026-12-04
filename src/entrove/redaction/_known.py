@@ -148,6 +148,17 @@ def name_finder(
     return find
 
 
+class KnownNames:
+    """A known name's pass, with the folded names it finds: handles built from them are found too; see `_tokens`."""
+
+    def __init__(self, values: set[str], find: Find) -> None:
+        self.values = frozenset(values)
+        self._find = find
+
+    def __call__(self, text: str) -> list[_Span]:
+        return self._find(text)
+
+
 def _finder(kind: str, values: list[str]) -> Find | None:
     folded = {v for v in (_folded_value(v) for v in values) if sum(c.isalnum() for c in v) >= 2}
     if not folded:
@@ -157,7 +168,7 @@ def _finder(kind: str, values: list[str]) -> Find | None:
 
         common = _COMMON | word_names()
         parts = {p for v in folded for p in _name_parts(v) if p in common and len(p) >= 4}  # shorter: capitalised
-        return name_finder(folded, positional={p: p in given_names() for p in parts})
+        return KnownNames(folded, name_finder(folded, positional={p: p in given_names() for p in parts}))
     pattern = _pattern(folded, "")
 
     def find(text: str) -> list[_Span]:
