@@ -154,14 +154,14 @@ def test_bad_known_values_raise_without_the_values(known, error):
     assert "Jane" not in str(caught.value)
 
 
-TICKET = """Dear Mr van Dijk this is Bob Lee,
+TICKET = """Dear Mr van Dijk this is Bob Lee From: Ann,
 Order E-01KY4F1WQNJ1WAAZMJFSS56NJ6 (fakeshop:123456) failed with RE4012 / CARD_DECLINED.
 Card 6036123456789012, serial 12345678901234567890, PIN for the return: 482. Link: spend.example.com/-/Xk2pQ9wLm4
 CPR 010190-1234 (not 010190-1234@example.com or 5261-081238-4637), BSN 111000002, PESEL 44051401359, NL90 250524442116.45322346382. Sort code 12-34-56, account number 12345678.
 Venlig hilsen
 Runa van der Berg
 Thanks Runa, ticket 4412, 25.00 EUR, v1.2.3."""
-CLEAN = """Dear Mr [name] this is [name],
+CLEAN = """Dear Mr [name] this is [name] From: [name],
 Order [id] ([id]) failed with RE4012 / CARD_DECLINED.
 Card [card], serial [code], PIN for the return: [code]. Link: [url]
 CPR [id] (not [email] or [card]), BSN [id], PESEL [id], [iban].[id]. Sort code [code], account number [code].

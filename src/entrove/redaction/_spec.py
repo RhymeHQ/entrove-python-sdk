@@ -93,6 +93,7 @@ def _name_cues(cues: list[str], not_names: frozenset[str]) -> Find | None:
         rf"(?<![^\W_])(?i:{alternation}){_CUE_GAP}{_TITLE}({_NAME_WORD}(?:[ \t]{{1,4}}{_NAME_WORD}){{0,4}})"
     )
     word = re.compile(_NAME_WORD)
+    cue = re.compile(rf"(?i:{alternation})")
 
     def find(text: str) -> list[_Span]:
         spans: list[_Span] = []
@@ -106,7 +107,8 @@ def _name_cues(cues: list[str], not_names: frozenset[str]) -> Find | None:
                 if (lower in _PARTICLES and not w[0][0].isupper()) or lower in not_names:
                     pending = w.start() if pending < 0 else pending
                     continue
-                if not w[0][0].isupper() or lower in _NOT_NAMES:
+                # A later word that starts another cue ("Hello Anna From: Bob") ends this name; that cue is found next.
+                if not w[0][0].isupper() or lower in _NOT_NAMES or (start >= 0 and cue.match(text, w.start())):
                     break
                 if start < 0:
                     start = pending if pending >= 0 else w.start()
