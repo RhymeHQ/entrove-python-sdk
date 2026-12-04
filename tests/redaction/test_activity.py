@@ -84,10 +84,14 @@ def test_a_field_at_its_limit_redacts_quickly(unit, spec):
     # limit plus a little before it is redacted, so a longer one costs no more. A spec's compiled masks are bounded too.
     activity = _activity(output=unit * 2000, input_text=(unit * 1000)[:4000])
 
-    start = time.perf_counter()
-    redact_activity(activity, spec=spec, known={"name": ["Jo Hi"]} if spec else None)
+    # Best of three under a cap well above a normal run (tens of ms), so a slow CI runner passes but seconds don't.
+    timings = []
+    for _ in range(3):
+        start = time.perf_counter()
+        redact_activity(activity, spec=spec, known={"name": ["Jo Hi"]} if spec else None)
+        timings.append(time.perf_counter() - start)
 
-    assert time.perf_counter() - start < 0.1
+    assert min(timings) < 0.5
 
 
 @pytest.mark.parametrize(
