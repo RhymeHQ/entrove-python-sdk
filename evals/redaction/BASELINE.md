@@ -1,12 +1,78 @@
 # Redaction eval: baseline
 
+## Data v2: unseen names and fresh test wording (2026-12-04)
+
+The generator changed so the eval measures generalisation, not memorisation:
+
+- **Unseen names.** `values.UNSEEN_FIRST` / `UNSEEN_LAST` hold rare real given names and surnames from regions the
+  SDK's lists are thin on (Horn of Africa, Madagascar, Mongolia, Central Asia, Caucasus, Basque Country, Iceland,
+  Sápmi, Polynesia, Andes, Mesoamerica, Philippines, Indonesia, Sri Lanka, Myanmar, Baltics) and plausible invented
+  ones. `generate()` calls `values.check_unseen()` first, which fails if any word of them, case- and accent-folded, is
+  in any `src/entrove/redaction/data/names/*.txt` or in the eval's own seen pools. In both splits each ticket's
+  requester and other person are, independently, given an unseen name 20% of the time, drawn from a side RNG
+  (`unseen:<ticket id>`), so nothing else in the ticket changes. Name rows `seen names` / `unseen names` (in
+  `by_name_source`) split name recall by it.
+- **Fresh test wording.** The five test lines a detection worker saw were replaced with new keys and order:
+  `sort … acct …` → `a/c no. {account}, branch {sort_code}`; `reg … kto …` → `kontonr {account}, regnr {sort_code}`;
+  `dob={dob}` in the `requester_name=` dump → a `crm>` line with `born {dob}`; `username …, pw reset` → `i log in as
+  {username}`; `Ticket {n_ticket} | via web widget` → `… case no. {n_ticket}`. Dev is untouched.
+- **What stays the same.** Same seed, same dev tickets byte for byte, except the 26% (seed 0, n 1000) that carry an
+  unseen name, where only the name and what derives from it (email, username) differ. Test tickets are a new draw
+  from the same template mix: the new lines fill their holes in a different order, which shifts the RNG stream, so
+  test tickets differ from the first changed line on (10880 gold spans vs 11006). They are stable for a seed again
+  from here.
+
+All four modes, `--n 1000 --seed 0`, engine at `73b7fd6` (engine, names and vault merged; struct not yet),
+`--spec examples/redaction/agentic_cs.json`. "v1" is the old data on the same engine, for comparison; the scorer has
+no vault mode.
+
+| split | mode | span recall v1 → v2 | char recall v2 | precision v2 | neg. survival v2 | name v1 → v2 | seen names | unseen names |
+|---|---|---|---|---|---|---|---|---|
+| dev | no spec | 0.406 → 0.406 | 0.521 | 0.990 | 0.970 | 0.000 → 0.000 | 0.000 | 0.000 |
+| dev | `--known` | 0.696 → 0.696 | 0.740 | 0.993 | 0.970 | 0.703 → 0.703 | 0.681 | 0.802 |
+| dev | `--spec` | 0.882 → 0.879 | 0.889 | 0.994 | 0.970 | 0.995 → 0.987 | 0.996 | 0.949 |
+| dev | `--spec --known` | 0.883 → 0.881 | 0.890 | 0.994 | 0.970 | 0.998 → 0.991 | 0.999 | 0.956 |
+| test | no spec | 0.299 → 0.305 | 0.442 | 0.994 | 0.975 | 0.000 → 0.000 | 0.000 | 0.000 |
+| test | `--known` | 0.677 → 0.683 | 0.752 | 0.995 | 0.975 | 0.723 → 0.722 | 0.696 | 0.856 |
+| test | `--spec` | 0.872 → 0.868 | 0.893 | 0.995 | 0.971 | 0.971 → 0.963 | 0.974 | 0.909 |
+| test | `--spec --known` | 0.874 → 0.873 | 0.897 | 0.995 | 0.971 | 0.975 → 0.974 | 0.976 | 0.965 |
+
+Names: dev n = 2681 seen / 611 unseen, test 4101 / 805.
+
+Test kinds behind the reworded lines, span recall v1 → v2 (all four modes alike unless noted):
+
+| kind | n v2 | no spec, `--known` | `--spec`, `--spec --known` |
+|---|---|---|---|
+| bank_account | 100 | 0.03 → 0.03 | 0.70 → 0.41 |
+| sort_code | 81 | 0.00 → 0.00 | 0.14 → 0.14 |
+| dob | 448 | 0.67 → 0.69 | 0.67 → 0.69 |
+| username | 40 | 0.00 → 0.00 | 0.00 → 0.00 |
+| ticket_id (negative survival) | | 0.996 → 0.998 | 0.994 → 0.996 |
+
+What the numbers say:
+
+- **The name detector partly memorises its list.** With the spec, unseen names are masked at 0.949 (dev) and 0.909
+  (test) against 0.996 and 0.974 for seen ones: a 5–7 point gap the v1 data couldn't show. Known fields close most of it on test (0.965) because a name in a field is matched as
+  given.
+- **Known fields alone do better on unseen names** (0.80 / 0.86) than on seen ones (0.68 / 0.70), most likely because the seen pools
+  hold the short and word-like names (Will, Mei, Rich) the known-value matcher skips on purpose, while the unseen ones
+  are long and distinctive.
+- **The bank line was being remembered.** With the spec, test `bank_account` drops from 0.70 to 0.41 once `acct` and
+  `kto` are reworded (`a/c no.`, `kontonr`); `sort_code` stays at 0.14 and `username` at 0.00. `dob` is unchanged in
+  substance (the `born` line is caught about as well as `dob=`).
+- Overall figures move by under 0.01: the changes are a small share of all spans. Read the seen/unseen rows and the
+  kinds above, not the headline, for generalisation.
+
+## v1 data (before the change above)
+
+
 `entrove.redaction.redact_text(text)` with no spec, at commit `c2df2df` (main's redactor), 2026-12-04:
 
 ```
 uv run python -m evals.redaction --n 1000 --seed 0
 ```
 
-## Headline
+### Headline
 
 | split | gold spans | span recall | char recall | precision | negative survival¹ |
 |---|---|---|---|---|---|
@@ -20,7 +86,7 @@ The redactor is precise but misses most PII. Names (about a third of all spans, 
 its templates hold more names and order ids, and put PINs, DOBs and account numbers after short keys, in quoted lines
 or in chat replies rather than after a keyword in a sentence.
 
-## Where it fails, by kind and detail (span recall)
+### Where it fails, by kind and detail (span recall)
 
 | | dev | test | notes |
 |---|---|---|---|
@@ -44,7 +110,7 @@ dev dates masked as `[code]`), and phone and IBAN matches that run across a line
 timestamp, date or word (6% of test timestamps). Error codes, ticket ids, SKUs, brands, amounts, versions and
 capitalised words survive at 0.98 or better.
 
-## Full output
+### Full output
 
 ```
 === dev: 1000 tickets, 0.25 ms each ===
@@ -136,7 +202,7 @@ version                            68              1.000
 precision (masked chars inside gold spans): 0.994   negative survival (not counting capitalised words): 0.975 of 5341
 ```
 
-## With the spec and known fields
+### With the spec and known fields
 
 Measured on a throwaway merge of this branch with `research/pii-spec` at `030e36a` (not merged here), with
 `--spec examples/redaction/agentic_cs.json` from that branch, `--n 1000 --seed 0`. The no-spec rows match the tables

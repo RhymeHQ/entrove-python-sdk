@@ -167,7 +167,10 @@ def score(samples: Iterable[Sample], outputs: Iterable[str]) -> Report:
                 report.by_detail[f"{span.kind}/{span.detail}" if span.detail else span.kind],
                 *([report.by_name_form[span.form]] if span.form else []),
                 *(
-                    [report.by_name_source["in known fields" if span.in_known else "not in known fields"]]
+                    [
+                        report.by_name_source["in known fields" if span.in_known else "not in known fields"],
+                        report.by_name_source["unseen names" if span.unseen else "seen names"],
+                    ]
                     if span.kind == "name"
                     else []
                 ),

@@ -45,6 +45,7 @@ class Span:
     detail: str = ""
     form: str = ""  # names only: where or how the name is written, see `_name_form`
     in_known: bool = False  # names only: every word of it is in the ticket's known name fields
+    unseen: bool = False  # names only: it comes from the unseen pools, absent from the SDK's name lists
 
 
 @dataclass
@@ -67,10 +68,19 @@ type Piece = tuple[str, str | None, str | None, str]
 class _Ticket:
     """One ticket's cast and values, so the same person, email or card reads the same everywhere in it."""
 
-    def __init__(self, rng: random.Random, lang: str) -> None:
+    def __init__(self, rng: random.Random, lang: str, sample_id: str) -> None:
         self.rng, self.lang = rng, lang
         self.person = v.person(rng, lang)
         self.other = v.person(rng, lang)
+        # A share of people get unseen names, from their own RNG so every other value in the ticket stays the same.
+        side = random.Random(f"unseen:{sample_id}")
+        self.unseen: set[str] = set()
+        if side.random() < v.UNSEEN_SHARE:
+            self.person = v.unseen_person(side, lang)
+            self.unseen |= {self.person.first.casefold(), self.person.last.casefold()}
+        if side.random() < v.UNSEEN_SHARE:
+            self.other = v.unseen_person(side, lang)
+            self.unseen |= {self.other.first.casefold(), self.other.last.casefold()}
         self.agent = rng.choice(v.AGENTS)
         self.agent_last = v.person(rng, rng.choice(v.LANGS)).last
         self.cache: dict[str, list[Piece]] = {}
@@ -275,6 +285,7 @@ def check_templates() -> None:
 
 def generate(split: str, n: int, seed: int) -> list[Sample]:
     """`n` tickets of the `dev` or `test` template family, the same for the same seed."""
+    v.check_unseen()
     family = templates.DEV if split == "dev" else templates.TEST
     compose = templates.compose_dev if split == "dev" else templates.compose_test
     # The split is part of the seed, so dev and test values differ as well as their templates.
@@ -283,13 +294,14 @@ def generate(split: str, n: int, seed: int) -> list[Sample]:
     samples = []
     for i in range(n):
         lang = rng.choices(langs, weights)[0]
-        t = _Ticket(rng, lang)
         sample = Sample(f"{split}-{seed}-{i:04}", split, lang, "")
+        t = _Ticket(rng, lang, sample.id)
         for part in compose(rng, family, lang):
             _render(part, t, sample)
         for span in sample.spans:
             if span.kind == "name":
                 span.form = _name_form(sample.text, span)
+                span.unseen = bool(set(re.split(r"[\s,]+", sample.text[span.start : span.end].casefold())) & t.unseen)
         sample.known = _known_fields(t, sample)
         for span in sample.spans:
             if span.kind == "name":
