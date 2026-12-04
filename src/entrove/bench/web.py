@@ -29,7 +29,7 @@ from starlette.types import ASGIApp, Receive, Scope, Send
 
 from .chat import Chat
 from .datasets import find_datasets, load_dataset
-from .env import describe_error
+from .env import Unsupported, describe_error
 from .models import model_ids
 from .pipeline import Runtime
 from .runtime import runtime
@@ -202,8 +202,10 @@ def create_app(
         if ts is None or agent not in ts.agents:
             return f"unknown toolset or agent: {toolset}/{agent}"
         dataset = dataset or ts.agents[agent].dataset
-        if dataset not in find_datasets(ts):
-            return f"toolset {ts.name} has no dataset {dataset}"
+        try:
+            load_dataset(ts, dataset)  # loaded once (cached): a malformed one is refused here as one line
+        except Unsupported as e:
+            return describe_error(e)
         return ts, agent, dataset
 
     async def index(_: Request) -> Response:

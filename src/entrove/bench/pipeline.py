@@ -246,8 +246,9 @@ def build_profile(toolset: Toolset, agent: str, turn: Turn, claim: _Claim) -> Ag
 async def run_ticket(rt: Runtime, number: int, on_event: OnEvent = _no_event) -> TurnOutcome:
     toolset = rt.toolset
     ticket = rt.store.tickets[number]
-    comment = ticket.latest_customer_comment()
-    external_id = f"{toolset.claim_prefix}:{number}:{comment.id}"
+    comments = [c for c in ticket.comments if c.author == "customer"]
+    # A ticket with no customer message has nothing to answer: it fails as one line, before any claim.
+    external_id = f"{toolset.claim_prefix}:{number}:{comments[-1].id if comments else 'none'}"
     outcome = TurnOutcome(number=number, external_id=external_id, claim="")
     calls: list[sdk.ToolCall] = []
 
@@ -268,10 +269,12 @@ async def run_ticket(rt: Runtime, number: int, on_event: OnEvent = _no_event) ->
     )
     held = _Claim()
     profile = build_profile(toolset, rt.agent, turn, held)
-    # Redacted here too: the claim sends the request, and so does the claim's own `failed` post on exit.
-    request = sdk.ActivityRequest(source=toolset.ticket_source, id=str(number), url=ticket.url)
-    request = redact_activity(sdk.Activity(external_id=external_id, status="pending", request=request)).request
     try:
+        ticket.latest_customer_comment()
+        # Redacted here too: the claim sends the request, and so does the claim's own `failed` post on exit. A
+        # refusal (PII in an id field) fails the turn here, before anything is sent.
+        request = sdk.ActivityRequest(source=toolset.ticket_source, id=str(number), url=ticket.url)
+        request = redact_activity(sdk.Activity(external_id=external_id, status="pending", request=request)).request
         deps = toolset.make_deps(turn)
         deps.trace = LiveTrace(on_call)
         if skipped := await toolset.precheck(deps, turn):  # before the claim: nothing is posted

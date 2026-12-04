@@ -18,7 +18,7 @@ from functools import cache
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, Literal, Protocol
 
-from pydantic import BaseModel, Field, PrivateAttr, model_validator
+from pydantic import BaseModel, Field, PrivateAttr, ValidationError
 
 from .env import Unsupported
 
@@ -39,14 +39,7 @@ class DatasetTicket(BaseModel):
     requester_email: str
     requester_name: str
     subject: str
-    messages: list[Message] = Field(min_length=1)
-
-    @model_validator(mode="after")
-    def _has_customer_message(self) -> DatasetTicket:
-        if not any(m.author == "customer" for m in self.messages):
-            raise ValueError(f"ticket {self.number} has no customer message")
-        return self
-
+    messages: list[Message]
     expect: str | None = None  # the final action it should end with, when known
     source: dict[str, Any] | None = None  # where it comes from (free form, e.g. a seed scenario)
 
@@ -92,9 +85,15 @@ def find_datasets(toolset: Toolset) -> dict[str, Path]:
 
 @cache
 def _load(path: Path) -> Dataset:
-    dataset = Dataset.model_validate(
-        {**json.loads((path / "dataset.json").read_text()), "tickets": json.loads((path / "tickets.json").read_text())}
-    )
+    raw = {
+        **json.loads((path / "dataset.json").read_text()),
+        "tickets": json.loads((path / "tickets.json").read_text()),
+    }
+    try:
+        dataset = Dataset.model_validate(raw)
+    except ValidationError as e:  # one line, never pydantic's text, which quotes the input
+        first = e.errors()[0]
+        raise Unsupported(f"dataset {path.name}: {'.'.join(map(str, first['loc']))}: {first['msg']}") from None
     dataset._path = path
     return dataset
 

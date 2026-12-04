@@ -24,6 +24,7 @@ except ImportError:  # Windows: one process at a time
     fcntl = None
 
 from .datasets import DatasetTicket
+from .env import Unsupported
 
 if TYPE_CHECKING:
     from .toolset import Toolset
@@ -55,7 +56,10 @@ class StoredTicket(BaseModel):
     comments: list[Comment] = Field(default_factory=list)
 
     def latest_customer_comment(self) -> Comment:
-        return next(c for c in reversed(self.comments) if c.author == "customer")
+        found = next((c for c in reversed(self.comments) if c.author == "customer"), None)
+        if found is None:
+            raise Unsupported(f"ticket {self.number} has no customer message")
+        return found
 
 
 class TicketStore:

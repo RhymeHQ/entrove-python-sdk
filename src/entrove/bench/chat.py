@@ -118,7 +118,7 @@ class Chat:
             return
         self.email, self.name = ticket.requester_email, ticket.requester_name
         self.rt.store.load_fixture(ticket)
-        self.say(f"replaying #{ticket.number} as {self.email}: {ticket.messages[-1].body}")
+        self.say(f"replaying #{ticket.number} as {self.email}: {ticket.messages[-1].body if ticket.messages else ''}")
         await self.turn(ticket.number)
 
 

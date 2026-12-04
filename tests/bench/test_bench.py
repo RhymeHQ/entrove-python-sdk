@@ -15,6 +15,7 @@ from pydantic_ai.messages import ModelMessage, ModelResponse, TextPart, ToolCall
 from pydantic_ai.models.function import AgentInfo, FunctionModel
 
 from entrove.bench import ModelSpec, Toolset, Unsupported, cli, get_toolset
+from entrove.bench.chat import Chat
 from entrove.bench.datasets import load_dataset, open_data
 from entrove.bench.pipeline import Runtime
 from entrove.bench.runtime import runtime
@@ -110,6 +111,19 @@ def test_a_toolset_runs_through_the_web_chat_with_writes_dry_run_and_activities_
     assert {rt.store.tickets[n].status for n in rt.store.tickets} == {"solved"}
     sent = json.dumps([fake.claims, fake.posted])  # the claims' requests and the activities
     assert ADA not in sent and "7946" not in sent and "ben.cole@example.com" not in sent and "[email]" in sent
+
+
+@pytest.mark.parametrize("status", ["open", "hold"])
+def test_the_agent_never_replies_on_a_ticket_a_person_holds(tmp_path, status):
+    """Loop prevention: a customer's message on a handed-over or held ticket is added for the person, never answered."""
+    _, fake, rt = hello_app(tmp_path)
+    chat = Chat(rt, ADA, "Ada Reed")
+    chat.open = rt.store.create(
+        url_base="https://help.example.com/tickets/", email=ADA, name="Ada", subject="s", body="Hi"
+    ).number
+    rt.store.update(chat.open, status=status)
+    asyncio.run(chat.handle("Any news?"))
+    assert fake.claims == [] and [c.author for c in rt.store.tickets[chat.open].comments] == ["customer", "customer"]
 
 
 def test_keys_never_reach_the_page_the_trace_or_the_logs(tmp_path, monkeypatch, caplog, capsys):
