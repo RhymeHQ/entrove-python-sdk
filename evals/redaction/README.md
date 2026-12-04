@@ -1,0 +1,55 @@
+# Redaction eval
+
+Measures how much PII `entrove.redaction.redact_text` catches, and what it masks that it shouldn't, on synthetic
+support tickets in the style of Runa's agentic CS agent (gift cards, payouts). Nothing here touches real data, a
+model or the network.
+
+```
+uv run python -m evals.redaction                        # dev and test, 300 tickets each, seed 0
+uv run python -m evals.redaction --split test --n 1000 --show-leaks 20
+uv run python -m evals.redaction --spec path/to/pii_shapes.json --json
+uv run python -m evals.redaction --details              # per format, language and id type
+uv run python -m evals.redaction --dump tickets.jsonl   # the generated tickets and gold spans
+```
+
+`--spec` calls `redact_text(text, spec=PATH)`, and stops with a message while `redact_text` has no `spec` argument.
+Baseline numbers for main's redactor are in [BASELINE.md](BASELINE.md); rerun it after a change to the redactor and
+compare.
+
+## The data
+
+`generate.py` fills templates (`templates.py`) with values (`values.py`) from a seeded RNG, so a seed gives the same
+tickets every time. Each ticket has gold spans `{start, end, kind, detail}` and negative spans that must survive.
+
+- **Languages:** English (40%), Danish, German, French, Spanish, Dutch, Polish. Agents' internal notes and tool dumps
+  are in English whatever the customer writes.
+- **PII kinds:** `name` (first, last, full, lowercase, possessive, initial, `LAST, FIRST` headers; local, non-European
+  and word-like names such as Grace or June), `email`, `phone` (national and international formats per country),
+  `address` (street forms, flats and floors, postcodes and towns per country), `dob`, `national_id` (DK CPR, SE
+  personnummer, NL BSN, PL PESEL, UK NINO, ES NIF/NIE, FR NIR, DE Steuer-ID, valid check digits and structure), `card`
+  (Luhn-valid Visa/MC/Amex and non-Luhn gift PANs), `pin`, `gift_code`, `card_serial`, `iban` (mod-97 valid), `bank_account`,
+  `sort_code`, `username`, `payout_link`, `order_id` (`E-`/`O-` + 26 base32), `shop_ref` (`slug:digits`).
+- **Hard negatives:** Runa error codes (`RE…`, `EC…`, `CARD_DECLINED`), Zendesk ticket ids, amounts, dates that
+  aren't birth dates, timestamps, versions, SKUs, brands, help-centre terms, and every capitalised word in a
+  template's own text (`capitalised_word`).
+- **Two template families.** `dev` is tidy support email: greeting, body, sign-off and signature, forwarded headers,
+  intake forms, internal notes, side conversations with issuers. `test` is written differently: chat transcripts,
+  quoted replies, `key=value` and JSON-ish dumps, terse lowercase messages, shorthand notes. Tune on dev; report both.
+  The split also changes the seed, so dev and test values differ too.
+
+## The metrics
+
+The redacted text is aligned back to the input (the redactor keeps everything outside a `[kind]` placeholder as
+given), so each input character is known to be masked or kept. Whitespace isn't counted.
+
+| metric | meaning |
+|---|---|
+| span recall | gold spans masked completely |
+| char recall | gold characters masked |
+| leak rate | gold spans with any character left (1 − span recall) |
+| missed rate | gold spans with no character masked |
+| kind accuracy | of the spans touched, those whose main placeholder kind fits (`generate.ACCEPTED`) |
+| precision | masked characters that lie inside a gold span |
+| negative survival | negative spans with no character masked; the headline and per-language figures leave out `capitalised_word`, which has its own row |
+
+`--show-leaks K` prints K leaked spans, taken in turn from each kind, with the gold and the redacted context.
