@@ -96,7 +96,10 @@ def _name_cues(cues: list[str], not_names: frozenset[str]) -> Find | None:
 
     def find(text: str) -> list[_Span]:
         spans: list[_Span] = []
-        for m in pattern.finditer(text):
+        at = 0
+        # Each search resumes after the words a name took, not after all the regex read, so a cue among those words
+        # ("Hello Anna this is Bob") is still found.
+        while m := pattern.search(text, at):
             start = end = pending = -1  # pending: where held words (particles, not_names) begin
             for w in word.finditer(text, m.start(1), m.end(1)):
                 lower = re.sub(r"['’]s$", "", w[0].casefold())
@@ -113,6 +116,7 @@ def _name_cues(cues: list[str], not_names: frozenset[str]) -> Find | None:
                     if text.endswith(possessive, start, end) and end - start > 2:
                         end -= 2
                 spans.append((start, end))
+            at = end if start >= 0 else m.start(1)
         return spans
 
     return find
@@ -127,7 +131,7 @@ _WORD = re.compile(_NAME_WORD)
 def _name_word(text: str, w: re.Match[str], not_names: frozenset[str]) -> bool:
     """A whole capitalised word ("Jane", not the "AB" of "AB12345") that isn't a stop word or one of `not_names`."""
     lower = re.sub(r"['’]s$", "", w[0].casefold())
-    whole = not text[w.end() : w.end() + 1].isalnum()
+    whole = not text[w.end() : w.end() + 1].isalnum() and not text[max(w.start() - 1, 0) : w.start()].isalnum()
     return whole and w[0][0].isupper() and lower not in _NOT_NEIGHBOURS | not_names | _PARTICLES
 
 
