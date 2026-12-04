@@ -4,11 +4,13 @@ The same spec as `agentic_cs.json`, in Markdown. Every example is synthetic. Eac
 one json block with that shape. The block before the first section holds `keep` (error codes that must never be
 masked), `name_cues` (greetings, sign-offs, introductions and headers that a name follows, in English, Danish,
 German, French, Dutch, Spanish and Polish), `not_names` (words that are a name only next to another name word: the
-company, after "Thanks") and `vocabulary` (brands the client sells, some named after people, never taken for a name).
+company, after "Thanks"), `vocabulary` (brands the client sells, some named after people, never taken for a name) and
+`regions`, the countries whose phone plans, address forms and national ids the structured detectors look for.
 
 ```json
 {
   "version": 1,
+  "regions": ["DK", "SE", "NO", "GB", "IE", "DE", "AT", "CH", "FR", "BE", "NL", "ES", "PL", "US"],
   "keep": [
     {
       "mask": "RE{9:3-6}",
@@ -137,11 +139,11 @@ With a validator, this shape runs before the built-in rules, so a dashed CPR is 
 ```json
 {
   "kind": "id",
-  "mask": "{9:6}-{9:4}",
+  "mask": "{9:6}[ -]{9:4}",
   "validate": "dk_cpr",
   "refuse_in_ids": true,
   "note": "With a validator, this shape runs before the built-in rules, so a dashed CPR is [id], not [phone]; it also refuses a CPR in an id.",
-  "examples": ["010190-1234", "311299-0007"]
+  "examples": ["010190-1234", "311299-0007", "010190 1234"]
 }
 ```
 
@@ -152,7 +154,7 @@ With a validator, this shape runs before the built-in rules, so a dashed CPR is 
   "kind": "id",
   "after": ["cpr", "cpr-nr", "cpr nr", "cpr-nummer", "cprnummer", "personnummer"],
   "within_words": 3,
-  "value": "{9:6}-?{9:4}",
+  "value": "{9:6}[ -]?{9:4}",
   "validate": "dk_cpr",
   "examples": ["CPR-nr: 0101901234", "mit cpr nummer er 1505851111"],
   "not": ["cpr 3201901234"]
@@ -203,10 +205,25 @@ With a validator, this shape runs before the built-in rules, so a dashed CPR is 
   "kind": "id",
   "after": ["bsn", "burgerservicenummer", "sofinummer", "sofi-nummer"],
   "within_words": 3,
-  "value": "{9:9}",
+  "value": "{9:3-4}[ .-]?{9:2-3}[ .-]?{9:3}",
   "validate": "nl_bsn",
-  "examples": ["mijn BSN is 111000002"],
+  "examples": ["mijn BSN is 111000002", "BSN: 1110.00.002", "BSN 111 000 002"],
   "not": ["BSN 111000003"]
+}
+```
+
+## de_steuer_id
+
+Unkeyed: one 11-digit number in several hundred passes the check, so a ticket number is rarely taken.
+
+```json
+{
+  "kind": "id",
+  "mask": "{9:2}[ ]?{9:3}[ ]?{9:3}[ ]?{9:3}",
+  "validate": "de_steuer_id",
+  "note": "Unkeyed: one 11-digit number in several hundred passes the check, so a ticket number is rarely taken.",
+  "examples": ["38 273 301 463", "73194965202"],
+  "not": ["38 273 301 464"]
 }
 ```
 
@@ -229,7 +246,7 @@ With a validator, this shape runs before the built-in rules, so a dashed CPR is 
   "kind": "id",
   "after": ["sort code", "sort-code"],
   "within_words": 3,
-  "value": "{9:2}-?{9:2}-?{9:2}",
-  "examples": ["sort code 12-34-56", "Sort code: 123456"]
+  "value": "{9:2}[ -]?{9:2}[ -]?{9:2}",
+  "examples": ["sort code 12-34-56", "Sort code: 123456", "sort code 12 34 56"]
 }
 ```
