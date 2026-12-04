@@ -119,6 +119,53 @@ Closed-loop gift card PANs often fail Luhn, so the built-in card rule misses the
 }
 ```
 
+## dk_cpr
+
+Kept like pl_pesel: the generic copy skips a CPR right after an order or reference word.
+
+```json
+{
+  "kind": "id",
+  "mask": "{9:6}[ -]{9:4}",
+  "validate": "dk_cpr",
+  "refuse_in_ids": true,
+  "note": "Kept like pl_pesel: the generic copy skips a CPR right after an order or reference word.",
+  "examples": ["010190-1234", "311299-0007", "010190 1234"]
+}
+```
+
+## dk_cpr_after_keyword
+
+Kept like bank_account: no currency filter.
+
+```json
+{
+  "kind": "id",
+  "after": ["cpr", "cpr-nr", "cpr nr", "cpr-nummer", "cprnummer", "personnummer"],
+  "within_words": 3,
+  "value": "{9:6}[ -]?{9:4}",
+  "validate": "dk_cpr",
+  "note": "Kept like bank_account: no currency filter.",
+  "examples": ["CPR-nr: 0101901234", "mit cpr nummer er 1505851111"],
+  "not": ["cpr 3201901234"]
+}
+```
+
+## se_personnummer
+
+Kept like pl_pesel: no order or reference word filter ("order: 900101+0009").
+
+```json
+{
+  "kind": "id",
+  "mask": "{9:6}[-+]{9:4}",
+  "validate": "se_personnummer",
+  "refuse_in_ids": true,
+  "note": "Kept like pl_pesel: no order or reference word filter (\"order: 900101+0009\").",
+  "examples": ["900101-0009"]
+}
+```
+
 ## se_personnummer_long
 
 Kept from the generic layer on purpose: as a client shape, refuse_in_ids also refuses an id of digits alone (the generic layer takes those for ticket ids).

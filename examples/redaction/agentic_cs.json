@@ -56,6 +56,35 @@
       "examples": ["6036 1234 5678 9012"]
     },
     {
+      "name": "dk_cpr",
+      "kind": "id",
+      "mask": "{9:6}[ -]{9:4}",
+      "validate": "dk_cpr",
+      "refuse_in_ids": true,
+      "note": "Kept like pl_pesel: the generic copy skips a CPR right after an order or reference word.",
+      "examples": ["010190-1234", "311299-0007", "010190 1234"]
+    },
+    {
+      "name": "dk_cpr_after_keyword",
+      "kind": "id",
+      "after": ["cpr", "cpr-nr", "cpr nr", "cpr-nummer", "cprnummer", "personnummer"],
+      "within_words": 3,
+      "value": "{9:6}[ -]?{9:4}",
+      "validate": "dk_cpr",
+      "note": "Kept like bank_account: no currency filter.",
+      "examples": ["CPR-nr: 0101901234", "mit cpr nummer er 1505851111"],
+      "not": ["cpr 3201901234"]
+    },
+    {
+      "name": "se_personnummer",
+      "kind": "id",
+      "mask": "{9:6}[-+]{9:4}",
+      "validate": "se_personnummer",
+      "refuse_in_ids": true,
+      "note": "Kept like pl_pesel: no order or reference word filter (\"order: 900101+0009\").",
+      "examples": ["900101-0009"]
+    },
+    {
       "name": "se_personnummer_long",
       "kind": "id",
       "mask": "{9:8}-?{9:4}",

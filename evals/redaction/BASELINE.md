@@ -3,13 +3,14 @@
 ## Example spec tidied over the generic layer (2026-12-04)
 
 The example spec (`examples/redaction/agentic_cs.json`) drops what the generic layer does as well: its name cues and
-its `card_pin`, CPR and short personnummer shapes, so the generic PIN window runs with its amount filter. It keeps
+its `card_pin` shape, so the generic PIN window runs with its amount filter. It keeps
 Runa's order ids, shop refs, payout links, gift serials and PANs, error codes in `keep`, "runa" in `not_names` and its
 brand vocabulary (all of it: keys such as `intent` are checked against the client's spec without the generic layer, so
-a brand only in `brands.txt` would refuse "Calvin Klein refund"). Some copies of generic shapes stay on purpose,
-because the generic ones are narrower: `se_personnummer_long` (as a client shape, `refuse_in_ids` also refuses an id
-of digits alone), `bank_account`, `sort_code` and `nl_bsn` (no currency filter: "account no 87654321 £20 refund"),
-`pl_pesel` and `de_steuer_id` (no order or reference word filter: "Reference: 90010110002"). New client windows,
+a brand only in `brands.txt` would refuse "Calvin Klein refund"). Its copies of the other generic shapes stay on
+purpose, because the generic ones are narrower: as client shapes, the keyword windows (`bank_account`, `sort_code`,
+`nl_bsn`, `dk_cpr_after_keyword`) don't skip a value next to a currency ("account no 87654321 £20 refund"), the
+checked ids (`dk_cpr`, `se_personnummer`, `pl_pesel`, `de_steuer_id`) don't skip one after an order or reference word
+("Reference: 90010110002"), and `se_personnummer_long`'s `refuse_in_ids` also refuses an id of digits alone. New client windows,
 tuned on dev only: `pin_keywords` (pin-code, code secret, Geheimzahl, numer pin, NIP, pinkoden, verification code),
 `gift_code` (gift code, voucher code, Gutscheincode, gavekortkode, code cadeau, código, cadeaucode, kod podarunkowy,
 kod; a value of capitals and digits, 8–30 long), and `username_dotted` / `username_digits` (username words but "login"
