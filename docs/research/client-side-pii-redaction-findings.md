@@ -179,6 +179,35 @@ spec). The cause is the same: the styles aren't in dev. It predates the last rou
 - Raw regex is never accepted in a spec.
 - Screenshots are out of scope, so vision is off under the vault.
 
+## 6. Making it reliable and reusable
+
+The accuracy work above serves two goals: the guarantee has to hold reliably, and the same engine has to serve the next client with nothing but their own spec.
+
+**Reliable: the guarantee holds and can't quietly regress.**
+
+**Already in place:**
+- A spec that fails its own examples stops the agent at startup.
+- The vault refuses a value it never issued, so an unknown value is never passed on.
+- There is exactly one safety test per repo that no planted value reaches any model.
+
+**Still needed:**
+1. **An agreed acceptance bar,** set with ML. For example: ticket leak rate, or leaks per 1000 tickets by kind, with a floor per kind on test. A change is judged against the bar, not against the last number.
+2. **A regression gate in CI:** the eval on dev and test at fixed seeds, failing on a drop beyond the seed range. Fresh stays out of CI, scored only at milestones, so it stays blind.
+3. **A measure on real text:** a small hand-labelled sample scored inside the client's environment, with only aggregates leaving. Until then, every number is about mechanisms, not real traffic.
+4. **Report with uncertainty:** the mean over seeds, with intervals, and per-kind numbers only where enough templates back them.
+
+**Reusable: a new client brings a spec, not code.**
+
+1. **A client-neutral generic layer.** Audit it for terms specific to one client's domain. Gift-card and voucher words sit in `_heuristics.py`, `_ids.py` and `_known.py`; some were on main already. Keep what is general, and move the rest to the client's spec. Tuning stays on mechanisms, never on one client's phrasing.
+2. **A spec language that covers real formats:** grouping and separators in masks, and form or column labels as keywords. Without them every client writes one shape per layout.
+3. **Spec tooling a client can run alone:**
+   - load and `describe()`, which already exist;
+   - a conformance check that draws values from the client's own shapes and places them in every document style, runnable in the client's CI;
+   - an authoring guide covering examples-only shapes, `keep` and `vocabulary`.
+4. **A pluggable eval:** let a client add their own templates locally, so they can build a held-out set in their own style without sharing text.
+5. **One spec per client, read everywhere.** In Runa, `orders.py`, `intent.py` and `proposals.py` should read `pii_shapes.json` rather than keep their own patterns.
+6. **Release the SDK,** so clients depend on a version, not a local path. This is the merge blocker for the Runa branch.
+
 ## Reproduce
 
 ```
