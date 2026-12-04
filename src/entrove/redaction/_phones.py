@@ -73,7 +73,12 @@ _PHONE_VERBS = (
 # Not inside a placeholder: "[phone]" earlier on the line is no phone word.
 _PHONE_WORD = re.compile(rf"(?<![^\W_])(?<!\[)(?:(?P<noun>(?i:{_PHONE_NOUNS}))|(?i:{_PHONE_VERBS}))(?![^\W_])")
 _LOOK_BACK = 48  # characters before a number, on its line, where a phone word counts
-_NEXT = re.compile(r"[ \t.:#=-]{0,4}")  # between a phone noun and a number right after it ("Tlf. ", "Tel.: ")
+# Between a phone noun and a number right after it: "Tlf. ", "Tel.: ", "phone is ", "Tel nr ", "telefon (". Not a
+# preposition: "a phone on 27-10-2026" is a date.
+_GAP = r"[ \t.:#=(–—-]"
+_NEXT = re.compile(
+    rf"{_GAP}{{0,4}}(?:(?i:nr|no|number|nummer|numer|numero|número|is|er|ist|est|es|jest)\.?{_GAP}{{1,4}})?"
+)
 
 
 def _valid(digits: str, regions: tuple[str, ...]) -> bool:

@@ -113,6 +113,7 @@ _UK_POSTCODE = (
 _POSTTOWN = (
     rf"(?:(?:[A-Z]{{1,2}}-)?\d{{4,5}}|\d{{3}}[ ]\d{{2}}|\d{{4}}[ ]?[A-Z]{{2}}|\d{{2}}-\d{{3}})[ \t]{{1,3}}{_TOWN}"
     rf"|{_TOWN},?[ \t]{{1,3}}{_UK_POSTCODE}|{_UK_POSTCODE}"
+    rf"|{_TOWN},[ \t]{{1,3}}[A-Z]{{2}}[ \t]{{1,3}}\d{{5}}(?:-\d{{4}})?"  # US: "Washington, DC 20500"
 )
 _JOIN = r"(?:,[ \t]{0,3}|[ \t]{1,3})"
 _JOIN_LINE = r"(?:,?[ \t]{0,3}\r?\n[ \t]{0,3})"
@@ -121,12 +122,16 @@ _AFTER = re.compile(rf"{_JOIN}(?:{_UNIT})(?![\w])")
 _POST_AFTER = re.compile(rf"(?:{_JOIN}|{_JOIN_LINE})(?:{_POSTTOWN})(?![\w-])")
 _UNIT_START = re.compile(rf"(?:{_UNIT}){_JOIN}")
 _POSTTOWN_START = re.compile(rf"(?:{_POSTTOWN})(?![\w-])")
-# A month word, so a date, not a street: "On March 12, 2026 I ordered", "12 March 2026 My order".
-_MONTH_DAY = re.compile(
-    r"(?<![^\W_])(?i:jan|feb|mar|apr|may|jun|jul|aug|sep|sept|oct|nov|dec|january|february|march|april|june|july"
+# A month word next to a number, so a date, not a street: "On March 12, 2026 I ordered", "12 March 2026 My order";
+# "Mar Vista 12" and "August Bebel 12" are streets.
+_MONTHS = (
+    r"jan|feb|mar|apr|may|jun|jul|aug|sep|sept|oct|nov|dec|january|february|march|april|june|july"
     r"|august|september|october|november|december|januar|februar|marts|märz|maj|mai|juni|juli|oktober|dezember"
     r"|janvier|février|mars|avril|juin|juillet|août|septembre|octobre|novembre|décembre|enero|febrero|marzo|abril"
-    r"|mayo|junio|julio|agosto|septiembre|octubre|noviembre|diciembre|januari|februari|maart|mei|augustus)\.?(?![^\W_])"
+    r"|mayo|junio|julio|agosto|septiembre|octubre|noviembre|diciembre|januari|februari|maart|mei|augustus"
+)
+_MONTH_DAY = re.compile(
+    rf"(?<![^\W_])(?i:{_MONTHS})\.?[ \t]{{1,3}}\d|(?<!\d)\d{{1,2}}\.?[ \t]{{1,3}}(?i:{_MONTHS})\.?(?![^\W_])"
 )
 # A number of something, not a house number: "send to Runa 500 DKK", "I live in Denmark 5 years".
 _NOT_HOUSE_AFTER = re.compile(
@@ -140,16 +145,20 @@ _ADDRESS_WORDS = (
     r"|adressen|leveringsadresse|lieferadresse|anschrift|wohnadresse|adresse\s+de\s+livraison|adresse\s+postale"
     r"|dirección|direccion|domicilio|dirección\s+de\s+envío|adres|bezorgadres|woonadres|adres\s+dostawy"
     r"|adres\s+zamieszkania|indirizzo|street"
-    # where someone lives or wants things sent: "Jeg bor på Kirkebakken 4", "Ich wohne Am Markt 5"
-    r"|bor\s+på|bor\s+i|bor|wohne(?:\s+in)?|live\s+(?:at|on|in)|lives\s+(?:at|on|in)|j['’]habite(?:\s+au)?|habito\s+en"
+)
+# Where someone lives or wants things sent: "Jeg bor på Kirkebakken 4", "Ich wohne Am Markt 5". Everyday words, so the
+# street must end there: "send to Runa 3 items" is no address.
+_RESIDENCE_WORDS = (
+    r"bor\s+på|bor\s+i|bor|wohne(?:\s+in)?|live\s+(?:at|on|in)|lives\s+(?:at|on|in)|j['’]habite(?:\s+au)?|habito\s+en"
     r"|vivo\s+en|woon\s+(?:op|aan|in)|mieszkam\s+(?:na|przy|w)|ship\s+to|deliver\s+to|send\s+(?:it\s+)?to"
 )
 _FILLER = r"(?:is|er|ist|lautet|est|es|to|jest|är|is\s+now|er\s+nu|ist\s+jetzt|est\s+maintenant|now)"
 _ADDRESS_CUE = re.compile(
-    rf"(?<![^\W_])(?i:{_ADDRESS_WORDS})(?![^\W])(?:[ \t]*[:=][ \t]*|[ \t]+{_FILLER}(?:[ \t]*:)?[ \t]+|[ \t]+)"
+    rf"(?<![^\W_])(?i:{_ADDRESS_WORDS}|(?P<residence>{_RESIDENCE_WORDS}))(?![^\W])(?:[ \t]*[:=][ \t]*|[ \t]+{_FILLER}(?:[ \t]*:)?[ \t]+|[ \t]+)"
 )
 
 _LINE_END = re.compile(r"[ \t]*(?:\r?\n|$)")
+_STREET_END = re.compile(r"[ \t]*(?:[,.;:!?)]|\r?\n|$)")
 
 
 def _extend(text: str, start: int, end: int) -> tuple[int, int, bool, bool]:
@@ -177,7 +186,8 @@ def _cued_at(cues: list[tuple[int, int]], start: int) -> bool:
 
 def find_addresses(text: str) -> list[tuple[int, int]]:
     """The spans of addresses in `text`."""
-    cues = [m.span() for m in _ADDRESS_CUE.finditer(text)]
+    cued = [(m.span(), bool(m["residence"])) for m in _ADDRESS_CUE.finditer(text)]
+    cues = [span for span, _ in cued]
     spans: list[tuple[int, int]] = []
     for m in _STREET.finditer(text):
         spans.append(_extend(text, *m.span())[:2])
@@ -190,12 +200,14 @@ def find_addresses(text: str) -> list[tuple[int, int]]:
         start, end, _, posted = _extend(text, *m.span())
         if posted and not _MONTH_DAY.search(text, m.start(), m.end()) and not _NOT_HOUSE_AFTER.match(text, m.end()):
             spans.append((start, end))
-    for _, cue_end in cues:
+    for (_, cue_end), residence in cued:
         at = cue_end
         if unit := _UNIT_START.match(text, at):
             at = unit.end()
         if (loose := _STREET_LOOSE.match(text, at)) and not _NOT_HOUSE_AFTER.match(text, loose.end()):
-            spans.append(_extend(text, cue_end if unit else loose.start(), loose.end())[:2])
+            start, end, joined, _ = _extend(text, cue_end if unit else loose.start(), loose.end())
+            if not residence or joined or unit or _STREET_END.match(text, loose.end()):
+                spans.append((start, end))
         elif post := _POSTTOWN_START.match(text, at):
             spans.append((cue_end, post.end()))
     return _longest_first(spans)

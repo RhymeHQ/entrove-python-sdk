@@ -72,6 +72,9 @@ _AT_HANDLE = re.compile(
     r"(?<![\w@.\[])@(?=[\w.]{0,29}[A-Za-z])[A-Za-z0-9_](?:[A-Za-z0-9_.]{0,28}[A-Za-z0-9_])?(?![\w@])"
 )
 
+# Two capitalised words: a full name, not a handle.
+_FULL_NAME = re.compile(r"[A-ZÀ-ÖØ-Þ][a-zß-öø-ÿ]+[ \t]+[A-ZÀ-ÖØ-Þ][a-zß-öø-ÿ]+(?![\w@.])")
+
 
 def _handle_like(token: str) -> bool:
     return any(c.isdigit() or c in "._" for c in token)
@@ -82,6 +85,8 @@ def _username_after(text: str, at: int, strong: bool) -> Span | None:
     token = _HANDLE.match(text, gap.end() if gap else at)
     if token is None or token[0].lower() in _NOT_USERNAMES or text[token.end() : token.end() + 1] in ("'", "’"):
         return None
+    if _FULL_NAME.match(text, token.start()):
+        return None  # "Username: Mette Hansen" is a name, left whole for the name passes
     # After a weak word, a handle: not a number, date or amount ("account 500 EUR", "account 2026-10-27").
     if not strong and (
         not _handle_like(token[0]) or not any(c.isalpha() for c in token[0]) or amount(text, *token.span())
