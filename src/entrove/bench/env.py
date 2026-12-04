@@ -25,10 +25,14 @@ def load_env(env: str | None = None, root: Path | None = None) -> None:
     load_dotenv(root / ".env", override=False)
 
 
+KEY_ENVS: set[str] = set()  # the agents' `key_env`s, whatever their names: `runtime` adds each one it opens
+
+
 def _secrets() -> list[str]:
-    """The values of the environment's keys: every variable whose name ends in KEY, TOKEN or SECRET."""
+    """The values of the environment's keys: every variable whose name ends in KEY, TOKEN or SECRET, and each
+    agent's `key_env`."""
     names = ("KEY", "TOKEN", "SECRET")
-    return [v for k, v in os.environ.items() if k.upper().endswith(names) and len(v) >= 8]
+    return [v for k, v in os.environ.items() if (k.upper().endswith(names) or k in KEY_ENVS) and len(v) >= 8]
 
 
 def scrub(text: str) -> str:

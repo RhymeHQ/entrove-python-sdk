@@ -551,10 +551,10 @@ The bench reads `OPENROUTER_API_KEY` for its models, `ENTROVE_BASE_URL` and each
 
 What the bench guarantees, for every toolset:
 
-- **Local only.** The web chat binds 127.0.0.1 and has no option to bind anything else, and it answers a turn only from its own page (a JSON body from a local origin to a local host), so another website can't start one.
+- **Local only.** The web chat binds 127.0.0.1 and has no option to bind anything else, and it answers a turn only from its own page (a JSON body from its own origin) and answers only requests to a local host, so another website can't start a turn or read its data.
 - **Writes are a dry run.** `commit` writes through `turn.sink`, to a local help desk and a write log under `./.entrove-bench/`. A toolset that doesn't set `supports_dry_run = True` is refused.
 - **Models where they must run.** A toolset whose `ModelSpec` needs a provider or region the bench can't build is refused, unless it builds its own models with `build_models`.
-- **Redacted at one posting point.** The toolset never holds the claim: the bench posts every activity, through `redact_activity`, then `claim.finish`.
+- **Redacted at one posting point.** The toolset never holds the claim: the bench posts every activity, through `redact_activity`, then `claim.finish`, and redacts the ticket the claim sends.
 - **No keys shown.** Errors show as one line on the page, in the trace and in the terminal, never with a stack trace or a key.
 
 What it is not: a way to serve customers, a load tester, or an evaluation of real tickets. An agent with a key posts real activities to that agent on Entrove, so point it at a test agent.

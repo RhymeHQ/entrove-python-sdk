@@ -268,7 +268,9 @@ async def run_ticket(rt: Runtime, number: int, on_event: OnEvent = _no_event) ->
     )
     held = _Claim()
     profile = build_profile(toolset, rt.agent, turn, held)
+    # Redacted here too: the claim sends the request, and so does the claim's own `failed` post on exit.
     request = sdk.ActivityRequest(source=toolset.ticket_source, id=str(number), url=ticket.url)
+    request = redact_activity(sdk.Activity(external_id=external_id, status="pending", request=request)).request
     try:
         deps = toolset.make_deps(turn)
         deps.trace = LiveTrace(on_call)

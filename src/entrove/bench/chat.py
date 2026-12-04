@@ -10,6 +10,7 @@ a fresh ticket, /quit exits. Piped input works too, and is echoed so the transcr
 from __future__ import annotations
 
 import asyncio
+import contextlib
 import re
 import sys
 from collections.abc import Callable
@@ -112,7 +113,7 @@ class Chat:
     async def replay(self, arg: str) -> None:
         try:
             ticket = self.rt.dataset.ticket(int(arg))
-        except (ValueError, KeyError, StopIteration):
+        except (ValueError, Unsupported):
             self.say(f"no dataset ticket {arg!r}")
             return
         self.email, self.name = ticket.requester_email, ticket.requester_name
@@ -124,7 +125,8 @@ class Chat:
 async def main_async(toolset: Toolset, agent: str, dataset: str | None, email: str | None) -> None:
     piped = not sys.stdin.isatty()
     if not piped:
-        import readline  # noqa: F401  (line editing and history for input())
+        with contextlib.suppress(ImportError):  # none on Windows
+            import readline  # noqa: F401  (line editing and history for input())
     async with runtime(toolset, agent, dataset) as rt:
         email, name = _who(rt.dataset, agent, email)
         chat = Chat(rt, email, name)

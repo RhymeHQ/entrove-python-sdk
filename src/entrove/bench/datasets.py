@@ -18,7 +18,7 @@ from functools import cache
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, Literal, Protocol
 
-from pydantic import BaseModel, Field, PrivateAttr
+from pydantic import BaseModel, Field, PrivateAttr, model_validator
 
 from .env import Unsupported
 
@@ -39,7 +39,14 @@ class DatasetTicket(BaseModel):
     requester_email: str
     requester_name: str
     subject: str
-    messages: list[Message]
+    messages: list[Message] = Field(min_length=1)
+
+    @model_validator(mode="after")
+    def _has_customer_message(self) -> DatasetTicket:
+        if not any(m.author == "customer" for m in self.messages):
+            raise ValueError(f"ticket {self.number} has no customer message")
+        return self
+
     expect: str | None = None  # the final action it should end with, when known
     source: dict[str, Any] | None = None  # where it comes from (free form, e.g. a seed scenario)
 
@@ -54,7 +61,10 @@ class Dataset(BaseModel):
     _records: dict[str, Any] = PrivateAttr(default_factory=dict)
 
     def ticket(self, number: int) -> DatasetTicket:
-        return next(t for t in self.tickets if t.number == number)
+        found = next((t for t in self.tickets if t.number == number), None)
+        if found is None:
+            raise Unsupported(f"dataset {self.name} has no ticket {number}")
+        return found
 
     def for_agent(self, agent: str) -> list[DatasetTicket]:
         return [t for t in self.tickets if agent in t.agents]

@@ -8,14 +8,15 @@ What the bench guarantees, for every toolset:
 - the web chat binds 127.0.0.1 only, and only its own page may start a turn;
 - every write goes to a dry-run sink (`Turn.sink`); a toolset that does not set `supports_dry_run` is refused;
 - a toolset whose `ModelSpec` the bench can't build (a provider or region) is refused, unless it builds its own models;
-- the bench holds the claim and posts each activity itself, through `redact_activity`, at one point;
+- the bench holds the claim, and redacts what it sends: the claim's request, and each activity through
+  `redact_activity` before `claim.finish`;
 - keys stay out of the page, the trace and its error lines.
 
 The public surface:
 - `Toolset`, the plug-in interface, with `AgentSpec`, `ModelSpec` and `Models`;
 - `Chosen`, `Stop` and `Done`, what `Toolset.intake` returns;
-- `Turn` (what the toolset reads in a turn), `DryRunSink` (where its commit writes), `IntakeContext` and
-  `default_intake`;
+- `Turn` (what the toolset reads in a turn), its `StoredTicket` and their `Comment`s, `DryRunSink` (where its commit
+  writes), `IntakeContext` and `default_intake`;
 - `Dataset` and `DatasetTicket` (what a backend and `Toolset.customers` read);
 - `Unsupported`, raised when the bench refuses to run a toolset as asked;
 - `toolsets()` and `get_toolset(name)`, the installed toolsets.
@@ -32,11 +33,12 @@ except ModuleNotFoundError as e:
 from .datasets import Dataset, DatasetTicket
 from .env import Unsupported
 from .pipeline import IntakeContext, Turn, default_intake
-from .tickets import DryRunSink
+from .tickets import Comment, DryRunSink, StoredTicket
 from .toolset import AgentSpec, Chosen, Done, Models, ModelSpec, Stop, Toolset, get_toolset, toolsets
 
 __all__ = [
     "AgentSpec",
+    "Comment",
     "Chosen",
     "Dataset",
     "DatasetTicket",
@@ -46,6 +48,7 @@ __all__ = [
     "ModelSpec",
     "Models",
     "Stop",
+    "StoredTicket",
     "Toolset",
     "Turn",
     "Unsupported",

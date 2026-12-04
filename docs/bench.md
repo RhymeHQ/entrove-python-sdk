@@ -28,8 +28,9 @@ owns the turn's plumbing; the toolset owns everything about the agent.
 | redacting and posting the activity | completing the activity (`complete_activity`) |
 | the local help desk and the dry-run sink | its data: systems, backends, datasets |
 
-The toolset never sees the claim. It is held outside `Turn` and the deps, so every post goes through the bench's one
-posting point: `redact_activity`, then `claim.finish`.
+The toolset never sees the claim. It is held outside `Turn` and the deps, so every activity the bench posts goes
+through one posting point: `redact_activity`, then `claim.finish`. The ticket the claim sends is redacted too. A
+custom `intake` gets the client (`IntakeContext.client`): anything it sends itself is its own to redact.
 
 ## Registering a toolset
 
@@ -141,5 +142,5 @@ records: a dataset is test data, never a copy of real tickets.
 ## The web chat
 
 The pickers are Toolset, Agent, Data and Customer, plus Replay for a dataset ticket. Each browser tab is one session;
-each message is one turn, streamed to the page as server-sent events. The server answers only requests from its own
-page: a JSON body, from a local origin, to a local host. It shows errors as one line, never a stack trace or a key.
+each message is one turn, streamed to the page as server-sent events. The server answers only requests to a local host
+(127.0.0.1, localhost), and starts a turn only from its own page: a JSON body from its own origin. It shows errors as one line, never a stack trace or a key.

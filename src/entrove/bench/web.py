@@ -20,9 +20,12 @@ from typing import Any
 from urllib.parse import urlparse
 
 from starlette.applications import Starlette
+from starlette.datastructures import Headers
+from starlette.middleware import Middleware
 from starlette.requests import Request
 from starlette.responses import FileResponse, JSONResponse, Response, StreamingResponse
 from starlette.routing import Route
+from starlette.types import ASGIApp, Receive, Scope, Send
 
 from .chat import Chat
 from .datasets import find_datasets, load_dataset
@@ -79,16 +82,30 @@ def _local(netloc: str) -> bool:
     return netloc.rsplit(":", 1)[0] in ("127.0.0.1", "localhost", "[::1]")
 
 
+class _LocalHostOnly:
+    """Every request must name a local host: a page on another site that rebinds its DNS to 127.0.0.1 reads nothing."""
+
+    def __init__(self, app: ASGIApp) -> None:
+        self.app = app
+
+    async def __call__(self, scope: Scope, receive: Receive, send: Send) -> None:
+        if scope["type"] == "http" and not _local(Headers(scope=scope).get("host", "")):
+            await JSONResponse({"error": "the bench answers only on 127.0.0.1"}, status_code=403)(scope, receive, send)
+            return
+        await self.app(scope, receive, send)
+
+
 def _from_page(request: Request) -> tuple[int, str] | None:
     """The status and reason a turn request is refused with, or None when it comes from the bench's own page.
 
-    A JSON body (another site can't send one without a CORS preflight, which this server never answers), from a local
-    origin and to a local host (no DNS rebinding). A turn spends model credit and posts activities with agent keys.
+    A JSON body (another site can't send one without a CORS preflight, which this server never answers), from this
+    server's own origin (not another local port), to a local host (`_LocalHostOnly`). A turn spends model credit and
+    posts activities with agent keys.
     """
     if request.headers.get("content-type", "").split(";")[0].strip() != "application/json":
         return 415, "send application/json"
-    origin, host = request.headers.get("origin"), request.headers.get("host", "")
-    if not _local(host) or (origin is not None and not _local(urlparse(origin).netloc)):
+    origin = request.headers.get("origin")
+    if origin is not None and urlparse(origin).netloc != request.headers.get("host", ""):
         return 403, "only the local bench page may start a turn"
     return None
 
@@ -231,7 +248,12 @@ def create_app(
     async def turn(request: Request) -> Response:
         if refused := _from_page(request):
             return JSONResponse({"error": refused[1]}, status_code=refused[0])
-        body = await request.json()
+        try:
+            body = await request.json()
+        except ValueError:
+            body = None
+        if not isinstance(body, dict):
+            return JSONResponse({"error": "send a JSON object"}, status_code=400)
         email, message = body.get("email") or "", body.get("message") or ""
         if not isinstance(email, str) or not isinstance(message, str):
             return JSONResponse({"error": "email and message must be strings"}, status_code=400)
@@ -263,4 +285,5 @@ def create_app(
             Route("/api/turn", turn, methods=["POST"]),
         ],
         lifespan=lifespan,
+        middleware=[Middleware(_LocalHostOnly)],
     )

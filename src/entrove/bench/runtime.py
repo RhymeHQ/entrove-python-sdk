@@ -10,7 +10,7 @@ from entrove import AsyncEntrove
 from entrove.testing import AsyncFakeEntrove
 
 from .datasets import load_dataset, open_data
-from .env import Unsupported
+from .env import KEY_ENVS, Unsupported
 from .models import build_models
 from .pipeline import Runtime
 from .tickets import TicketStore, state_dir
@@ -33,6 +33,8 @@ async def runtime(toolset: Toolset, agent: str, dataset: str | None = None) -> A
     toolset's recorded intents and workflows, with real models. Refuses a toolset it can't run safely."""
     check_runnable(toolset, agent)
     spec = toolset.agents[agent]
+    if spec.key_env:
+        KEY_ENVS.add(spec.key_env)
     data = load_dataset(toolset, dataset or spec.dataset)
     models = build_models(toolset)
     common = {

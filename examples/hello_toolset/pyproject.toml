@@ -4,6 +4,7 @@ name = "hello-toolset"
 version = "0.1.0"
 description = "An example toolset for the Entrove bench: a library desk with 2 tools, 1 final action and 3 tickets"
 requires-python = ">=3.12"
+classifiers = ["Private :: Do Not Upload"]  # PyPI refuses it
 dependencies = ["entrove-sdk[engine,bench]"]
 
 # How the bench finds it: once installed, `entrove-bench` lists it with every other toolset.

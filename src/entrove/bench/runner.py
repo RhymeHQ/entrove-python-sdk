@@ -53,7 +53,7 @@ def _expected(t: DatasetTicket) -> str:
 async def main_async(toolset: Toolset, agent: str, dataset: str | None, ticket: int | None, out: str | None) -> None:
     async with runtime(toolset, agent, dataset) as rt:
         print(f"Entrove bench, a local testing tool: {toolset.name}/{agent} on {rt.instance}, data {rt.data_label}")
-        tickets = [rt.dataset.ticket(ticket)] if ticket else rt.dataset.for_agent(agent)
+        tickets = [rt.dataset.ticket(ticket)] if ticket is not None else rt.dataset.for_agent(agent)
         rows, printer = [], Printer()
         for t in tickets:
             print(f"\n#{t.number}  {t.subject}   {_expected(t)}")

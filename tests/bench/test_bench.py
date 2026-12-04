@@ -44,7 +44,8 @@ def hello_app(tmp_path, model=loop):
     hello = get_toolset("hello")
     intents, workflows = hello.recordings("librarian") or ([], {})
     fake = AsyncFakeEntrove(intents=intents, workflows=workflows)
-    data = load_dataset(hello, "hello")
+    data = load_dataset(hello, "hello").model_copy(deep=True)
+    data.tickets[1].url = "https://help.example.com/tickets/2?email=ben.cole@example.com"  # PII in a ticket's URL
     rt = Runtime(
         toolset=hello,
         agent="librarian",
@@ -107,8 +108,8 @@ def test_a_toolset_runs_through_the_web_chat_with_writes_dry_run_and_activities_
     assert [(w["action"], w["loan_id"]) for w in writes] == [("renew", "L-1")]
     assert [a["status"] for a in fake.posted] == ["done", "done"]
     assert {rt.store.tickets[n].status for n in rt.store.tickets} == {"solved"}
-    posted = json.dumps(fake.posted)
-    assert ADA not in posted and "7946" not in posted and "[email]" in posted
+    sent = json.dumps([fake.claims, fake.posted])  # the claims' requests and the activities
+    assert ADA not in sent and "7946" not in sent and "ben.cole@example.com" not in sent and "[email]" in sent
 
 
 def test_keys_never_reach_the_page_the_trace_or_the_logs(tmp_path, monkeypatch, caplog, capsys):
@@ -137,11 +138,14 @@ def test_only_the_local_page_can_start_a_turn(tmp_path):
             sent = [
                 ({"Content-Type": "text/plain", "Origin": "https://evil.example"}, json.dumps(full)),
                 ({"Content-Type": "application/json", "Origin": "https://evil.example"}, json.dumps(full)),
+                ({"Content-Type": "application/json", "Origin": "http://localhost:3000"}, json.dumps(full)),
                 ({"Content-Type": "application/json", "Host": "evil.example:8765"}, json.dumps(full)),
             ]
-            return [(await client.post("/api/turn", content=c, headers=h)).status_code for h, c in sent]
+            posts = [(await client.post("/api/turn", content=c, headers=h)).status_code for h, c in sent]
+            rebound = await client.get("/api/config", headers={"Host": "evil.example:8765"})  # DNS rebinding
+            return [*posts, rebound.status_code]
 
-    assert asyncio.run(go()) == [415, 403, 403]
+    assert asyncio.run(go()) == [415, 403, 403, 403, 403]
     assert fake.claims == []
 
 
@@ -169,10 +173,17 @@ def test_a_toolset_that_does_not_declare_dry_run_is_refused():
         asyncio.run(go())
 
 
-def test_a_toolset_needing_a_model_the_bench_cannot_build_is_refused():
+@pytest.mark.parametrize(
+    ("spec", "refusal"),
+    [
+        (ModelSpec(provider="vertex"), "needs vertex;"),
+        (ModelSpec(provider="openrouter", region="eu"), "needs openrouter in eu"),
+    ],
+)
+def test_a_toolset_needing_a_model_the_bench_cannot_build_is_refused(spec, refusal):
     async def go():
-        async with runtime(_strict(models=ModelSpec(provider="vertex", region="eu")), "librarian"):
+        async with runtime(_strict(models=spec), "librarian"):
             pass
 
-    with pytest.raises(Unsupported, match="needs vertex in eu"):
+    with pytest.raises(Unsupported, match=refusal):
         asyncio.run(go())

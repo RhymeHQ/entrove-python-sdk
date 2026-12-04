@@ -196,6 +196,8 @@ def toolsets() -> dict[str, Toolset]:
     found: dict[str, Toolset] = {}
     for ep in entry_points(group=GROUP):
         toolset = ep.load()
+        if toolset.name in found:
+            raise Unsupported(f"two installed toolsets are named {toolset.name!r}: uninstall one")
         found[toolset.name] = toolset
     return dict(sorted(found.items()))
 
