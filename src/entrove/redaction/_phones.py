@@ -73,6 +73,7 @@ _PHONE_VERBS = (
 # Not inside a placeholder: "[phone]" earlier on the line is no phone word.
 _PHONE_WORD = re.compile(rf"(?<![^\W_])(?<!\[)(?:(?P<noun>(?i:{_PHONE_NOUNS}))|(?i:{_PHONE_VERBS}))(?![^\W_])")
 _LOOK_BACK = 48  # characters before a number, on its line, where a phone word counts
+_NEXT = 4  # characters between a phone noun and a number right after it ("Tlf. ", "Tel.: ")
 
 
 def _valid(digits: str, regions: tuple[str, ...]) -> bool:
@@ -89,10 +90,12 @@ def _valid(digits: str, regions: tuple[str, ...]) -> bool:
 
 
 def _cue(text: str, start: int) -> str | None:
-    """ "noun" or "verb" for the last phone word shortly before `start` on its line, else None."""
+    """The last phone word shortly before `start` on its line: "noun_next" right before it, "noun", "verb" or None."""
     line_start = max(text.rfind("\n", max(0, start - _LOOK_BACK), start) + 1, start - _LOOK_BACK)
     cues = list(_PHONE_WORD.finditer(text, line_start, start))
-    return None if not cues else "noun" if cues[-1]["noun"] else "verb"
+    if not cues:
+        return None
+    return ("noun_next" if start - cues[-1].end() <= _NEXT else "noun") if cues[-1]["noun"] else "verb"
 
 
 def phone_finder(regions: tuple[str, ...]) -> Callable[[str], list[tuple[int, int]]]:
@@ -104,13 +107,13 @@ def phone_finder(regions: tuple[str, ...]) -> Callable[[str], list[tuple[int, in
             run = m[0]
             digits = re.sub(r"\D", "", run.replace("(0)", "", 1) if "(0)" in run[2:] else run)
             cue = _cue(text, m.start())
-            if not 7 <= len(digits) <= 15 or (cue != "noun" and _NOT_A_PHONE.fullmatch(run)):
-                continue  # after "Tlf." a phone number written like a date ("27 89 9316") is still one
+            if not 7 <= len(digits) <= 15 or (cue != "noun_next" and _NOT_A_PHONE.fullmatch(run)):
+                continue  # right after "Tlf." a phone number written like a date ("27 89 9316") is still one
             if amount(text, *m.span()) or after_ticket_word(text, m):
                 continue
             valid = _valid(digits, regions)
             grouped = len(re.findall(r"\d+", run)) > 1
-            if cue == "noun" or (valid and (cue == "verb" or (grouped and len(digits) >= 8))):
+            if cue in ("noun", "noun_next") or (valid and (cue == "verb" or (grouped and len(digits) >= 8))):
                 spans.append(m.span())
         return spans
 
