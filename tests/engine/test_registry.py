@@ -106,6 +106,13 @@ def test_traced_step_traces_the_agents_own_steps_to_their_workflow_step(flow, de
     assert not engine_registry._turns
 
 
-def test_import_entrove_does_not_load_the_engine():
-    code = "import sys, entrove; assert not [m for m in sys.modules if m.startswith(('entrove.engine', 'pydantic_ai'))]"
+@pytest.mark.parametrize(
+    ("module", "not_loaded"),
+    [
+        ("entrove", ("entrove.engine", "entrove.bench", "pydantic_ai")),
+        ("entrove.engine", ("entrove.bench", "starlette", "uvicorn", "dotenv")),
+    ],
+)
+def test_import_does_not_load_the_optional_extras(module, not_loaded):
+    code = f"import sys, {module}; assert not [m for m in sys.modules if m.startswith({not_loaded!r})]"
     subprocess.run([sys.executable, "-c", code], check=True)

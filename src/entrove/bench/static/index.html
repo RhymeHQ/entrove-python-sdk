@@ -1,0 +1,227 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Entrove bench · local testing tool</title>
+<style>
+  :root { --bg:#f6f7f9; --panel:#fff; --line:#e3e6ea; --ink:#1d2329; --muted:#6b7480; --accent:#2f6fde;
+          --ok:#1f8a4c; --warn:#b26a00; --bad:#c23b3b; --cust:#2f6fde; --agent:#eef1f5; }
+  * { box-sizing: border-box; }
+  body { margin:0; font:14px/1.45 system-ui,-apple-system,"Segoe UI",sans-serif; color:var(--ink); background:var(--bg);
+         height:100vh; display:grid; grid-template-rows:auto 1fr; }
+  header { background:var(--panel); border-bottom:1px solid var(--line); padding:10px 16px; display:flex; flex-wrap:wrap;
+           gap:12px; align-items:center; }
+  header h1 { font-size:15px; margin:0 8px 0 0; }
+  label { font-size:12px; color:var(--muted); display:flex; flex-direction:column; gap:2px; }
+  select, button, textarea { font:inherit; }
+  select { padding:4px 6px; border:1px solid var(--line); border-radius:6px; background:#fff; max-width:320px; }
+  button { padding:6px 12px; border:1px solid var(--line); border-radius:6px; background:#fff; cursor:pointer; }
+  button.primary { background:var(--accent); color:#fff; border-color:var(--accent); }
+  button:disabled { opacity:.5; cursor:default; }
+  #env { margin-left:auto; font-size:12px; color:var(--muted); text-align:right; }
+  #env b { color:var(--ink); }
+  #has { font-size:12px; color:var(--muted); flex-basis:100%; margin-top:-4px; }
+  main { display:grid; grid-template-columns:minmax(360px,1fr) minmax(380px,1fr); min-height:0; }
+  section { display:flex; flex-direction:column; min-height:0; }
+  #chat { border-right:1px solid var(--line); }
+  .head { padding:8px 16px; border-bottom:1px solid var(--line); background:var(--panel); display:flex; gap:8px;
+          align-items:center; font-weight:600; }
+  .pill { font-size:11px; font-weight:600; padding:2px 8px; border-radius:10px; background:#e8ebef; color:var(--muted); }
+  .pill.pending { background:#fff3dc; color:var(--warn); } .pill.solved { background:#dff3e7; color:var(--ok); }
+  .pill.open, .pill.hold { background:#fde6e6; color:var(--bad); }
+  #messages, #trace { flex:1; overflow:auto; padding:12px 16px; }
+  .msg { max-width:80%; margin:6px 0; padding:8px 12px; border-radius:12px; white-space:pre-wrap; }
+  .msg.customer { margin-left:auto; background:var(--cust); color:#fff; border-bottom-right-radius:4px; }
+  .msg.agent { background:var(--agent); border-bottom-left-radius:4px; }
+  .msg .tag { display:block; font-size:11px; font-weight:600; opacity:.7; margin-bottom:2px; }
+  .card { margin:8px 0; padding:8px 12px; border:1px solid var(--line); border-left:4px solid var(--warn);
+          border-radius:6px; background:#fff; white-space:pre-wrap; }
+  .card.approval { border-left-color:var(--accent); }
+  .note { text-align:center; color:var(--muted); font-size:12px; margin:6px 0; }
+  form { display:flex; gap:8px; padding:10px 16px; border-top:1px solid var(--line); background:var(--panel); }
+  textarea { flex:1; resize:none; height:42px; padding:8px; border:1px solid var(--line); border-radius:6px; }
+  #trace { font:12px/1.5 ui-monospace,SFMono-Regular,Menlo,monospace; background:#fbfcfd; }
+  .turn { margin:4px 0 10px; padding-bottom:8px; border-bottom:1px dashed var(--line); }
+  .turn h3 { font:600 12px system-ui,sans-serif; margin:6px 0; color:var(--muted); }
+  .t { display:flex; gap:8px; } .t .k { color:var(--muted); min-width:84px; } .t .v { flex:1; word-break:break-word; }
+  .step { margin-top:4px; font-weight:600; color:var(--accent); }
+  .call { display:flex; padding-left:16px; } .call.nested { padding-left:32px; color:var(--muted); }
+  .call .n { flex:1; } .call .ms { min-width:64px; text-align:right; color:var(--muted); }
+  .call .s { min-width:64px; text-align:right; } .okc { color:var(--ok); } .badc { color:var(--bad); }
+  .err { color:var(--bad); font-weight:600; } .warn { color:var(--warn); } a { color:var(--accent); }
+  .empty { color:var(--muted); font:13px system-ui,sans-serif; }
+</style>
+</head>
+<body>
+<header>
+  <h1>Entrove bench <span class="pill">local testing only</span></h1>
+  <label>Toolset <select id="toolset"></select></label>
+  <label>Agent <select id="agent"></select></label>
+  <label>Data <select id="data"></select></label>
+  <label>Customer <select id="customer"></select></label>
+  <button id="new" type="button">New ticket</button>
+  <label>Replay dataset ticket <select id="replay"><option value="">Choose a dataset ticket…</option></select></label>
+  <div id="env">loading…</div>
+  <div id="has"></div>
+</header>
+<main>
+  <section id="chat">
+    <div class="head">Conversation <span id="ticket" class="pill">no ticket</span></div>
+    <div id="messages"><p class="empty">Write as the customer. Each message is one agent turn. The tools run on a
+      dataset, not real systems, and every write is a dry run.</p></div>
+    <form id="form">
+      <textarea id="text" placeholder="Write as the customer… (Enter to send, Shift+Enter for a new line)"></textarea>
+      <button class="primary" id="send">Send</button>
+    </form>
+  </section>
+  <section>
+    <div class="head">Live trace</div>
+    <div id="trace"><p class="empty">Each turn's claim, intake, workflow, tool calls and final action appear here as
+      they happen.</p></div>
+  </section>
+</main>
+<script>
+const $ = (id) => document.getElementById(id);
+const session = sessionStorage.benchSession || (sessionStorage.benchSession = crypto.randomUUID());
+const STATES = { new: "new", pending: "waiting on the customer", solved: "solved", open: "with a person",
+                 hold: "awaiting approval" };
+let cfg = null, customers = [], busy = false, turnEl = null, lastStep = null;
+
+function el(tag, cls, text) { const e = document.createElement(tag); if (cls) e.className = cls;
+  if (text !== undefined) e.textContent = text; return e; }
+function scroll(id) { const b = $(id); b.scrollTop = b.scrollHeight; }
+function clearEmpty(id) { const e = $(id).querySelector(".empty"); if (e) e.remove(); }
+function addMsg(who, text, tag) { clearEmpty("messages"); const m = el("div", "msg " + who);
+  if (tag) m.appendChild(el("span", "tag", tag)); m.appendChild(document.createTextNode(text));
+  $("messages").appendChild(m); scroll("messages"); }
+function addCard(cls, text) { clearEmpty("messages"); $("messages").appendChild(el("div", "card " + cls, text));
+  scroll("messages"); }
+function addNote(text) { clearEmpty("messages"); $("messages").appendChild(el("div", "note", text)); scroll("messages"); }
+function line(k, v, cls) { const r = el("div", "t" + (cls ? " " + cls : "")); r.appendChild(el("span", "k", k));
+  const val = el("span", "v"); if (v instanceof Node) val.appendChild(v); else val.textContent = v;
+  r.appendChild(val); turnEl.appendChild(r); scroll("trace"); }
+function startTurn(title) { clearEmpty("trace"); turnEl = el("div", "turn"); turnEl.appendChild(el("h3", "", title));
+  $("trace").appendChild(turnEl); lastStep = null; scroll("trace"); }
+function setTicket(n, status) { const p = $("ticket"); p.className = "pill " + status;
+  p.textContent = `#${n} · ${STATES[status] || status}`; }
+
+const handlers = {
+  say(d) {
+    const m = d.text.match(/^replaying #(\d+) as [^:]+: ([\s\S]*)$/);
+    if (m) { addNote(`Replaying dataset ticket #${m[1]}`); addMsg("customer", m[2]); } else addNote(d.text);
+  },
+  identity(d) { $("customer").value = d.email; showHas(); },
+  runtime(d) { line("on", `${d.toolset}/${d.agent} · data ${d.data} · ${d.instance}`); },
+  ticket(d) { setTicket(d.number, d.status); },
+  claim(d) {
+    const text = { claimed: "claimed", held: "held: another worker has this turn, so it was skipped",
+                   finished: "already finished: this turn was done before, so it was skipped" }[d.result] || d.result;
+    line("claim", `${d.external_id} · ${text} (${d.ms} ms)`, d.result === "claimed" ? "" : "warn");
+  },
+  intent(d) { line("intent", `${d.intent} (of ${d.candidates} candidates) · “${d.summary}”`); },
+  workflow(d) {
+    if (d.error) line("workflow", `not served: ${d.error}`, "warn");
+    else line("workflow", `${d.key} v${d.version} · tools in play: ${(d.tools || []).join(", ") || "none"}`);
+  },
+  call(d) {
+    if (d.step && d.step !== lastStep && !d.nested) { lastStep = d.step; turnEl.appendChild(el("div", "step", "step " + d.step)); }
+    const r = el("div", "call" + (d.nested ? " nested" : ""));
+    r.appendChild(el("span", "n", d.name)); r.appendChild(el("span", "ms", `${d.ms ?? "–"} ms`));
+    r.appendChild(el("span", "s " + (d.ok ? "okc" : "badc"), d.ok ? "ok" : "refused"));
+    turnEl.appendChild(r); scroll("trace");
+  },
+  failed(d) { line("failed", d.text + " (activity marked failed)", "err"); addNote("The turn failed: " + d.text); },
+  error(d) { line("error", d.text, "err"); addNote("Error: " + d.text); },
+  posted(d) {
+    const v = el("span", "", `${d.activity_id} (${d.result}, ${d.ms} ms) `);
+    if (d.url) { const a = el("a", "", "open in Entrove ↗"); a.href = d.url; a.target = "_blank"; v.appendChild(a); }
+    line("activity", v);
+  },
+  final(d) {
+    const t = d.terminal || {};
+    line("final", `${d.final_action || "none"} at step ${d.step || "–"} · ${d.status} · ${d.ms} ms` +
+         (d.error ? ` · error ${d.error}` : ""), d.error ? "err" : "");
+    for (const item of d.show || []) {  // how the toolset shows its final action (Toolset.present)
+      if (item.kind === "message") addMsg("agent", item.text, item.tag); else addCard(item.style || "", item.text);
+    }
+  },
+};
+
+async function send(message, title) {
+  if (busy) return; busy = true; $("send").disabled = $("new").disabled = $("replay").disabled = true;
+  startTurn(title);
+  try {
+    const res = await fetch("/api/turn", { method: "POST", headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ session, toolset: $("toolset").value, agent: $("agent").value,
+                             data: $("data").value, email: $("customer").value, message }) });
+    if (!res.ok) { handlers.error({ text: (await res.json()).error || res.statusText }); return; }
+    const reader = res.body.getReader(), dec = new TextDecoder(); let buf = "";
+    for (;;) {
+      const { value, done } = await reader.read(); if (done) break;
+      buf += dec.decode(value, { stream: true }); let i;
+      while ((i = buf.indexOf("\n\n")) >= 0) {
+        const chunk = buf.slice(0, i); buf = buf.slice(i + 2);
+        const kind = (chunk.match(/^event: (.*)$/m) || [])[1], data = (chunk.match(/^data: (.*)$/m) || [])[1];
+        if (kind && handlers[kind]) handlers[kind](JSON.parse(data));
+      }
+    }
+  } catch (e) { handlers.error({ text: "lost the connection to the bench server" }); }
+  finally { busy = false; $("send").disabled = $("new").disabled = $("replay").disabled = false; $("text").focus(); }
+}
+
+function showHas() { const c = customers.find((x) => x.email === $("customer").value);
+  $("has").textContent = c && c.has ? `${c.name} has: ${c.has}` : ""; }
+
+function options(sel, items) { sel.replaceChildren(...items.map(([value, text]) => {
+  const o = el("option", "", text); o.value = value; return o; })); }
+const toolset = () => cfg.toolsets.find((t) => t.name === $("toolset").value);
+
+function showEnv() {
+  const t = toolset();
+  $("env").replaceChildren(el("b", "", cfg.env), ` · Entrove ${cfg.entrove_base_url || "(ENTROVE_BASE_URL not set)"}`,
+                           el("br"), `${t.title}: ${t.models.loop} (loop), ${t.models.intake} (intake)`);
+}
+
+function loadToolset() {
+  const t = toolset();
+  options($("agent"), t.agents.map((a) => [a.name, a.name + (a.offline ? " (offline)" : "")]));
+  showEnv();
+  return loadAgent(true);
+}
+
+async function loadAgent(resetData) {
+  const t = toolset(), a = t.agents.find((x) => x.name === $("agent").value);
+  if (resetData) options($("data"), t.datasets.map((d) => [d, `fixtures · ${d}`]));
+  if (resetData || !$("data").value) $("data").value = a.dataset;
+  const q = new URLSearchParams({ data: $("data").value });
+  const info = await (await fetch(`/api/toolsets/${t.name}/agents/${a.name}?${q}`)).json();
+  customers = info.customers;
+  $("customer").replaceChildren(...customers.map((c) => { const o = el("option", "", `${c.name} <${c.email}>`);
+    o.value = c.email; o.title = c.has; return o; }));
+  $("replay").replaceChildren(el("option", "", "Choose a dataset ticket…"), ...info.tickets.map((t) => {
+    const o = el("option", "", `#${t.number} ${t.subject}` + (t.expect ? ` (expect: ${t.expect})` : "")); o.value = t.number; return o; }));
+  $("replay").firstChild.value = "";
+  showHas();
+}
+
+async function init() {
+  cfg = await (await fetch("/api/config")).json();
+  options($("toolset"), cfg.toolsets.map((t) => [t.name, t.title]));
+  await loadToolset();
+}
+
+$("toolset").onchange = () => { loadToolset(); addNote(`Now on the ${toolset().title} toolset`); };
+$("agent").onchange = () => { loadAgent(true); addNote(`Now talking to the ${$("agent").value} agent`); };
+$("data").onchange = () => { loadAgent(false); addNote(`Now on data fixtures · ${$("data").value}`); };
+$("customer").onchange = () => { showHas(); addNote(`You are now ${$("customer").selectedOptions[0].text}`); };
+$("new").onclick = () => send("/new", "New ticket");
+$("replay").onchange = () => { const n = $("replay").value; if (n) send(`/ticket ${n}`, `Replay #${n}`);
+  $("replay").value = ""; };
+$("form").onsubmit = (e) => { e.preventDefault(); const text = $("text").value.trim(); if (!text || busy) return;
+  $("text").value = ""; addMsg("customer", text); send(text, `“${text.slice(0, 60)}”`); };
+$("text").onkeydown = (e) => { if (e.key === "Enter" && !e.shiftKey) { e.preventDefault(); $("form").requestSubmit(); } };
+init();
+</script>
+</body>
+</html>

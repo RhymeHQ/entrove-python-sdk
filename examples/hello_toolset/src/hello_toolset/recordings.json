@@ -1,0 +1,173 @@
+{
+ "_note": "Written by hand in Entrove's get_workflow format; no platform agent serves this toolset.",
+ "intents": [
+  {
+   "id": "book-availability",
+   "name": "Is a book available?",
+   "description": "A member asks whether a book is on the shelf.",
+   "workflow": {
+    "key": "hello-find-book",
+    "version": 1
+   },
+   "score": null
+  },
+  {
+   "id": "renew-loan",
+   "name": "Renew a loan",
+   "description": "A member asks to renew a book they have on loan.",
+   "workflow": {
+    "key": "hello-renew",
+    "version": 1
+   },
+   "score": null
+  }
+ ],
+ "workflows": {
+  "book-availability": {
+   "requestId": "req_hello_hello-find-book",
+   "intent": {
+    "id": "book-availability",
+    "name": "Is a book available?"
+   },
+   "workflow": {
+    "key": "hello-find-book",
+    "version": 1,
+    "versionId": "00000000-0000-4000-8000-1265544c66cc",
+    "status": "published",
+    "name": "Book availability"
+   },
+   "prompt": "# Book availability (v1)\nA member asks whether the library has a book on the shelf.\n\n## Steps\nStart at step 1. After each step, follow its \"Next\" line. Use only the tools named in a step.\n\n### 1. find-book: Find the book in the catalogue\n- Use: catalog_find_book\n- Next: step 2 (reply)\n\n### 2. reply: Tell the member whether a copy is free\n- Use: no tool needed\n- Next: finish: give your resolution.\n",
+   "promptFormat": "markdown",
+   "promptVersion": "v3",
+   "mappingVersion": "m1",
+   "tools": [
+    "catalog_find_book"
+   ],
+   "graph": {
+    "entryStep": "find-book",
+    "rules": [],
+    "slots": [],
+    "steps": [
+     {
+      "key": "find-book",
+      "position": 1,
+      "description": "Find the book in the catalogue",
+      "executor": "agent",
+      "mode": "agent",
+      "stage": "Resolve",
+      "systems": [],
+      "rules": [],
+      "tools": [
+       "catalog_find_book"
+      ],
+      "handover": null,
+      "handoverRoles": [],
+      "missingAction": null,
+      "next": [
+       {
+        "to": "reply",
+        "kind": "always",
+        "condition": null
+       }
+      ],
+      "needs": [],
+      "produces": [],
+      "templates": []
+     },
+     {
+      "key": "reply",
+      "position": 2,
+      "description": "Tell the member whether a copy is free",
+      "executor": "agent",
+      "mode": "agent",
+      "stage": "Resolve",
+      "systems": [],
+      "rules": [],
+      "tools": [],
+      "handover": null,
+      "handoverRoles": [],
+      "missingAction": null,
+      "next": [],
+      "needs": [],
+      "produces": [],
+      "templates": []
+     }
+    ]
+   },
+   "warnings": []
+  },
+  "renew-loan": {
+   "requestId": "req_hello_hello-renew",
+   "intent": {
+    "id": "renew-loan",
+    "name": "Renew a loan"
+   },
+   "workflow": {
+    "key": "hello-renew",
+    "version": 1,
+    "versionId": "00000000-0000-4000-8000-06b7e5dac6a3",
+    "status": "published",
+    "name": "Loan renewal"
+   },
+   "prompt": "# Loan renewal (v1)\nA member asks to renew a book they have on loan.\n\n## Steps\nStart at step 1. After each step, follow its \"Next\" line. Use only the tools named in a step.\n\n### 1. renew: Renew the loan\n- Use: loans_renew\n- Next: step 2 (confirm)\n\n### 2. confirm: Confirm the new due date, or explain why it cannot be renewed\n- Use: no tool needed\n- Next: finish: give your resolution.\n",
+   "promptFormat": "markdown",
+   "promptVersion": "v3",
+   "mappingVersion": "m1",
+   "tools": [
+    "loans_renew"
+   ],
+   "graph": {
+    "entryStep": "renew",
+    "rules": [],
+    "slots": [],
+    "steps": [
+     {
+      "key": "renew",
+      "position": 1,
+      "description": "Renew the loan",
+      "executor": "agent",
+      "mode": "agent",
+      "stage": "Resolve",
+      "systems": [],
+      "rules": [],
+      "tools": [
+       "loans_renew"
+      ],
+      "handover": null,
+      "handoverRoles": [],
+      "missingAction": null,
+      "next": [
+       {
+        "to": "confirm",
+        "kind": "always",
+        "condition": null
+       }
+      ],
+      "needs": [],
+      "produces": [],
+      "templates": []
+     },
+     {
+      "key": "confirm",
+      "position": 2,
+      "description": "Confirm the new due date, or explain why it cannot be renewed",
+      "executor": "agent",
+      "mode": "agent",
+      "stage": "Resolve",
+      "systems": [],
+      "rules": [],
+      "tools": [],
+      "handover": null,
+      "handoverRoles": [],
+      "missingAction": null,
+      "next": [],
+      "needs": [],
+      "produces": [],
+      "templates": []
+     }
+    ]
+   },
+   "warnings": []
+  }
+ }
+}

@@ -24,6 +24,16 @@ classifiers = [
 [project.optional-dependencies]
 # entrove.engine, the agentic loop. `import entrove` never imports it.
 engine = ["pydantic-ai-slim>=2.32.2"]
+# entrove.bench, the local test bench for engine agents (a localhost web UI, a chat CLI and a batch runner).
+bench = [
+    "pydantic-ai-slim[openrouter]>=2.32.2",
+    "python-dotenv>=1.0",
+    "starlette>=0.46",
+    "uvicorn>=0.34",
+]
+
+[project.scripts]
+entrove-bench = "entrove.bench.cli:main"
 
 [project.urls]
 Homepage = "https://github.com/RhymeHQ/entrove-python-sdk"
@@ -38,15 +48,19 @@ build-backend = "uv_build"
 module-name = "entrove"
 
 # packages/rhyme-sdk is the deprecated pre-rename package: a `rhyme` alias that depends on this one.
+# examples/hello_toolset is the bench's example toolset, installed for the tests; never published.
 [tool.uv.workspace]
-members = ["packages/rhyme-sdk"]
+members = ["packages/rhyme-sdk", "examples/hello_toolset"]
 
 [tool.uv.sources]
 rhyme-sdk = { workspace = true }
+hello-toolset = { workspace = true }
 
 [dependency-groups]
 dev = [
     "pre-commit>=4",
+    "entrove-sdk[bench]",
+    "hello-toolset",  # examples/hello_toolset: installed, so the bench discovers it through its entry point
     "pydantic-ai-slim>=2.32.2",
     "pyright>=1.1.414",
     "pytest>=8",
@@ -62,12 +76,12 @@ line-length = 120
 select = ["E4", "E7", "E9", "F", "I", "UP", "B", "ANN001", "ANN201", "ANN202"]
 
 [tool.ruff.lint.isort]
-known-first-party = ["entrove", "rhyme"]
+known-first-party = ["entrove", "rhyme", "hello_toolset"]
 
 [tool.ruff.lint.per-file-ignores]
 "tests/*" = ["ANN001", "ANN201", "ANN202"]
 
 [tool.pyright]
-include = ["src", "packages/rhyme-sdk/src", "tests"]
+include = ["src", "packages/rhyme-sdk/src", "examples/hello_toolset/src", "tests"]
 pythonVersion = "3.12"
 typeCheckingMode = "standard"
