@@ -469,6 +469,16 @@ def test_decide_resume_applies_the_design_table(flow, earlier, workflow, decisio
             [],
             StepRef(key="find", completed=True, stop_reason="output_retries"),
         ),
+        # Choosing, it ended on a final action no step lists and that has no stop reason: the earlier one is dropped.
+        (
+            _earlier(ASK),
+            {"find": [("act", "has an order"), ("review", "no order")], "_unlisted_without_reason": ["reply"]},
+            (OK,),
+            ("`act`, `review`",),
+            None,
+            [("validate", None)],
+            StepRef(key="find", completed=True),
+        ),
         # Re-entering: told which of its model tool calls succeeded (once each) and which only failed; at that step even
         # when the turn ends without a stepped call.
         (
@@ -499,14 +509,19 @@ def test_decide_resume_applies_the_design_table(flow, earlier, workflow, decisio
         "after_one_path",
         "after_branching",
         "after_branching_unsettled",
+        "after_branching_unlisted_action",
         "reenter_with_done_calls",
         "fresh_with_context",
     ],
 )
 def test_a_turn_resumes_where_the_earlier_one_stopped(
-    flow, deps, profile, scripted, earlier, edges, calls, told, first_step, trace, step
+    flow, deps, profile, scripted, monkeypatch, earlier, edges, calls, told, first_step, trace, step
 ):
-    workflow = _paths(flow, **edges)
+    edges = dict(edges)
+    unlisted = edges.pop("_unlisted_without_reason", [])  # final actions no step lists, without a stop reason
+    for name in unlisted:
+        monkeypatch.delitem(profile.registry.stop_reasons, name)
+    workflow = _paths(flow, **edges).model_copy(update={"tools": [t for t in flow.tools if t not in unlisted]})
     resume = decide_resume(earlier, workflow)
     instructions = []
     model, _ = scripted(*calls)

@@ -130,10 +130,15 @@ async def _run[DepsT: EngineDeps](
         # setting it after can't fail the turn. By name, not identity: enforce may rebuild the same action.
         end: tuple[bool, str | None] | None = None
         if activity.step is None and plan.carried is not None:
-            # Still after the earlier turn's completed step, so the next turn chooses again; a fallback's own stop
-            # reason replaces the earlier one, so Entrove's resumable list applies to why this turn stopped.
-            own = stopped or ("checks_failed" if chosen and name != chosen else None)
-            activity.step = plan.carried.model_copy(update={"stop_reason": own} if own else {})
+            # Still after the earlier turn's completed step, so the next turn chooses again, but with why THIS turn
+            # stopped (the fallback's reason, checks_failed for enforce's swap, or the chosen action's own, none when
+            # it registers none), so Entrove's resumable list applies to this turn, never to the earlier one's reason.
+            if stopped or (chosen and name != chosen):
+                own = stopped or "checks_failed"
+            else:
+                own = profile.registry.stop_reasons.get(chosen or "")
+            reason = {"stop_reason": own} if own else {}
+            activity.step = StepRef(key=plan.carried.key, completed=True, **reason)
         elif stopped:
             end = (False, stopped)
         elif chosen:
