@@ -132,7 +132,8 @@ async def _run[DepsT: EngineDeps](
         if activity.step is None and plan.carried is not None:
             # Still after the earlier turn's completed step, so the next turn chooses again; a fallback's own stop
             # reason replaces the earlier one, so Entrove's resumable list applies to why this turn stopped.
-            activity.step = plan.carried.model_copy(update={"stop_reason": stopped} if stopped else {})
+            own = stopped or ("checks_failed" if chosen and name != chosen else None)
+            activity.step = plan.carried.model_copy(update={"stop_reason": own} if own else {})
         elif stopped:
             end = (False, stopped)
         elif chosen:
