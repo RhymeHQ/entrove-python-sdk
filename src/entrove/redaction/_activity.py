@@ -294,6 +294,8 @@ def redact_activity(
 
     `spec` and `known` are as for `redact_text`; an id is refused too if it holds a spec shape marked `refuse_in_ids`.
     """
+    # Keys go through the client's own spec only: the generic layer's name passes would refuse "Hello World".
+    key_spec = None if spec is None else resolve(spec)
     spec = resolve(spec)
     passes = known_passes(known)
 
@@ -303,7 +305,7 @@ def redact_activity(
     def redact_key(text: str) -> Redacted:
         # Without known values: a short name part ("Do") would otherwise refuse keys such as `do_not_contact`; and
         # without a spec's regions, whose detectors read "username update" or "account v2" as holding an id.
-        return _redact(text, heuristics=True, spec=spec, structured=False)
+        return _redact(text, heuristics=True, spec=key_spec, structured=False)
 
     # By field name and unset fields left out, so validation sets exactly the fields the activity set.
     data = activity.model_dump(by_alias=False, exclude_unset=True)

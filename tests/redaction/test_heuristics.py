@@ -1,15 +1,15 @@
-"""The rule-based detectors for dates of birth, national ids and addresses, run with the patterns alone; and what
-`redact_text` masks by default, with the generic layer on top."""
+"""The rule-based detectors for dates of birth, national ids and addresses, as `redact_text` runs them, with the generic
+layer."""
 
 from __future__ import annotations
 
 import json
+import re
 from pathlib import Path
 
 import pytest
 
 from entrove.redaction import Redacted, RedactionSpec, redact_text
-from entrove.redaction._pii import _redact
 
 # Positive and negative cases per detector; agent-forge's regex layer has no such detectors, so this file is the SDK's.
 CASES = json.loads((Path(__file__).parent / "fixtures/heuristic_cases.json").read_text())
@@ -18,12 +18,14 @@ EMPTY = RedactionSpec.from_dict({"version": 1, "shapes": []})
 
 @pytest.mark.parametrize("case", CASES, ids=[f"{c['detector']}:{c['input']}" for c in CASES])
 def test_heuristics(case):
-    result = _redact(case["input"], heuristics=True)
+    result = redact_text(case["input"])
 
     assert result.text == case["expected"]
-    assert result.kinds == ({case["detector"]} if case["expected"] != case["input"] else set())
+    assert result.kinds == set(re.findall(r"\[([a-z]+)\]", case["expected"])) - set(
+        re.findall(r"\[([a-z]+)\]", case["input"])
+    )
     # Placeholders never match, so redacting twice changes nothing.
-    assert _redact(case["expected"], heuristics=True) == Redacted(case["expected"], frozenset())
+    assert redact_text(case["expected"]) == Redacted(case["expected"], frozenset())
 
 
 def test_the_generic_layer_is_the_default():
@@ -40,11 +42,15 @@ def test_the_generic_layer_is_the_default():
 @pytest.mark.parametrize(
     ("text", "expected"),
     [
-        # A gift card's brand next to it isn't a name, nor one in a brand field; a person after "for" still is.
+        # A gift card's brand after an article isn't a name, nor one in a brand field; a person anywhere else is.
         ("I bought a Ted Baker gift card for Jane Doe", "I bought a Ted Baker gift card for [name]"),
-        ("kartę podarunkową Pandora, Brand: John Lewis", "kartę podarunkową Pandora, Brand: John Lewis"),
-        # An upper-snake status isn't a bank word, so the number after it is kept.
+        ("Brand: John Lewis. Store: Jane Doe called", "Brand: John Lewis. Store: [name] called"),
+        ("the voucher Anna Müller received", "the voucher [name] received"),
+        # An upper-snake status isn't a bank word, so the number after it is kept; a snake_case key is one.
         ("shows PAYOUT_ALREADY_REDEEMED, reissued under 80898209.", None),
+        ("account_number=12345678, PAYOUT_ACCOUNT 12345678", "account_number=[id], PAYOUT_ACCOUNT [id]"),
+        # A keyword window takes its longest keyword: "serial number" isn't "serial" and a word.
+        ("The serial number of the machine is 1234567890123456", "The serial number of the machine is [code]"),
         # A quoted code after a code word, in any of the languages.
         ("men koden «KBQGHLCDD» virker ikke, pincode 9412", "men koden «[code]» virker ikke, pincode [code]"),
     ],

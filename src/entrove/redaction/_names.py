@@ -341,28 +341,27 @@ class NameRules:
         return _folded(" ".join(kept))
 
 
-# Gift-card words a brand sits right before ("Ted Baker gift card") or, without a preposition but Romance "de", right
-# after ("kartę podarunkową Pandora", "tarjeta regalo de Tim Hortons"): a person there would be "gift card for Jane".
+# A brand between an article (or "Re:") and a gift-card word: "a Ted Baker gift card", "Re: Pandora gift card", "ein
+# Zalando Gutschein". A person's name is written there only as a possessive, which isn't taken: "Jane Doe gift card",
+# "the voucher Anna received" and "Store: Jane Doe" stay names.
 _GIFT = (
     r"e-?gift(?:[ \t-]?card)?|gift[ \t-]?(?:card|voucher|certificate)s?|giftcards?|vouchers?|gavekort(?:et)?|presentkort"
     r"|gåvokort|gutschein(?:e|s)?|geschenk(?:karte|gutschein)n?|cartes?[ \t]cadeaux?|bons?[ \t]d['’]achat|cadeau(?:kaart|bon)"
     r"|tarjetas?[ \t]regalo|cheques?[ \t]regalo|kart[aęy][ \t]podarunkow(?:a|ą|ej)|bony?[ \t]podarunkow[ey]"
 )
 _GIFT_AFTER = re.compile(rf"[ \t]{{1,3}}(?i:{_GIFT})(?![^\W_])")
-_GIFT_BEFORE = re.compile(rf"(?<![^\W_])(?i:{_GIFT})(?:[ \t]{{1,3}}de)?[ \t]{{1,3}}$")
-# A field that holds a brand or product: "Brand: Ted Baker", "merchant=John Lewis".
-_BRAND_KEY = re.compile(
-    r"(?<![^\W_])(?i:brand|merchant|retailer|store|shop|butik|marke|marque|marca|winkel|sklep|product|produkt|produit"
-    r"|producto)[ \t]*[:=][ \t]*$"
+_ARTICLE_BEFORE = re.compile(
+    r"(?:(?<![^\W_])(?i:a|an|the|et|en|ein|eine|einen|einem|un|une|een|het|el|la|le)|(?i:re|aw|sv|fw|fwd|wg):)[ \t]{1,3}$"
 )
+# A field that holds a brand: "Brand: Ted Baker", "merchant=John Lewis".
+_BRAND_KEY = re.compile(r"(?<![^\W_])(?i:brand|merchant|retailer|marke|marque|marca|merk|marka)[ \t]*[:=][ \t]*$")
 
 
 def _brand(text: str, start: int, end: int) -> bool:
-    """Whether text[start:end] names the brand of a gift card next to it."""
+    """Whether text[start:end] names the brand of a gift card next to it, or fills a brand field."""
     before = max(0, start - 40)
-    return bool(_GIFT_AFTER.match(text, end) or _GIFT_BEFORE.search(text, before, start)) or bool(
-        _BRAND_KEY.search(text, before, start)
-    )
+    gift = _GIFT_AFTER.match(text, end) and _ARTICLE_BEFORE.search(text, before, start)
+    return bool(gift or _BRAND_KEY.search(text, before, start))
 
 
 def _local_parts(local: str) -> list[str]:

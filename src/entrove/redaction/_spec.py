@@ -33,7 +33,7 @@ from typing import Any
 from . import _defaults as defaults
 from ._heuristics import _PLACEHOLDER as PLACEHOLDER
 from ._heuristics import _SENTENCE_END, _words, outside_placeholders
-from ._ids import not_dates_or_amounts
+from ._ids import not_after_ticket_words, not_dates_or_amounts
 from ._infer import InferError, infer
 from ._known import fold
 from ._mask import VALIDATORS, MaskError, compile_mask
@@ -344,7 +344,9 @@ def _shape(index: int, data: Any, kinds: frozenset[str]) -> _Shape:
         raise _fail(where, f"within_words is a whole number from 1 to {_MAX_WINDOW}")
     _, value = _compile(where, data["value"], ignore_case=ignore_case, value=True)
     # Not a placeholder such as "[code]", but a keyword in brackets ("[PIN 4821]") is one.
-    keyword = re.compile(rf"(?<!\w)(?i:{'|'.join(_cue_regex(c) for c in cues)})(?![\w\]])")
+    # Longest first, so "serial number" is one keyword, not "serial" and a word of the window.
+    alternation = "|".join(_cue_regex(c) for c in sorted(cues, key=lambda c: (-len(c), c)))
+    keyword = re.compile(rf"(?<!\w)(?i:{alternation})(?![\w\]])")
 
     def find_window(text: str) -> list[_Span]:
         return _window(text, keyword, value, within, check)
@@ -482,7 +484,9 @@ class RedactionSpec:
         folded = frozenset(n.casefold() for n in not_names)
         names = NameRules(folded, vocabulary, _NOT_NEIGHBOURS)
         # No `regions` means every region; a spec narrows them by naming some.
-        regions = _strings("regions", "regions", data["regions"], required=False) if "regions" in data else tuple(PLANS)
+        regions = tuple(PLANS)
+        if data.get("regions") is not None:
+            regions = _strings("regions", "regions", data["regions"], required=False)
         if unknown := set(regions) - set(PLANS):
             raise RedactionSpecError(f"{len(unknown)} unknown regions; use ISO codes from {sorted(PLANS)}")
         leftover_ids = _flag("spec", data, "leftover_ids")
@@ -562,8 +566,12 @@ class RedactionSpec:
         return chosen
 
     def refused_in_ids(self, text: str) -> bool:
-        """Whether a shape marked `refuse_in_ids` is found in `text`, normalised as `_pii` does."""
-        return any(s.refuse_in_ids and s.find(text) for s in self._shapes)
+        """Whether a shape marked `refuse_in_ids` is found in `text`, normalised as `_pii` does. A `_defaults` shape's
+        match of digits alone doesn't count: like the built-in rules, it is taken for a numeric ticket or order id."""
+        return any(
+            s.refuse_in_ids and any(not (s.default and text[a:b].isdigit()) for a, b in s.find(text))
+            for s in self._shapes
+        )
 
 
 def _default_shapes(regions: tuple[str, ...], taken: set[str]) -> list[_Shape]:
@@ -572,11 +580,12 @@ def _default_shapes(regions: tuple[str, ...], taken: set[str]) -> list[_Shape]:
 
     shapes = [_shape(i, data, KINDS) for i, (_, data) in enumerate(defaults.SHAPES)]
     return [
-        # A keyword window's value with a currency next to it is an amount: "PIN for the €250 card".
+        # A keyword window's value with a currency next to it is an amount ("PIN for the €250 card"); a checked
+        # number right after an order or ticket word is that order's ("order 90010110002").
         dataclasses.replace(
             shape,
             default=True,
-            find=not_dates_or_amounts(shape.find) if "after" in shape.described else shape.find,
+            find=not_dates_or_amounts(shape.find) if "after" in shape.described else not_after_ticket_words(shape.find),
         )
         for shape, (only, data) in zip(shapes, defaults.SHAPES, strict=True)
         if data["name"] not in taken and (only is None or set(only) & set(regions))

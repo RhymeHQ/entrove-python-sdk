@@ -6,20 +6,21 @@
 phone and address detectors, checksummed national ids, PIN, serial, bank account and sort-code windows). The headline
 is **no spec, with known fields**: what every client gets. **With the example spec** shows what a client's spec adds
 on top (Runa's order ids and shop refs, closed-loop gift PANs, its brands and its own name in `not_names`, its error
-codes in `keep`). `--n 1000 --seed 0`, branch `research/pii-generic`; "before" is `317bc43`. Tuned on dev only.
+codes in `keep`). `--n 1000 --seed 0`, branch `research/pii-generic` rebased on `b21339d` (the examples' overlap merge); "before"
+is `317bc43`. Tuned on dev only.
 
 | split | mode | span recall before → after | char recall after | precision after | neg. survival before → after |
 |---|---|---|---|---|---|
-| dev | **no spec, `--known`** | 0.696 → **0.953** | 0.944 | 0.996 | 0.970 → **0.994** |
+| dev | **no spec, `--known`** | 0.696 → **0.953** | 0.944 | 0.995 | 0.970 → **0.984** |
 | dev | `--spec --known` | 0.989 → 0.996 | 0.997 | 1.000 | 0.999 → 0.999 |
-| dev | no spec | 0.406 → 0.922 | 0.891 | 0.996 | 0.970 → 0.994 |
+| dev | no spec | 0.406 → 0.922 | 0.891 | 0.994 | 0.970 → 0.984 |
 | test | **no spec, `--known`** | 0.683 → **0.925** | 0.922 | 0.996 | 0.975 → **0.990** |
 | test | `--spec --known` | 0.960 → 0.965 | 0.983 | 0.998 | 0.995 → 0.995 |
 | test | no spec | 0.305 → 0.868 | 0.819 | 0.995 | 0.975 → 0.990 |
 
 What the spec still adds on test (no spec + known → spec + known): `order_id` 0.73 → 1.00 and `shop_ref` 0.00 →
 0.77 (Runa's own formats), `card` 0.88 → 1.00 and `card_serial` 0.86 → 1.00 (closed-loop gift PANs and bare serials,
-no Luhn), brands 0.89 → 1.00 survival (its vocabulary), and "Runa" as a capitalised word (`not_names`). Everything
+no Luhn), brands 0.89 → 1.00 survival (dev 0.87 → 1.00) (its vocabulary), and "Runa" as a capitalised word (`not_names`). Everything
 else is the same with or without it.
 
 What the generic layer gained beyond the spec's old generic shapes, all rules safe for any client:
@@ -30,15 +31,21 @@ What the generic layer gained beyond the spec's old generic shapes, all rules sa
 - A card serial window: 16–30 digits after "serial" / "serienummer" / "Seriennummer" / "numéro de série" / ...
 - Code words `kode`/`koden`/`kod`/`kodu` in the code window, a quoted value after a code word (`koden «KBQGHLCDD»`),
   and "kod pocztowy" isn't a code.
-- A gift card's brand isn't a name: a capitalised run right before a gift-card word ("a Ted Baker gift card"), right
-  after one ("kartę podarunkową Pandora", "tarjeta regalo de Tim Hortons"), or after a brand/merchant/product key.
-- An upper-snake status (`PAYOUT_ALREADY_REDEEMED`) isn't a bank word, so "reissued under 80898209" survives.
+- A gift card's brand isn't a name, only between an article (or "Re:") and a gift-card word ("a Ted Baker gift card",
+  "Re: Pandora gift card") or after a brand key ("Brand: John Lewis"). Narrower than a first try that also took the
+  name after a gift-card word or a "store:" key, which unmasked people ("the voucher Anna received"): dev brand
+  survival 0.958 → 0.874, test unchanged.
+- A checksummed national id right after an order or ticket word is that order's number ("order 90010110002").
+- An upper-snake status (`PAYOUT_ALREADY_REDEEMED`) isn't a bank word unless the number follows it, so "reissued
+  under 80898209" survives; `account_number=` and `PAYOUT_ACCOUNT` still are.
+- A keyword window tries its longest keyword first ("serial number", "pin number").
 
 Not chased, by the person's call (client keywords and formats belong in the spec): `username` on test stays 0.00 (its
 one test line is "i log in as {username}", a lowercase handle with no username key); `pin` on test 0.75; `gift_code`
 0.89. Known false positives of the generic layer: brands named after people outside a gift-card context (test brand
-survival 0.893), a client's own name after a greeting ("Dear Runa team", 1.3% of dev capitalised words), and
-"Street Fighter 2" read as an address. With the example spec, its `card_pin` shape replaces the generic one by name
+survival 0.893, dev 0.874), a client's own name after a greeting ("Dear Runa team", 1.3% of dev capitalised words), words
+after a greeting or sign-off cue ("Thanks Zendesk", "cc: Finance", "Best Buy"), and invalid SSNs after "SSN" read as
+phones in IT, ES, LU or PL formats. With the example spec, its `card_pin` shape replaces the generic one by name
 and lacks the amount filter (test `amount` 0.885); dropping the spec's copies of generic shapes would fix that.
 
 Per kind (span recall), name form and source, and negatives (survival):
@@ -77,7 +84,7 @@ Per kind (span recall), name form and source, and negatives (survival):
 | name source: seen names | 2220 | 0.821 → 0.998 | 0.998 → 0.998 |
 | name source: unseen names | 611 | 0.802 → 0.954 | 0.954 → 0.954 |
 | negative: amount | 479 | 0.990 → 1.000 | 1.000 → 1.000 |
-| negative: brand | 310 | 0.997 → 0.958 | 0.997 → 0.997 |
+| negative: brand | 310 | 0.997 → 0.874 | 0.997 → 0.997 |
 | negative: capitalised_word | 7402 | 1.000 → 0.987 | 1.000 → 1.000 |
 | negative: date | 461 | 0.850 → 1.000 | 1.000 → 1.000 |
 | negative: error_code | 554 | 1.000 → 1.000 | 1.000 → 1.000 |
@@ -86,8 +93,8 @@ Per kind (span recall), name form and source, and negatives (survival):
 | negative: ticket_id | 168 | 1.000 → 1.000 | 1.000 → 1.000 |
 | negative: timestamp | 152 | 0.993 → 0.993 | 0.993 → 0.993 |
 | negative: version | 81 | 1.000 → 1.000 | 1.000 → 1.000 |
-| precision | | 0.993 → 0.996 | 1.000 → 1.000 |
-| negative survival | | 0.970 → 0.994 | 0.999 → 0.999 |
+| precision | | 0.993 → 0.995 | 1.000 → 1.000 |
+| negative survival | | 0.970 → 0.984 | 0.999 → 0.999 |
 
 **test**
 
@@ -128,7 +135,7 @@ Per kind (span recall), name form and source, and negatives (survival):
 | negative: error_code | 729 | 1.000 → 1.000 | 1.000 → 1.000 |
 | negative: kb_term | 394 | 1.000 → 1.000 | 1.000 → 1.000 |
 | negative: sku | 95 | 1.000 → 1.000 | 1.000 → 1.000 |
-| negative: ticket_id | 458 | 0.998 → 0.998 | 0.998 → 0.998 |
+| negative: ticket_id | 458 | 0.998 → 1.000 | 0.998 → 0.998 |
 | negative: timestamp | 2255 | 0.944 → 1.000 | 1.000 → 1.000 |
 | negative: version | 68 | 1.000 → 1.000 | 1.000 → 1.000 |
 | precision | | 0.995 → 0.996 | 0.998 → 0.998 |

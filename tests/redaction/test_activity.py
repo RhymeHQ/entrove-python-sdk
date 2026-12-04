@@ -191,7 +191,12 @@ def test_an_id_with_pii_is_refused_without_its_value(caplog, fields, field):
             tools=[ToolCall(name="get_order"), ToolCall(name="zendesk:tickets/update")],
         ),
         # Digits alone are a ticket or order id, even when Luhn-valid or shaped like a NIR.
-        *(_activity(request=ActivityRequest(source="zendesk", id=i)) for i in ["4111111111111111", "185057800608491"]),
+        # And a personnummer-shaped one; the generic layer's names don't reach keys ("Hello World").
+        *(
+            _activity(request=ActivityRequest(source="zendesk", id=i))
+            for i in ["4111111111111111", "185057800608491", "198112180008"]
+        ),
+        Activity(external_id="t-1", status="done", intent="Hello World"),
         # `[code]` is masked in text, but it isn't an id kind: an id shaped like a gift card code is sent as given.
         Activity(external_id="GCSYN-7Q4F-9K2M-X3PL", status="done"),
         # A UUID is never refused, though one in 1,500 or so holds a phone-shaped run of digits.
@@ -201,7 +206,7 @@ def test_an_id_with_pii_is_refused_without_its_value(caplog, fields, field):
             workflow=WorkflowRef(id="05102333-898e-4e2f-9cc2-a59b72cec3bd"),
         ),
     ],
-    ids=["typical", "luhn-valid", "nir-shaped", "code-shaped", "uuid"],
+    ids=["typical", "luhn-valid", "nir-shaped", "personnummer-shaped", "name-like-key", "code-shaped", "uuid"],
 )
 def test_ids_without_pii_pass_unchanged(activity):
     assert redact_activity(activity).to_api() == activity.to_api()
