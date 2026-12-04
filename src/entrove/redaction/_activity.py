@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import logging
+import os
 import re
 from collections.abc import Callable
 from dataclasses import dataclass
@@ -13,7 +14,8 @@ from pydantic import ValidationError
 
 from .._exceptions import EntroveError
 from ..types import MAX_STEP_SUMMARY_LENGTH, Activity
-from ._pii import holds_unmaskable_pii, redact_text
+from ._pii import Known, Redacted, _redact, holds_unmaskable_pii, known_passes
+from ._spec import RedactionSpec, resolve
 
 logger = logging.getLogger("entrove.redaction")
 
@@ -136,13 +138,14 @@ def _set(data: Any, path: _Path, value: str) -> None:
 
 
 type _Rebuild = Callable[[list[str]], str]
+type _Redact = Callable[[str], Redacted]
 
 
 def _plain(text: str) -> tuple[list[str], _Rebuild]:
     return [text], lambda parts: parts[0]
 
 
-def _decoded(raw: str) -> str:
+def _decoded(raw: str, redact: _Redact) -> str:
     """`raw` percent-decoded up to three times, until it stops changing.
 
     Decoded twice over: the first pass by `unquote_plus` (`+` is a space) and the rest by `unquote`, or every pass by
@@ -159,13 +162,13 @@ def _decoded(raw: str) -> str:
         return text
 
     def kept(text: str) -> int:
-        return sum(c.isalnum() for c in redact_text(text).text)
+        return sum(c.isalnum() for c in redact(text).text)
 
     plus, percent = repeated(unquote_plus), repeated(unquote)
     return percent if kept(percent) < kept(plus) else plus
 
 
-def _url(url: str) -> tuple[list[str], _Rebuild]:
+def _url(url: str, redact: _Redact) -> tuple[list[str], _Rebuild]:
     """A URL's path segments, query keys and values, and fragment, decoded, and how to put the URL back from them.
 
     Userinfo (`user:pass@`) is dropped and the scheme and host are kept. A part that redaction changed is
@@ -183,7 +186,7 @@ def _url(url: str) -> tuple[list[str], _Rebuild]:
     parts: list[str] = []
 
     def part(raw: str) -> int | None:
-        if not (value := _decoded(raw)):
+        if not (value := _decoded(raw, redact)):
             return None
         parts.append(value)
         return len(parts) - 1
@@ -209,14 +212,14 @@ def _url(url: str) -> tuple[list[str], _Rebuild]:
     return parts, rebuild
 
 
-def _metadata_keys_redacted(data: dict[str, Any]) -> None:
+def _metadata_keys_redacted(data: dict[str, Any], redact: _Redact) -> None:
     """Rename each metadata key to its pattern-redacted form; of keys that collide, keep the first."""
     metadata = data.get("metadata")
     if not metadata:
         return
     renamed: dict[str, Any] = {}
     for key, value in metadata.items():
-        renamed.setdefault(redact_text(key).text, value)
+        renamed.setdefault(redact(key).text, value)
     if collided := len(metadata) - len(renamed):
         # Counts only: the keys held PII, and the external id may too.
         logger.warning("%d metadata keys collided with another once redacted; kept the first of each", collided)
@@ -255,26 +258,28 @@ def _id_fields(data: dict[str, Any]) -> list[tuple[str, Any]]:
 _KEY_FIELDS = frozenset({"intent", "workflow.key", "step.key"})
 
 
-def _refused_field(data: dict[str, Any]) -> str | None:
+def _refused_field(data: dict[str, Any], redact: _Redact, spec: RedactionSpec | None) -> str | None:
     """The first id field holding PII that can't be masked, by its API path; None if there's none. A UUID never does."""
     for path, value in _id_fields(data):
         if not isinstance(value, str):
             continue
-        if redact_text(value).kinds if path in _KEY_FIELDS else holds_unmaskable_pii(value):
+        if redact(value).kinds if path in _KEY_FIELDS else holds_unmaskable_pii(value, spec):
             return path
     return None
 
 
-def _redacted(value: str, slot: TextSlot) -> str:
+def _redacted(value: str, slot: TextSlot, redact: _Redact) -> str:
     """`value` with PII masked, cut to the slot's limit. Text far over the limit is cut before it is redacted too."""
     precut = slot.limit is not None and len(value) > slot.limit + _SLACK
     if precut and slot.limit is not None:
         value = value[: slot.limit + _SLACK]
-    parts, rebuild = _url(value) if slot.path[-1] == "url" else _plain(value)
-    return _cut(rebuild([redact_text(part).text for part in parts]), slot.limit, precut=precut)
+    parts, rebuild = _url(value, redact) if slot.path[-1] == "url" else _plain(value)
+    return _cut(rebuild([redact(part).text for part in parts]), slot.limit, precut=precut)
 
 
-def redact_activity(activity: Activity) -> Activity:
+def redact_activity(
+    activity: Activity, *, spec: RedactionSpec | str | os.PathLike[str] | None = None, known: Known | None = None
+) -> Activity:
     """A copy of `activity` that is safe to send: PII masked in every free-text field, then cut to the server's limits.
 
     Redacted: the text fields (`requester`, `ask`, `summary`, `outcome`, `escalation_reason`, `output`,
@@ -286,15 +291,23 @@ def redact_activity(activity: Activity) -> Activity:
     Raises `RedactionRefused` if an id field (`externalId`, `request.id`, workflow and step ids, tool names, usage
     models) holds an email, phone, card or IBAN number or a national id, or a key (`intent`, workflow and step keys)
     holds PII of any kind; a UUID is never refused. The error never includes the value.
+
+    `spec` and `known` are as for `redact_text`; an id is refused too if it holds a spec shape marked `refuse_in_ids`.
     """
+    spec = resolve(spec)
+    passes = known_passes(known)
+
+    def redact(text: str) -> Redacted:
+        return _redact(text, heuristics=True, spec=spec, known=passes)
+
     # By field name and unset fields left out, so validation sets exactly the fields the activity set.
     data = activity.model_dump(by_alias=False, exclude_unset=True)
     # Before anything is logged, since the external id itself may be what holds the PII.
-    if (refused := _refused_field(data)) is not None:
+    if (refused := _refused_field(data, redact, spec)) is not None:
         raise RedactionRefused(refused)
-    _metadata_keys_redacted(data)
+    _metadata_keys_redacted(data, redact)
     for slot in text_slots(data):
-        _set(data, slot.path, _redacted(_get(data, slot.path), slot))
+        _set(data, slot.path, _redacted(_get(data, slot.path), slot, redact))
     try:
         return Activity.model_validate(data)
     except ValidationError:
