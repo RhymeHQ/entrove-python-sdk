@@ -5,11 +5,12 @@ against its own examples, and raises `RedactionSpecError` on any problem. Its pa
 on the same normalised text, so they get the same span mapping, UUID protection and idempotence. Errors name a shape
 and the index of an example, never the example itself.
 
-JSON: `{"version": 1, "shapes": [...], "keep": [...], "name_cues": [...], "not_names": [...], "vocabulary": [...]}`. A shape is either a format mask
+JSON: `{"version": 1, "shapes": [...], "keep": [...], "name_cues": [...], "not_names": [...], "vocabulary": [...],
+"regions": [...], "leftover_ids": false}`; `regions` turns on `_structured`'s detectors. A shape is either a format mask
 (`{"name", "kind", "mask", "examples", ...}`) or a keyword window (`{"name", "kind", "after", "within_words",
 "value", "examples", ...}`); see `_mask` for the mask language. `vocabulary` lists the client's brands, products and
 help-centre terms, never taken for a name; see `_names`. Markdown: optional prose, then an optional ```json
-block with `version`, `keep`, `name_cues`, `not_names` and `vocabulary` before the first `## ` heading, then one `## <shape name>` section per
+block with every top-level key but `shapes` before the first `## ` heading, then one `## <shape name>` section per
 shape holding one ```json block.
 """
 
@@ -29,6 +30,7 @@ from ._heuristics import _SENTENCE_END, _words, outside_placeholders
 from ._known import fold
 from ._mask import VALIDATORS, MaskError, compile_mask
 from ._names import NameRules, given_names, stop_words
+from ._phones import PLANS
 
 type _Span = tuple[int, int]
 type Find = Callable[[str], list[_Span]]
@@ -42,7 +44,7 @@ class RedactionSpecError(ValueError):
 
 
 _NAME = re.compile(r"[a-z][a-z0-9_]{0,63}")
-_TOP_KEYS = {"version", "shapes", "keep", "name_cues", "not_names", "vocabulary"}
+_TOP_KEYS = {"version", "shapes", "keep", "name_cues", "not_names", "vocabulary", "regions", "leftover_ids"}
 _SHAPE_KEYS = {"name", "kind", "mask", "after", "within_words", "value", "validate", "examples", "not"}
 _SHAPE_KEYS |= {"refuse_in_ids", "ignore_case", "note"}
 _KEEP_KEYS = {"mask", "examples", "ignore_case", "note"}
@@ -54,6 +56,7 @@ _LIMITS = {
     "vocabulary": 2000,
     "examples": 50,
     "after": 50,
+    "regions": 50,
 }
 _MAX_TEXT = 500  # characters in an example, a cue or a note
 _MAX_WINDOW = 12
@@ -374,12 +377,17 @@ class RedactionSpec:
         cues: Find | None,
         not_names: frozenset[str] = frozenset(),
         names: NameRules | None = None,
+        regions: tuple[str, ...] = (),
+        leftover_ids: bool = False,
     ):
         self._shapes = shapes
         self._keep = keep
         self._cues = cues
         self.not_names = not_names
         self.names = names or NameRules(not_names, (), _NOT_NEIGHBOURS)
+        # Turn on `_structured`'s detectors: phone plans, addresses and the rest; see there.
+        self.regions = regions
+        self.leftover_ids = leftover_ids
 
     def __repr__(self) -> str:
         return f"RedactionSpec(shapes={[s.name for s in self._shapes]})"
@@ -445,7 +453,13 @@ class RedactionSpec:
             raise RedactionSpecError("vocabulary entries are at most 100 characters, each with two letters or digits")
         folded = frozenset(n.casefold() for n in not_names)
         names = NameRules(folded, vocabulary, _NOT_NEIGHBOURS)
-        spec = cls(shapes, keep, _name_cues(list(cues), folded), folded, names)
+        regions = _strings("regions", "regions", data.get("regions"), required=False)
+        if unknown := sorted(set(regions) - set(PLANS)):
+            raise RedactionSpecError(f"unknown regions {unknown}; use ISO codes from {sorted(PLANS)}")
+        leftover_ids = _flag("spec", data, "leftover_ids")
+        if leftover_ids and not regions:
+            raise RedactionSpecError("leftover_ids needs regions")
+        spec = cls(shapes, keep, _name_cues(list(cues), folded), folded, names, regions, leftover_ids)
         spec._self_test()
         return spec
 
@@ -544,10 +558,8 @@ def _from_markdown(text: str) -> dict[str, Any]:
         raise RedactionSpecError("the top section holds at most one ```json block")
     if blocks:
         head = parsed("top section", blocks[0])
-        if not isinstance(head, dict) or set(head) - {"version", "keep", "name_cues", "not_names", "vocabulary"}:
-            raise RedactionSpecError(
-                "the top section's block holds only version, keep, name_cues, not_names and vocabulary"
-            )
+        if not isinstance(head, dict) or set(head) - (_TOP_KEYS - {"shapes"}):
+            raise RedactionSpecError("the top section's block holds every top-level key but shapes")
         top |= head
     shapes = []
     for heading, blocks in sections[1:]:

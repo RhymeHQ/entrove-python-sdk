@@ -28,6 +28,7 @@ from ._heuristics import PASSES, national_ids, outside
 from ._known import compile_known
 from ._mask import UUID_TOKEN
 from ._spec import RedactionSpec, name_neighbours, resolve
+from ._structured import structured
 
 type PiiKind = Literal["email", "phone", "card", "iban", "url", "ip", "dob", "id", "address", "code", "name"]
 KINDS: frozenset[str] = frozenset(typing.get_args(PiiKind.__value__))
@@ -240,6 +241,19 @@ _RULES: list[tuple[PiiKind, re.Pattern[str], _Spans]] = [
 ]
 
 
+def _one_line(pattern: re.Pattern[str]) -> re.Pattern[str]:
+    """`pattern` with its spaces not matching a line break, so a number doesn't run on into the next line."""
+    source = pattern.pattern.replace(r"[\s", r"[ \t\r\f\v").replace(r"\s", r"[ \t\r\f\v]")
+    return re.compile(source, pattern.flags)
+
+
+# With a spec's regions, the IBAN, card and phone rules stop at a line break.
+_ONE_LINE_RULES = [
+    (kind, _one_line(pattern) if kind in ("iban", "card", "phone") else pattern, spans)
+    for kind, pattern, spans in _RULES
+]
+
+
 def _matches(text: str, pattern: re.Pattern[str], spans: _Spans) -> list[_Span]:
     return [span for m in pattern.finditer(text) for span in spans(m)]
 
@@ -266,10 +280,18 @@ def _detect(
     if spec is not None:
         certain = _certain_cache(known or [], spec.unvalidated_finds())
         passes = [(kind, lambda t, f=find: outside(t, f(t), certain(t))) for kind, find in spec.early_passes()]
-    passes += [(kind, lambda t, p=pattern, s=spans: _matches(t, p, s)) for kind, pattern, spans in _RULES]
-    if heuristics:
-        passes += PASSES
-    passes += (known or []) + (spec.passes() if spec is not None else [])
+    if spec is not None and spec.regions:
+        # A spec's regions add `_structured`'s passes around the built-in ones, and keep numbers to one line.
+        extra = structured(spec.regions, spec.leftover_ids)
+        rules = [(kind, lambda t, p=pattern, s=spans: _matches(t, p, s)) for kind, pattern, spans in _ONE_LINE_RULES]
+        passes += rules[:4] + extra.early + rules[4:] + extra.before_heuristics  # [:4]: email, URL, IP, IBAN
+        passes += (extra.heuristics if heuristics else []) + extra.late
+        passes += (known or []) + spec.passes() + extra.last
+    else:
+        passes += [(kind, lambda t, p=pattern, s=spans: _matches(t, p, s)) for kind, pattern, spans in _RULES]
+        if heuristics:
+            passes += PASSES
+        passes += (known or []) + (spec.passes() if spec is not None else [])
 
     def run(kind: str, find: Callable[[str], list[_Span]]) -> None:
         if found := find(working.text):

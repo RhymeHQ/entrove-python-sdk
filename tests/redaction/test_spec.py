@@ -64,6 +64,8 @@ def test_mask_compiler(mask, text, found):
         ("se_personnummer", "900161-0006", "900101-0001"),  # day + 60: a samordningsnummer
         ("pl_pesel", "44051401359", "44051401358"),
         ("nl_bsn", "111000002", "000000000"),
+        ("de_steuer_id", "38 273 301 463", "11 273 301 463"),  # one digit repeated, as issued; not two
+        ("fr_nir", "2 80 09 2A 453 387 64", "2 80 09 2A 453 387 65"),  # Corsica's 2A counts as 19
     ],
 )
 def test_validators(validator, good, bad):
@@ -94,6 +96,8 @@ def _spec(**fields: object) -> dict[str, object]:
         ({"version": 1, "shapes": [], "keep": [{"mask": "RE{9:4}", "examples": ["RE4111111111111111"]}]}, "keep 1"),
         ({"version": 2, "shapes": []}, "version must be 1"),
         ({"version": 1, "vocabulary": ["x"]}, "vocabulary entries are at most 100 characters"),
+        ({"version": 1, "regions": ["XX"]}, "unknown regions ['XX']"),
+        ({"version": 1, "leftover_ids": True}, "leftover_ids needs regions"),
     ],
 )
 def test_a_bad_spec_fails_at_load_without_quoting_examples(data, message):

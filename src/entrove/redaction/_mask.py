@@ -269,6 +269,32 @@ def nl_bsn(value: str) -> bool:
     return (sum(x * w for x, w in zip(d, [9, 8, 7, 6, 5, 4, 3, 2, -1], strict=True))) % 11 == 0
 
 
+def de_steuer_id(value: str) -> bool:
+    """A German Steuer-ID: 11 digits, no leading 0, one digit of the first ten written two or three times (and no other
+    repeated), and an ISO 7064 MOD 11,10 check digit."""
+    d = _digits(value)
+    if len(d) != 11 or d[0] == 0:
+        return False
+    counts = sorted((d[:10].count(x) for x in set(d[:10])), reverse=True)
+    if counts[0] not in (2, 3) or (len(counts) > 1 and counts[1] > 1):
+        return False
+    product = 10
+    for x in d[:10]:
+        total = (x + product) % 10 or 10
+        product = total * 2 % 11
+    return (11 - product) % 10 == d[10]
+
+
+def fr_nir(value: str) -> bool:
+    """A French NIR (numéro de sécurité sociale): sex 1/2 (or 3, 4, 7, 8), 12 more digits with Corsica's 2A/2B, then a
+    key of 97 − (number mod 97)."""
+    body = re.sub(r"[^0-9AB]", "", value.upper())
+    if len(body) != 15 or body[0] not in "123478":
+        return False
+    number = body[:13].replace("2A", "19").replace("2B", "18")
+    return number.isdigit() and body[13:].isdigit() and 97 - int(number) % 97 == int(body[13:])
+
+
 VALIDATORS: dict[str, Callable[[str], bool]] = {
     "luhn": luhn,
     "mod97": mod97,
@@ -277,4 +303,6 @@ VALIDATORS: dict[str, Callable[[str], bool]] = {
     "se_personnummer": se_personnummer,
     "pl_pesel": pl_pesel,
     "nl_bsn": nl_bsn,
+    "de_steuer_id": de_steuer_id,
+    "fr_nir": fr_nir,
 }
