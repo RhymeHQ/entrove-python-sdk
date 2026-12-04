@@ -33,18 +33,27 @@ Detection needs no model install and makes no network calls. Everything below ru
 
 ## 2. Scores
 
-n=1000 tickets per split, seed 0, with known values. **Span recall** is the share of PII spans fully masked.
-**Precision** is the share of masked spans that were PII. **Negatives kept** is the share of hard negatives that
-survive: error codes, ticket ids, SKUs, brands, amounts and dates.
+n=1000 tickets per split, seed 0, with known values. How these are computed, how much they move with the seed and
+the tickets drawn, and where they can mislead are in
+[client-side-pii-redaction-method.md](client-side-pii-redaction-method.md). In short:
+- **Span recall** is the share of PII spans whose every character is masked.
+- **Precision** is character-level: the share of masked characters that are inside PII.
+- **Negatives kept** is the share of hard negatives left untouched: error codes, ticket ids, SKUs, brands, amounts and
+  dates.
+- **Tickets leaking** is the share of tickets with at least one value left visible. It is the measure closest to the
+  rule.
 
-| Split | Spec | Span recall | Char recall | Precision | Negatives kept |
-|---|---|---|---|---|---|
-| dev (tuned on) | none | 0.953 | 0.944 | 0.996 | 0.993 |
-| dev | Runa's | 0.996 | 0.997 | 1.000 | 1.000 |
-| test (held out) | none | 0.934 | 0.926 | 0.998 | 0.998 |
-| test | Runa's | **0.983** | 0.990 | 0.999 | 1.000 |
-| fresh (blind) | none | 0.749 | 0.816 | 0.974 | 0.951 |
-| fresh | Runa's | **0.752** | 0.820 | 0.981 | 0.967 |
+| Split | Spec | Span recall | Char recall | Precision | Negatives kept | Tickets leaking |
+|---|---|---|---|---|---|---|
+| dev (tuned on) | none | 0.953 | 0.944 | 0.996 | 0.993 | 0.342 |
+| dev | Runa's | 0.996 | 0.997 | 1.000 | 1.000 | 0.034 |
+| test (held out) | none | 0.934 | 0.926 | 0.998 | 0.998 | 0.513 |
+| test | Runa's | **0.983** | 0.990 | 0.999 | 1.000 | **0.164** |
+| fresh (blind) | none | 0.749 | 0.816 | 0.974 | 0.951 | 0.873 |
+| fresh | Runa's | **0.752** | 0.820 | 0.981 | 0.967 | **0.865** |
+
+**Span recall flatters a "never" rule.** Test has about 11 spans per ticket. At 0.983 span recall, one ticket in six
+still leaks a value to the model.
 
 **How far to trust each split:**
 - **dev:** tuned on, so not a measure.

@@ -107,6 +107,7 @@ class Report:
     masked_in_gold: int = 0
     masked_total: int = 0
     samples: int = 0
+    leaky_samples: int = 0  # tickets with at least one gold span not fully masked
     align_errors: list[str] = field(default_factory=list)
     leaks: list[Leak] = field(default_factory=list)
 
@@ -120,6 +121,10 @@ class Report:
             "align_errors": len(self.align_errors),
             "overall": {
                 **self.overall.row(),
+                # The share of scored tickets that leak at least one value: what a "no PII ever" rule is judged by.
+                "ticket_leak_rate": round(self.leaky_samples / scored, 4)
+                if (scored := self.samples - len(self.align_errors))
+                else None,
                 "precision": round(self.masked_in_gold / self.masked_total, 4) if self.masked_total else None,
                 "negative_survival": _survival([survived, negatives]),
                 "negatives": negatives,
@@ -160,6 +165,7 @@ def score(samples: Iterable[Sample], outputs: Iterable[str]) -> Report:
             report.align_errors.append(f"{sample.id}: {e}")
             continue
         in_gold = set()
+        leaky = False
         for span in sample.spans:
             idx = _counted(sample.text, span)
             in_gold.update(idx)
@@ -183,6 +189,8 @@ def score(samples: Iterable[Sample], outputs: Iterable[str]) -> Report:
                 tally.add(len(idx), len(kinds), right)
             if len(kinds) < len(idx):
                 report.leaks.append(Leak(sample, span, mask))
+                leaky = True
+        report.leaky_samples += leaky
         masked = {i for i, k in enumerate(mask) if k and not sample.text[i].isspace()}
         report.masked_total += len(masked)
         report.masked_in_gold += len(masked & in_gold)

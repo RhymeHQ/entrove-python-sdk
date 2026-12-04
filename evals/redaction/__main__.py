@@ -76,7 +76,8 @@ def _print(split: str, report: Report, data: dict[str, object], seconds: float, 
     print(
         f"\nprecision (masked chars inside gold spans): {_fmt(overall['precision'])}   "
         f"negative survival (not counting capitalised words): {_fmt(overall['negative_survival'])} "
-        f"of {overall['negatives']}"
+        f"of {overall['negatives']}   "
+        f"tickets leaking at least one value: {_fmt(overall['ticket_leak_rate'])}"
     )
 
 

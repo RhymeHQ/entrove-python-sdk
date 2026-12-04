@@ -11,7 +11,12 @@ uv run python -m evals.redaction --spec path/to/pii_shapes.json --json
 uv run python -m evals.redaction --spec path/to/pii_shapes.json --known   # plus each ticket's known fields
 uv run python -m evals.redaction --details              # per format, language and id type
 uv run python -m evals.redaction --dump tickets.jsonl   # the generated tickets and gold spans
+uv run python -m evals.redaction.variance --spec path/to/pii_shapes.json --kind pin   # seed range and ticket bootstrap
 ```
+
+Metric definitions, why the headline is a micro-average, the per-ticket leak rate (`ticket_leak_rate`, the share of
+tickets with at least one value left visible), and how far each split can be trusted are in
+[docs/research/client-side-pii-redaction-method.md](../../docs/research/client-side-pii-redaction-method.md).
 
 `--spec` calls `redact_text(text, spec=PATH)` and `--known` adds `known={kind: [values]}`; each stops with a message
 while `redact_text` has no such argument.
