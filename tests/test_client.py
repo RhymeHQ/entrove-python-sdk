@@ -188,8 +188,27 @@ def test_get_activity_encodes_the_id_and_flattens_the_body(make_client):
                 "stepCalls": [{"name": "get_order", "ok": True, "step": "ask"}],
             },
         ),
+        # A turn not linked to a workflow, as agent-forge sends it: nulls, never resumable.
+        (
+            {},
+            {},
+            {
+                "externalId": "zd:4822:1",
+                "status": "no_action",
+                "mode": "live",
+                "occurredAt": "2026-12-04T10:00:00.000Z",
+                "action": None,
+                "intent": None,
+                "workflow": None,
+                "step": None,
+                "runId": None,
+                "resumedFrom": None,
+                "resumable": False,
+                "stepCalls": [{"name": "triage", "ok": None, "step": "x"}],
+            },
+        ),
     ],
-    ids=["none", "found"],
+    ids=["none", "found", "unlinked"],
 )
 def test_latest_activity_sends_only_the_request_key_and_parses_the_activity(make_client, kwargs, sent, activity):
     client, transport = make_client(respond(200, {"requestId": "req_l", "activity": activity}))
@@ -203,6 +222,9 @@ def test_latest_activity_sends_only_the_request_key_and_parses_the_activity(make
         assert latest is None
         return
     assert latest is not None and latest.request_id == "req_l"
+    if latest.step is None:
+        assert (latest.pinned_workflow, latest.resumable, latest.step_calls[0].ok) == (None, False, None)
+        return
     assert (latest.step and latest.step.stop_reason, latest.step_calls[0].name) == ("awaiting_reply", "get_order")
     assert (latest.run_id, latest.resumable, latest.pinned_workflow) == ("zd:4822:0", True, ("i-1", 3))
 

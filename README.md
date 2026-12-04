@@ -109,7 +109,7 @@ A turn that waits for someone (it asked a question, or handed over) can later be
 
 A server without these fields rejects an activity whose step has `completed` or `stop_reason`, and ignores `run_id` and `resumed_from` with an `unknown_field` warning.
 
-`latest_activity(request, mode=None, exclude_external_id=None)` reads them back: the agent's newest activity on that request (by `occurred_at`, of that mode when given, leaving out `exclude_external_id`, the turn you just claimed), as a `LatestActivity`, or None. Only the request's `source` and `id` are sent. Besides the end step, run and workflow, it has `resumable` (Entrove's verdict on the stop reason, which the SDK trusts) and `step_calls`, that turn's calls in its end step. It needs agent-forge with `POST /activities/latest`; see [Resuming a run](#resuming-a-run) for what the engine does with it.
+`latest_activity(request, mode=None, exclude_external_id=None)` reads them back: the agent's newest activity on that request (by `occurred_at`, of that mode when given, leaving out `exclude_external_id`, the turn you just claimed), as a `LatestActivity`, or None. Only the request's `source` and `id` are sent. Besides the end step, run and workflow, it has `resumable` (Entrove's verdict on the stop reason, which the SDK trusts) and `step_calls`, that turn's calls in its end step: the previous turn's only, not the earlier turns of its run. The read has no time limit (a run can resume however long ago it stopped), and turns at the same `occurred_at` are ordered by Entrove's id. It needs agent-forge with `POST /activities/latest`; see [Resuming a run](#resuming-a-run) for what the engine does with it.
 
 ### What the turn answered
 
@@ -553,7 +553,7 @@ The earlier turn's end step, whether the engine completed it and `resumable` dec
 | The earlier turn | `Resume.start`, `reason` | What `run_turn` does |
 |---|---|---|
 | Completed its end step, which has outgoing paths | `after`, `completed` | Starts at the next step. With one unconditional path, the turn is at that step from the start; with several or conditional ones, the model is told the step keys to choose from, and a call resolves to the first of them that lists its tool. Earlier steps aren't redone. |
-| Didn't complete its end step | `reenter`, `incomplete` | Carries on in that step, and the model is told the calls that turn made there (`step_calls`, by name, ok or failed) are already done and not to make them again. |
+| Didn't complete its end step | `reenter`, `incomplete` | Carries on in that step, and the model is told the calls that turn made there (`step_calls`, by name, ok or failed: the previous turn's only) are already done and not to make them again. |
 | Completed its end step, which has no outgoing paths | `fresh`, `flow_finished` | A new run from the entry step. |
 | Not `resumable`; no step; no workflow; another intent or workflow; another version; a step the workflow doesn't have | `fresh`, `not_resumable`, `no_step`, `no_workflow`, `other_workflow`, `version_mismatch`, `unknown_step` | A new run, told the earlier turn's status, end step, workflow key, whether it completed it, its stop reason and action. |
 | None, or still `pending` (another turn in flight) | `fresh`, `no_earlier_turn`, `in_flight` | Exactly a turn without `resume`. |
