@@ -160,7 +160,8 @@ class Mask:
 def compile_mask(mask: str, *, ignore_case: bool = False, value: bool = False) -> Mask:
     """Compile `mask`. A token can't touch a letter or digit on either side, or sit inside a number such as `1.5`.
 
-    A `value` mask, for a keyword window, also can't touch a word, path, id or placeholder, as `_heuristics` values can't.
+    A `value` mask, for a keyword window, also can't touch a word, path, id or placeholder, as `_heuristics` values can't;
+    a closing bracket after it is fine, as in "[PIN 4821]", since a placeholder is never one opened before it.
     """
     if not isinstance(mask, str) or not mask:
         raise MaskError("a mask is a non-empty string")
@@ -175,7 +176,7 @@ def compile_mask(mask: str, *, ignore_case: bool = False, value: bool = False) -
         raise MaskError("neighbouring classes that share characters have too many ways to split a match; fix a length")
     regex = "".join(e.regex for e in elements)
     if value:
-        token = rf"(?<![\w\[\]./:@#$€£+-])(?:{regex})(?![\w\]-])(?![.,:/@]\w)"
+        token = rf"(?<![\w\[\]./:@#$€£+-])(?:{regex})(?![\w-])(?![.,:/@]\w)"
     else:
         token = rf"(?<![^\W_])(?<!\d[.,])(?:{regex})(?![^\W_])(?![.,]\d)"
     return Mask(regex, re.compile(token, re.IGNORECASE if ignore_case else 0))

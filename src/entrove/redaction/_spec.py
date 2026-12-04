@@ -8,7 +8,8 @@ and the index of an example, never the example itself.
 JSON: `{"version": 1, "shapes": [...], "keep": [...], "name_cues": [...], "not_names": [...], "vocabulary": [...],
 "regions": [...], "leftover_ids": false}`; `regions` turns on `_structured`'s detectors. A shape is either a format mask
 (`{"name", "kind", "mask", "examples", ...}`) or a keyword window (`{"name", "kind", "after", "within_words",
-"value", "examples", ...}`); see `_mask` for the mask language. `vocabulary` lists the client's brands, products and
+"value", "examples", ...}`), or examples alone, from which `_infer` infers a mask (and a validator, if none is
+given); see `_mask` for the mask language and `RedactionSpec.describe` to review an inferred mask. `vocabulary` lists the client's brands, products and
 help-centre terms, never taken for a name; see `_names`. Markdown: optional prose, then an optional ```json
 block with every top-level key but `shapes` before the first `## ` heading, then one `## <shape name>` section per
 shape holding one ```json block.
@@ -27,6 +28,7 @@ from typing import Any
 
 from ._heuristics import _PLACEHOLDER as PLACEHOLDER
 from ._heuristics import _SENTENCE_END, _words, outside_placeholders
+from ._infer import InferError, infer
 from ._known import fold
 from ._mask import VALIDATORS, MaskError, compile_mask
 from ._names import NameRules, given_names, stop_words
@@ -244,11 +246,11 @@ class _Shape:
     kind: str
     find: Find
     whole: re.Pattern[str] | None  # a mask shape's format alone, which each example must match in full
-    value: re.Pattern[str] | None  # a window shape's value, which must not be found in a redacted example
     examples: tuple[str, ...]
     not_: tuple[str, ...]
     refuse_in_ids: bool
     validated: bool  # runs before the built-in rules, so its kind wins: a dashed CPR is [id], not [phone]
+    described: dict[str, Any]  # its format, for `RedactionSpec.describe`
 
 
 def _fail(where: str, problem: str) -> RedactionSpecError:
@@ -304,8 +306,18 @@ def _shape(index: int, data: Any, kinds: frozenset[str]) -> _Shape:
     if "note" in data and not isinstance(data["note"], str):
         raise _fail(where, "note is a string")
     window = {"after", "within_words", "value"} & set(data)
+    inferred = "mask" not in data and not window
+    if inferred:  # examples alone: the mask, and a validator if none is given, are inferred from them
+        try:
+            guess = infer(examples, ignore_case=ignore_case, validate=validate)
+        except (InferError, MaskError) as e:
+            raise _fail(where, f"no mask given and none inferred: {e}") from None
+        data, validate = data | {"mask": guess.mask}, guess.validate
+        check = VALIDATORS[validate] if validate else None
+        where = f"shape {name!r} (inferred mask)"
     if ("mask" in data) == bool(window) or (window and len(window) != 3):
         raise _fail(where, "give either mask, or after, within_words and value")
+    described = {"name": name, "kind": kind, "validate": validate, "inferred": inferred}
 
     if "mask" in data:
         regex, pattern = _compile(where, data["mask"], ignore_case=ignore_case)
@@ -316,20 +328,23 @@ def _shape(index: int, data: Any, kinds: frozenset[str]) -> _Shape:
 
         whole = re.compile(regex, re.IGNORECASE if ignore_case else 0)
         refuse = _flag(where, data, "refuse_in_ids")
-        return _Shape(name, kind, find_mask, whole, None, examples, not_, refuse, check is not None)
+        described["mask"] = data["mask"]
+        return _Shape(name, kind, find_mask, whole, examples, not_, refuse, check is not None, described)
 
     cues = _strings(where, "after", data["after"], required=True)
     within = data["within_words"]
     if not isinstance(within, int) or isinstance(within, bool) or not 1 <= within <= _MAX_WINDOW:
         raise _fail(where, f"within_words is a whole number from 1 to {_MAX_WINDOW}")
     _, value = _compile(where, data["value"], ignore_case=ignore_case, value=True)
-    keyword = re.compile(rf"(?<![\w\[])(?i:{'|'.join(_cue_regex(c) for c in cues)})(?!\w)")
+    # Not a placeholder such as "[code]", but a keyword in brackets ("[PIN 4821]") is one.
+    keyword = re.compile(rf"(?<!\w)(?i:{'|'.join(_cue_regex(c) for c in cues)})(?![\w\]])")
 
     def find_window(text: str) -> list[_Span]:
         return _window(text, keyword, value, within, check)
 
     refuse = _flag(where, data, "refuse_in_ids")
-    return _Shape(name, kind, find_window, None, value, examples, not_, refuse, check is not None)
+    described |= {"after": list(cues), "within_words": within, "value": data["value"]}
+    return _Shape(name, kind, find_window, None, examples, not_, refuse, check is not None, described)
 
 
 # Characters a keyword window reads past its keyword: room for `within_words` words and a value, so each keyword costs
@@ -395,6 +410,12 @@ class RedactionSpec:
     @property
     def shape_names(self) -> list[str]:
         return [s.name for s in self._shapes]
+
+    def describe(self) -> list[dict[str, Any]]:
+        """Each shape's name, kind, format (its mask, or its keyword window) and validator, and whether the mask was
+        inferred from its examples: to review an inferred mask, and pin it by writing it into the spec. Never holds
+        an example."""
+        return [dict(s.described) for s in self._shapes]
 
     @classmethod
     def load(cls, path: str | os.PathLike[str]) -> RedactionSpec:
@@ -471,7 +492,7 @@ class RedactionSpec:
             return _redact(text, heuristics=True, spec=self, known=[]).text
 
         for shape in self._shapes:
-            where = f"shape {shape.name!r}"
+            where = f"shape {shape.name!r}" + (" (inferred mask)" if shape.described["inferred"] else "")
             for i, example in enumerate(shape.examples, 1):
                 result = redacted(example)
                 if shape.whole is not None:
@@ -479,8 +500,13 @@ class RedactionSpec:
                         raise _fail(where, f"example {i} doesn't match its mask")
                     masked = not re.search(r"[^\W_]", PLACEHOLDER.sub("", result))
                 else:
-                    assert shape.value is not None
-                    masked = result != example and not shape.value.search(result)
+                    # Each value the window finds in the example is gone, and nothing is left for it to find; the keyword
+                    # itself may look like a value ("username").
+                    text = _Working(example).text
+                    values = [text[start:end] for start, end in shape.find(text)]
+                    masked = (
+                        bool(values) and not any(v in result for v in values) and not shape.find(_Working(result).text)
+                    )
                 if not masked:
                     raise _fail(where, f"example {i} is not masked")
             for i, survivor in enumerate(shape.not_, 1):
@@ -497,6 +523,10 @@ class RedactionSpec:
         """The passes of shapes with a validator, in the order given: they run before the built-in rules, since a
         checksum or a real date makes their kind more certain than a built-in's."""
         return [(s.kind, s.find) for s in self._shapes if s.validated]
+
+    def shape_finds(self) -> list[tuple[str, bool, Find]]:
+        """Each shape's kind, whether it has a validator, and its pass."""
+        return [(s.kind, s.validated, s.find) for s in self._shapes]
 
     def unvalidated_finds(self) -> list[Find]:
         """The passes of shapes without a validator, which an early pass must not cut into."""
