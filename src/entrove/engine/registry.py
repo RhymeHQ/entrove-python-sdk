@@ -267,11 +267,14 @@ class ToolRegistry[DepsT: EngineDeps]:
         """The tools the model can call: every registered tool but the final actions."""
         return frozenset(self._toolset.tools)
 
-    def toolset(self) -> AbstractToolset[DepsT]:
-        """The model's tools, limited to the turn's plan and traced."""
+    def toolset(
+        self, inner: Callable[[AbstractToolset[DepsT]], AbstractToolset[DepsT]] | None = None
+    ) -> AbstractToolset[DepsT]:
+        """The model's tools, limited to the turn's plan and traced; `inner` wraps them inside the tracing."""
 
         def allowed(ctx: RunContext[DepsT], tool_def: ToolDefinition) -> bool:
             plan = ctx.deps.plan
             return plan is None or tool_def.name in plan.tools
 
-        return _TracingToolset(self._toolset.filtered(allowed))
+        tools = self._toolset.filtered(allowed)
+        return _TracingToolset(inner(tools) if inner else tools)

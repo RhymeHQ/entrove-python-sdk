@@ -1,0 +1,95 @@
+# Words often written capitalised in support text that aren't names on their own: function words and sentence
+# starters, greetings and sign-offs, months and days, labels, and everyday support, payment and household nouns, in
+# the languages the SDK sees. Matched case- and accent-folded. A given name that is also here ("Grace", "June", "Will")
+# counts as a name only with more evidence, such as a surname after it.
+# English
+a about above after again against all also although am an and another any anyone anything are as at back be because
+been before being below best between both but by can cannot could did do does doing done down during each either else
+even ever every everyone everything few for from further get gets getting go going got had has have having he her here
+hers herself him himself his how however i if in into is it its itself just last least less let like many may maybe me
+might more most much must my myself never new next no nor not nothing now of off often old on once one only or other
+our ours ourselves out over own perhaps please same she should since so some someone something soon still such than
+that the their theirs them themselves then there these they this those though through thus to today tomorrow too
+under until up upon us very was we well were what whatever when where whether which while who whom whose why will with
+within without would yes yet yesterday you your yours yourself yourselves unfortunately fortunately actually also
+additionally anyway apparently basically again already finally hopefully meanwhile otherwise regardless sadly
+thankfully attached attachment see note notes update updated urgent important reminder ps fyi asap btw re fw fwd
+guys mate mates sirs folks lads ladies gents hi hello hey dear greetings thanks thank cheers regards kind warm best sincerely faithfully truly yours wishes many
+morning afternoon evening night sorry ok okay sure great good nice happy lovely welcome congratulations
+monday tuesday wednesday thursday friday saturday sunday january february march april may june july august september
+october november december jan feb mar apr jun jul aug sep sept oct nov dec mon tue tues wed thu thur thurs fri sat sun
+am pm utc gmt cet cest bst est edt pst pdt eet eest wet west ist jst aest cst cdt mst mdt msk hkt sgt aedt nzst
+customer customers client clients agent agents support service services team staff manager supervisor admin
+administrator system bot assistant user users visitor guest member operator moderator requester recipient sender
+cardholder holder owner buyer seller merchant partner partners vendor issuer issuers bank account accounts
+subject status priority type category channel source tags tag group date time created updated assigned assignee
+ticket tickets order orders request requests case cases issue issues problem problems question questions reply replies
+email mail message messages phone mobile tel telephone fax address street road avenue lane city town country postcode
+zip code codes pin number numbers id name names first last full surname username password login profile details info
+information amount balance total price cost fee fees refund refunds payment payments payout payouts transfer transfers
+invoice invoices receipt receipts transaction transactions purchase purchases card cards gift gifts voucher vouchers
+coupon coupons credit debit wallet link links product products item items brand brands store stores shop shops
+online website site app application portal page help centre center faq faqs article articles guide policy terms
+conditions privacy security fraud error errors warning failed failure success successful pending active inactive
+expired expiry expires valid invalid declined approved cancelled canceled blocked locked closed open resolved solved
+new old internal external public private side conversation thread forwarded original quoted reference ref regarding
+station airport hotel hospital university college school church bridge square gardens house tower market mall
+plaza delivery shipping shipment tracking return returns exchange replacement redeem redeemed redemption activation
+activate activated balance birthday christmas easter holiday holidays weekend week month year day today
+mr mrs ms miss mx dr prof sir madam madame monsieur herr frau hr fr fru mme mlle sr sra srta dhr mevr pan pani st
+attn cc bcc to from date sent via on behalf
+uk us usa eu gb dk de fr es nl pl se no fi it ie at ch be
+english danish german french spanish dutch polish swedish norwegian european british american
+visa mastercard amex maestro paypal iban bic swift sepa vat gdpr ssn sku pdf url api faq ceo cto vip
+# Danish, Swedish, Norwegian
+og i jeg du han hun vi de det den der er var har have til fra med for på af som at ikke men eller hvis når så nu
+min mit mine din dit dine sin sit sine vores jeres deres hans hendes også kun meget mange tak hej kære venlig venlige
+hilsen hilsner mvh vh med venligste godmorgen goddag hejsa ja nej undskyld desværre venligst kunde kunder kort kortet
+gavekort beløb konto kontonummer adresse navn efternavn fornavn telefon mobil postnummer by dato fødselsdato
+kortnummer ordre bestilling refusion betaling problem fejl kode koden linket link søster bror mor far datter søn mand kone kæreste
+kollega jer jeres igen alle allesammen hvad hvor hvem hvorfor hvordan hilsen bedste god dag aften morgen
+och jag är inte vi ni hej tack hälsningar vänliga mvh med vänlig hälsning
+# German
+der die das den dem des ein eine einen einem einer eines und oder aber auch nicht ist sind war waren hat haben habe
+ich du er sie es wir ihr mein meine meinen meinem meiner dein deine sein seine ihre ihren ihrem unser unsere euer
+mit von zu zum zur im in an am auf aus bei nach vor für über unter um bis seit durch gegen ohne bitte danke vielen
+dank hallo liebe lieber sehr geehrte geehrter geehrten damen herren guten tag morgen abend grüße grüßen gruß freundlichen
+freundliche beste viele herzliche lg mfg vg ja nein leider gerne heute gestern morgen jetzt noch schon wieder hier
+dort wenn weil dass ob wie was wer wo warum karte kartennummer gutschein geschenkkarte betrag konto kontoinhaber
+kontonummer bankverbindung überweisung adresse anschrift straße name vorname nachname telefon handy geburtsdatum
+kartennummer bestellung rückerstattung zahlung auszahlung problem fehler code link nummer kunde kundin kundenservice kundendienst
+bruder schwester mutter vater tochter sohn mann frau freund freundin kollege kollegin partner partnerin ehemann
+ehefrau familie buchhaltung abteilung firma unternehmen grüß antwort frage anfrage hilfe zusammen alle allerseits
+ihnen sie ihr euch uns mich mir dich dir sich steuer steuernummer rechnung quittung
+# Dutch
+de het een en of maar ook niet is zijn was waren heeft hebben ik jij je hij zij ze wij we jullie mijn mijn mijne
+jouw zijn haar ons onze hun van voor met op in aan uit bij naar over onder door tot sinds zonder om dat die dit deze
+wat wie waar waarom hoe als omdat dan nog al wel geen graag alstublieft bedankt dank hallo hoi beste geachte goedemorgen
+goedemiddag groet groeten groetjes vriendelijke hartelijke mvg met gr ja nee helaas vandaag gisteren morgen nu kaart
+kaartnummer cadeaukaart tegoedbon bedrag rekening rekeningnummer adres naam voornaam achternaam telefoon geboortedatum
+bestelling terugbetaling betaling probleem fout code link nummer klant klanten klantenservice zus broer moeder vader
+dochter zoon man vrouw vriend vriendin collega allemaal iedereen mevrouw meneer
+# French
+le la les un une des du de et ou mais aussi ne pas est sont était ont ai as avons avez je tu il elle nous vous ils
+elles mon ma mes ton ta tes son sa ses notre nos votre vos leur leurs ce cette ces qui que quoi où quand comment
+pourquoi dans sur sous avec sans pour par chez entre vers depuis avant après bonjour bonsoir salut cher chère chers
+merci cordialement bien vous sincères salutations amitiés bonne journée soirée oui non désolé malheureusement
+aujourd'hui hier demain maintenant carte numéro cadeau montant compte adresse nom prénom téléphone portable date
+naissance commande remboursement paiement problème erreur code lien client cliente clients service sœur soeur frère
+mère père fille fils mari femme ami amie collègue madame monsieur mesdames messieurs mademoiselle tous toutes
+titulaire
+# Spanish
+el la los las un una unos unas y o pero también no es son era fue ha han he hemos yo tú él ella nosotros vosotros
+ellos ellas usted ustedes mi mis tu tus su sus nuestro nuestra vuestro de del en con sin para por sobre entre desde
+hasta que qué quien quién donde dónde cuando cuándo como cómo porque hola buenos buenas días tardes noches gracias
+saludos atentamente cordialmente un abrazo sí lo siento desafortunadamente hoy ayer mañana ahora tarjeta número
+regalo importe cuenta dirección nombre apellido apellidos teléfono móvil fecha nacimiento pedido reembolso pago
+problema error código enlace cliente clientes servicio hermana hermano madre padre hija hijo marido esposo esposa
+mujer amigo amiga compañero compañera señor señora señorita todos todas titular estimado estimada querido querida
+# Polish
+i w we z ze na do od o u za po przez dla bez przy nad pod jest są był była było ja ty on ona my wy oni one mój moja
+moje twój twoja jego jej nasz nasza wasz ich to ten ta te co kto gdzie kiedy jak dlaczego że ale lub albo czy nie
+tak dzień dobry cześć witam witaj szanowny szanowna szanowni państwo pozdrawiam pozdrowienia serdecznie dziękuję
+dzięki z poważaniem przepraszam niestety dzisiaj dziś wczoraj jutro teraz karta numer kod prezent kwota konto adres
+imię nazwisko telefon data urodzenia zamówienie zwrot płatność problem błąd link klient klientka siostra brat matka
+mama ojciec tata córka syn mąż żona przyjaciel przyjaciółka kolega koleżanka pan pani panie wszyscy

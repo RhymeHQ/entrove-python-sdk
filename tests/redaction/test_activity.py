@@ -4,14 +4,16 @@ from __future__ import annotations
 
 import logging
 import time
+from pathlib import Path
 from typing import Any
 
 import pytest
 
 from entrove import Activity, ActivityRequest, EntroveError, ModelUsage, Reference, StepRef, ToolCall, WorkflowRef
-from entrove.redaction import RedactionRefused, redact_activity
+from entrove.redaction import RedactionRefused, RedactionSpec, redact_activity
 
 EMAIL = "jane.doe@example.com"
+SPEC = RedactionSpec.load(Path(__file__).parents[2] / "examples/redaction/agentic_cs.json")
 
 
 def _activity(**fields: Any) -> Activity:
@@ -75,16 +77,21 @@ def test_cuts_to_the_server_limit(field, text, expected):
         assert getattr(redact_activity(_activity(**{field: text})), field) == expected
 
 
-@pytest.mark.parametrize("unit", ["AB1-", "code ", "a.", "1-"])
-def test_a_field_at_its_limit_redacts_quickly(unit):
+@pytest.mark.parametrize("unit", ["AB1-", "code ", "a.", "1-", "Hi Jo ", "pin 1", "pin?\n> ", "hi" + " " * 3998])
+@pytest.mark.parametrize("spec", [None, SPEC])
+def test_a_field_at_its_limit_redacts_quickly(unit, spec):
     # Inputs that once took seconds: every pattern does bounded work at each position, and a field is cut to its
-    # limit plus a little before it is redacted, so a longer one costs no more.
+    # limit plus a little before it is redacted, so a longer one costs no more. A spec's compiled masks are bounded too.
     activity = _activity(output=unit * 2000, input_text=(unit * 1000)[:4000])
 
-    start = time.perf_counter()
-    redact_activity(activity)
+    # Best of three under a cap well above a normal run (tens of ms), so a slow CI runner passes but seconds don't.
+    timings = []
+    for _ in range(3):
+        start = time.perf_counter()
+        redact_activity(activity, spec=spec, known={"name": ["Jo Hi"]} if spec else None)
+        timings.append(time.perf_counter() - start)
 
-    assert time.perf_counter() - start < 0.1
+    assert min(timings) < 0.5
 
 
 @pytest.mark.parametrize(
@@ -188,7 +195,12 @@ def test_an_id_with_pii_is_refused_without_its_value(caplog, fields, field):
             tools=[ToolCall(name="get_order"), ToolCall(name="zendesk:tickets/update")],
         ),
         # Digits alone are a ticket or order id, even when Luhn-valid or shaped like a NIR.
-        *(_activity(request=ActivityRequest(source="zendesk", id=i)) for i in ["4111111111111111", "185057800608491"]),
+        # And a personnummer-shaped one; the generic layer's names don't reach keys ("Hello World").
+        *(
+            _activity(request=ActivityRequest(source="zendesk", id=i))
+            for i in ["4111111111111111", "185057800608491", "198112180008"]
+        ),
+        Activity(external_id="t-1", status="done", intent="Hello World"),
         # `[code]` is masked in text, but it isn't an id kind: an id shaped like a gift card code is sent as given.
         Activity(external_id="GCSYN-7Q4F-9K2M-X3PL", status="done"),
         # A UUID is never refused, though one in 1,500 or so holds a phone-shaped run of digits.
@@ -198,7 +210,9 @@ def test_an_id_with_pii_is_refused_without_its_value(caplog, fields, field):
             workflow=WorkflowRef(id="05102333-898e-4e2f-9cc2-a59b72cec3bd"),
         ),
     ],
-    ids=["typical", "luhn-valid", "nir-shaped", "code-shaped", "uuid"],
+    ids=["typical", "luhn-valid", "nir-shaped", "personnummer-shaped", "name-like-key", "code-shaped", "uuid"],
 )
-def test_ids_without_pii_pass_unchanged(activity):
-    assert redact_activity(activity).to_api() == activity.to_api()
+# With a client's spec, empty here, the generic layer's names and shapes still don't refuse an id or key.
+@pytest.mark.parametrize("spec", [None, RedactionSpec.from_dict({"version": 1})], ids=["no-spec", "empty-spec"])
+def test_ids_without_pii_pass_unchanged(activity, spec):
+    assert redact_activity(activity, spec=spec).to_api() == activity.to_api()

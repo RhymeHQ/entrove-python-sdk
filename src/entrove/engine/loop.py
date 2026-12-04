@@ -1,6 +1,7 @@
 """The agentic loop: a Pydantic AI agent that follows one execution plan using a profile's tools and final-action checks."""
 
 from collections.abc import Callable
+from functools import partial
 from typing import Any
 
 from pydantic import BaseModel
@@ -20,8 +21,10 @@ from pydantic_ai import exceptions as _pai_exceptions
 from pydantic_ai.models import Model
 from pydantic_ai.usage import RequestUsage
 
+from ..redaction import Vault
 from ..types import ModelUsage
 from ._traced_model import model_name as _model_name
+from ._vault import DecodingToolset, decoded_args, vault_model
 from .plan import ExecutionPlan
 from .profile import AgentProfile, Check
 from .registry import EngineDeps, Refusal, _Traced, step_reached, turn_trace
@@ -84,11 +87,13 @@ async def run_plan[DepsT: EngineDeps](
     *,
     profile: AgentProfile[DepsT],
     model: Model,
+    vault: Vault | None = None,
 ) -> BaseModel:
     """Run the agent under `plan` until a proposed final action passes the final-action checks or the run can't end.
 
     Return the final action. Vetoes go in `vetoes`, and the usage, one entry per model that served a request, in
-    `usage`, also when the run raises.
+    `usage`, also when the run raises. With a `vault`, the model gets dummies for PII, and tools and the final
+    action's checks get the real values back.
     """
     assert plan.workflow is not None
     final_actions = profile.registry.final_actions
@@ -97,7 +102,7 @@ async def run_plan[DepsT: EngineDeps](
         deps_type=type(deps),
         output_type=[ToolOutput(final_actions[n], name=n) for n in plan.terminal],
         instructions=plan.workflow.prompt,
-        toolsets=[profile.registry.toolset()],
+        toolsets=[profile.registry.toolset(partial(DecodingToolset, vault=vault) if vault else None)],
         retries={"output": OUTPUT_RETRIES},
         # Once a final action passes, nothing else the model asked for in that response runs.
         end_strategy="early",
@@ -109,6 +114,8 @@ async def run_plan[DepsT: EngineDeps](
 
     @agent.output_validator
     async def validate(ctx: RunContext[DepsT], output: BaseModel) -> BaseModel:
+        if vault is not None:
+            output = decoded_args(vault, output)  # a Refusal here is retried as a check's veto is
         codes: list[str] = []
         failed = await run_final_action_checks(profile, ctx, plan, output, codes)
         if failed:
@@ -125,6 +132,8 @@ async def run_plan[DepsT: EngineDeps](
     def last_codes() -> str:
         return ",".join(dict.fromkeys(c.code or "" for c in list(rejected.values())[-1]))
 
+    if vault is not None:
+        model = vault_model(model, vault)
     clock = turn_trace(deps)
     with capture_run_messages() as messages:
         clock.messages = messages  # for the step summary, also of a turn that fails
