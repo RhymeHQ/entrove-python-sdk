@@ -11,11 +11,12 @@ is also a word counts only with a surname after it. A spec's `vocabulary` (brand
 from __future__ import annotations
 
 import re
+from bisect import bisect_right
 from collections.abc import Callable, Iterable
 from functools import cache, lru_cache
 from importlib.resources import files
 
-from ._heuristics import outside, outside_placeholders
+from ._heuristics import outside_placeholders
 from ._known import fold, name_finder
 
 type _Span = tuple[int, int]
@@ -24,7 +25,8 @@ type Find = Callable[[str], list[_Span]]
 _NAME_WORD = r"[^\W\d_](?:[^\W\d_]|['’-](?=[^\W\d_])){0,39}"
 _WORD = re.compile(_NAME_WORD)
 _PARTICLES = frozenset("van von der den de del della di da du la le ter ten bin al el".split())
-_GAP = r"[ \t]{1,3}"
+_GAP = re.compile(r"[ \t]{1,3}")
+_CLOCK = re.compile(r"\d{1,2}[:.h]\d{2}")
 _LAST_WORD = re.compile(rf"{_NAME_WORD}[ \t]{{1,3}}$")
 
 
@@ -66,23 +68,29 @@ def _whole(text: str, start: int, end: int) -> bool:
 
 
 def _capitalised(word: str) -> bool:
-    # "Jane", "McAllister", "O'Brien", "Jae-won"; not "AM", "CET" or "ID", which are all capitals.
-    return word[0].isupper() and (len(word) > 4 or not word.isupper())
+    # "Jane", "McAllister", "O'Brien", "Jae-won", "DOE"; "AM", "CET" and "ID" are stop words.
+    return word[0].isupper()
 
 
 class NameRules:
-    """The name passes for one spec: its cues (for lowercase names after them), not_names and vocabulary."""
+    """The name passes for one spec: its not_names and vocabulary. `never` are words that are never part of a name,
+    even after a title or a name word already taken ("Hi", "Thanks", "Can"); the wider stop list ("Price", "Bank",
+    "Mann") is applied only where nothing else says a name is there."""
 
-    def __init__(self, cues: Iterable[str], not_names: frozenset[str], vocabulary: Iterable[str]) -> None:
+    def __init__(
+        self, not_names: frozenset[str], vocabulary: Iterable[str], never: frozenset[str] = frozenset()
+    ) -> None:
         phrases = {" ".join(_folded(v).split()) for v in vocabulary}
         self._vocabulary = name_finder(phrases, parts=False) if phrases else None
         self._last: tuple[str | None, list[_Span]] = (None, [])
         # A one-word brand ("Pandora") is never a name word; a word of a longer one ("Jack" of "Jack & Jones") may be.
-        self.stop = stop_words() | {_folded(n) for n in not_names} | {p for p in phrases if " " not in p}
+        brands = {p for p in phrases if " " not in p}
+        self.stop = stop_words() | {_folded(n) for n in not_names} | brands
+        self._never = {_folded(n) for n in never | not_names} | brands
         self._given = given_names()
         self._wordlike = word_names() | self.stop
-        signoffs = sorted({*_SIGN_OFFS, *(c.casefold() for c in cues)}, key=lambda c: (-len(c), c))
-        alternation = "|".join(r"\s{1,4}".join(map(re.escape, c.split())) for c in signoffs if c[-1].isalpha())
+        signoffs = sorted(_SIGN_OFFS, key=lambda c: (-len(c), c))
+        alternation = "|".join(r"\s{1,4}".join(map(re.escape, c.split())) for c in signoffs)
         self._lowercase_after = re.compile(
             rf"(?<![^\W_])(?i:{alternation})(?![^\W_])[ \t]{{0,8}}[,.!]?[ \t]{{0,8}}(?:\r?\n[ \t]{{0,8}})?"
             rf"([^\W\d_][^\W\d_'’-]{{1,39}}(?:[ \t]{{1,3}}[^\W\d_][^\W\d_'’-]{{1,39}})?)[ \t]{{0,8}}[,.!]?[ \t]{{0,8}}"
@@ -91,9 +99,12 @@ class NameRules:
 
     # --- word tests ---
 
-    def surname(self, text: str, w: re.Match[str]) -> bool:
-        """A capitalised whole word that may follow a given name: not a stop word ("Bruder", "Mvg", "Team")."""
-        return _capitalised(w[0]) and _whole(text, *w.span()) and _bare(w[0]) not in self.stop
+    def surname(self, text: str, w: re.Match[str], *, strict: bool = True) -> bool:
+        """A capitalised whole word that may be part of a name. `strict`, not a stop word ("Bruder", "Mvg", "Team");
+        otherwise, after a title or an attribution, only not a word in `never` ("Ms Holder", "Dr Price")."""
+        stop = self.stop if strict else self._never
+        word = w[0]
+        return len(word) > 1 and _capitalised(word) and _whole(text, *w.span()) and _bare(word) not in stop
 
     def given(self, word: str, *, alone: bool) -> bool:
         """A given name; `alone`, one that isn't also an everyday word ("Will", "Grace"), so needs no surname."""
@@ -102,18 +113,18 @@ class NameRules:
             return False
         return not alone or bare not in self._wordlike
 
-    def _name_run(self, text: str, start: int, limit: int) -> int:
+    def _name_run(self, text: str, start: int, limit: int, *, strict: bool = True) -> int:
         """The end of up to `limit` surname-like words from `start`, on one line, or -1. A lowercase particle ("van",
         "de") is taken only before such a word; a possessive `'s` ends the run and stays outside it."""
         end, taken, at = -1, 0, start
         while taken < limit and (w := _WORD.match(text, at)):
-            gap = re.match(_GAP, text[w.end() :])
+            gap = _GAP.match(text, w.end())
             if w[0] in _PARTICLES:  # lowercase only: "De" is a word or a name
                 if gap is None:
                     break
-                at = w.end() + gap.end()
+                at = gap.end()
                 continue
-            if not self.surname(text, w):
+            if not self.surname(text, w, strict=strict):
                 break
             end, taken = w.end(), taken + 1
             if re.search(r"['’]s$", w[0]):
@@ -121,21 +132,31 @@ class NameRules:
                 break
             if gap is None:
                 break
-            at = w.end() + gap.end()
+            at = gap.end()
         return end
 
     # --- passes ---
 
-    def passes(self) -> list[tuple[str, Find]]:
-        finds = [self._chat, self._attribution, self._titled, self._initials, self._given_names, self._lowercase]
-        return [("name", self.protect(f)) for f in finds]
+    def passes(self, cues: Find | None = None) -> list[tuple[str, Find]]:
+        """The passes, with a spec's `cues` before the given-name pass, so "Hi Jane Price" is the cue's whole."""
+        finds = [self._chat, self._attribution, self._titled, self._initials, cues, self._given_names, self._lowercase]
+        return [("name", self.protect(f)) for f in finds if f is not None]
 
     def protect(self, find: Find) -> Find:
-        """`find`, without what touches a placeholder or a vocabulary phrase."""
+        """`find`, without what touches a placeholder or lies within a vocabulary phrase: "Ted Baker" alone is a
+        brand, but "Zara Ahmed" and "Maria Costa" are names that hold one."""
 
         def protected(text: str) -> list[_Span]:
             found = outside_placeholders(text, find(text))
-            return outside(text, found, self._vocabulary_spans(text)) if found else found
+            if not found or not (vocabulary := self._vocabulary_spans(text)):
+                return found
+            starts = [s for s, _ in vocabulary]
+            kept = []
+            for start, end in found:
+                i = bisect_right(starts, start) - 1
+                if not (i >= 0 and vocabulary[i][1] >= end):
+                    kept.append((start, end))
+            return kept
 
         return protected
 
@@ -158,8 +179,9 @@ class NameRules:
             if not (_capitalised(w[0]) and _whole(text, *w.span())):
                 continue
             word = re.sub(r"['’]s$", "", w[0])
-            if word == w[0] and word[-1] in "s'" and not self.given(word, alone=False):
-                word = word[:-1]  # a genitive "s" or "'" after a name not ending in s: "Priyas", "Joris'"
+            mid_sentence = re.search(r"[^\W\d_,][ \t]{1,3}$|,[ \t]{1,3}$", text[max(0, w.start() - 4) : w.start()])
+            if word == w[0] and word[-1] in "s'" and not self.given(word, alone=False) and mid_sentence:
+                word = word[:-1]  # a genitive "s" or "'" mid-sentence: "eigentlich Priyas Bruder"; not "Jeans were"
             if not self.given(word, alone=False):
                 continue
             end = w.start() + len(word)
@@ -167,28 +189,31 @@ class NameRules:
                 if self.given(word, alone=True):
                     spans.append((w.start(), end))
                 continue
-            gap = re.match(_GAP, text[end:])
-            surname = self._name_run(text, end + gap.end(), 3) if gap else -1
+            gap = _GAP.match(text, end)
+            surname = self._name_run(text, gap.end(), 3) if gap else -1
             if surname < 0 and not self.given(word, alone=True):
                 continue
             spans.append((w.start(), max(end, surname)))
             at = max(end, surname)
         return spans
 
+    # Titles as they are written: "MS Teams", "HR Department" and "DR Congo" aren't titles.
     _TITLES = re.compile(
-        r"(?<![^\W_])(?:mr|mrs|ms|miss|mx|dr|prof|herr|frau|hr|fru|monsieur|madame|mademoiselle|mme|mlle|m\.|sr|sra|"
-        r"srta|señor|señora|señorita|don|doña|dhr|mevr|mevrouw|meneer|pan|pani|pana|panią|panu|panem|sig|sig\.ra)"
-        r"(?:\.|(?![^\W_]))[ \t]{1,3}",
-        re.IGNORECASE,
+        r"(?<![^\W_])(?P<title>Mr|Mrs|Ms|Miss|Mx|Dr|Prof|Herr|Frau|Hr|Fru|Monsieur|Madame|Mademoiselle|Mme|Mlle|M\.|"
+        r"Sr|Sra|Srta|Señor|Señora|Señorita|Don|Doña|Dhr|Mevr|Mevrouw|Meneer|Pan|Pani|Pana|Panią|Panu|Panem|Sig)"
+        r"(?:\.|(?![^\W_]))[ \t]{1,3}"
     )
+    _WEAK_TITLES = frozenset({"Sr", "Don", "Pan"})  # also "senior" and words: only before a given name
 
     def _titled(self, text: str) -> list[_Span]:
-        """The name after a title: "Herr Abubakar", "Mme Moreau", "Mr. van der Berg" (the title stays)."""
+        """The name after a title: "Herr Abubakar", "Ms Holder", "Mr. van der Berg" (the title stays)."""
         spans: list[_Span] = []
         for m in self._TITLES.finditer(text):
-            if not text[m.start()].isupper():
-                continue  # "pan" and "don" are words too
-            end = self._name_run(text, m.end(), 3)
+            if m["title"] in self._WEAK_TITLES:
+                first = _WORD.match(text, m.end())
+                if first is None or not self.given(first[0], alone=False):
+                    continue
+            end = self._name_run(text, m.end(), 3, strict=False)
             if end > 0:
                 spans.append((m.end(), end))
         return spans
@@ -199,7 +224,7 @@ class NameRules:
         """Initials and a surname: "J. Ashworth", "A.B. Mensah"."""
         spans: list[_Span] = []
         for m in self._INITIALS.finditer(text):
-            before = _LAST_WORD.search(text, 0, m.start())
+            before = _LAST_WORD.search(text, max(0, m.start() - 48), m.start())
             if before and _capitalised(before[0]) and not self.given(before[0], alone=False):
                 continue  # a town's district ("Aarhus C."), a street, a brand
             end = self._name_run(text, m.end(), 2)
@@ -208,8 +233,9 @@ class NameRules:
         return spans
 
     _CHAT = re.compile(
-        # A timestamp of a word or two with a digit ("14:02", "[2025-12-03 14:02]", "14:02 CET"), or a role of up to
-        # three words and a bracket ("Visitor (", "Internal note ("); then the speaker and ":".
+        # A timestamp of a word or two with a clock time ("14:02", "[2025-12-03 14:02]", "14:02 CET"), or a role of up
+        # to three words and a bracket ("Visitor (", "Internal note ("); then the speaker and ":". A stamp without a
+        # clock time ("1.", "£25", "2024-01-05") counts as none.
         rf"^[ \t]{{0,8}}(?P<stamp>(?:[\[(]?(?=[^\s\[\]()]{{0,29}}\d)[^\s\[\]()]{{1,30}}[\])]?[ \t]{{1,3}}){{1,3}}"
         rf"(?:[A-Z]{{2,5}}[ \t]{{1,3}})?)?"
         rf"(?P<role>(?:[^\W\d_]{{2,20}}[ \t]{{1,3}}){{0,2}}[^\W\d_]{{2,20}}[ \t]{{0,3}}\()?"
@@ -230,7 +256,7 @@ class NameRules:
                 role = True
             if not words or any(_bare(w[0]) in self.stop for w in words if w[0] not in _PARTICLES):
                 continue
-            if m["stamp"] or m["role"]:
+            if (m["stamp"] and _CLOCK.search(m["stamp"])) or m["role"]:
                 if all(w[0].islower() for w in words) and len(words) > 2:
                     continue
             elif role:
@@ -259,19 +285,19 @@ class NameRules:
             for w in reversed(words):
                 if w[0].casefold() in _PARTICLES and start >= 0:
                     continue
-                if not self.surname(text, w):
+                if not self.surname(text, w, strict=False):
                     break
                 start = w.start()
             if start >= 0:
                 spans.append((start, m.end(1)))
         for m in self._AFTER_WROTE.finditer(text):
-            end = self._name_run(text, m.start(1), 4)
+            end = self._name_run(text, m.start(1), 4, strict=False)
             if end > 0:
                 spans.append((m.start(1), end))
         return spans
 
     def _lowercase(self, text: str) -> list[_Span]:
-        """A lowercase name ending its line after a sign-off: "Cheers, ayşe", "Mvh. wei", "LG sunny"."""
+        """A lowercase name ending its line after a sign-off or greeting: "Cheers, ayşe", "Mvh. wei", "hi sam,"."""
         spans: list[_Span] = []
         for m in self._lowercase_after.finditer(text):
             words = list(_WORD.finditer(text, *m.span(1)))
@@ -284,16 +310,26 @@ class NameRules:
     # --- from emails, and everywhere ---
 
     def propagate(self, names: Iterable[str], emails: Iterable[str]) -> Find | None:
-        """Each name already found, and each name in an email address's local part, wherever else it appears."""
-        values = {v for v in (self._clean(n) for n in names) if v}
-        weak: set[str] = set()  # from emails: matched capitalised only, unless a given name
+        """Each name already found, and each name in an email address's local part, wherever else it appears. A name
+        of two words or with a given name in it is found in any case; one other word, only capitalised, so a word
+        wrongly taken once ("Restart:") isn't masked everywhere."""
+        strong: set[str] = set()
+        weak: set[str] = set()  # matched capitalised only
+        for value in filter(None, (self._clean(n) for n in names)):
+            words = value.split()
+            (strong if len(words) > 1 or any(w in self._given for w in words) else weak).add(value)
         for email in emails:
-            for part in _local_parts(email.split("@")[0]):
-                if part not in self.stop and part not in _ROLES:
-                    (values if part in self._given and part not in self._wordlike else weak).add(part)
-        if not values and not weak:
+            parts = _local_parts(email.split("@")[0])
+            for part in parts:
+                if part in self.stop or part in _ROLES:
+                    continue
+                if part in self._given and part not in self._wordlike:
+                    strong.add(part)
+                elif len(parts) > 1:  # "jane.doe": "doe" too, capitalised
+                    weak.add(part)
+        if not strong and not weak:
             return None
-        return self.protect(name_finder(values | weak, capital_only=self._wordlike | (weak - values)))
+        return self.protect(name_finder(strong | weak, capital_only=self._wordlike | (weak - strong)))
 
     def _clean(self, name: str) -> str:
         """A found name's words, without titles, initials, stop words and vocabulary."""
@@ -303,11 +339,8 @@ class NameRules:
 
 
 def _local_parts(local: str) -> list[str]:
-    """Name-like parts of an email's local part: "jane.doe85" gives "jane" and "doe"; "jdoe" gives "doe"."""
-    parts = [_folded(p) for p in re.split(r"[._+\-\d]+", local) if len(p) >= 3 and p.isalpha()]
-    if len(parts) == 1 and parts[0] == _folded(local) and parts[0] not in given_names() and len(parts[0]) >= 5:
-        parts.append(parts[0][1:])  # "jdoe", "wsmit": an initial and a surname, perhaps
-    return parts
+    """Name-like parts of an email's local part: "jane.doe85" gives "jane" and "doe"."""
+    return [_folded(p) for p in re.split(r"[._+\-\d]+", local) if len(p) >= 3 and p.isalpha()]
 
 
 # Words naming a chat speaker's role before the name: "Agent Sam: hi".
@@ -325,8 +358,19 @@ _ROLES = frozenset(
     """.split()
 )
 
-# Sign-offs a lowercase name may end the line after, in the languages the SDK sees; a spec's cues are added to them.
+# Sign-offs and greetings a lowercase name may end the line after ("Cheers, ayşe", "hi sam,"), in the languages the
+# SDK sees. Not a spec's other cues: "this is" is followed by plain words.
 _SIGN_OFFS = (
+    "hi",
+    "hey",
+    "hello",
+    "dear",
+    "hej",
+    "hallo",
+    "hola",
+    "hoi",
+    "cześć",
+    "tak",
     "thanks",
     "thank you",
     "many thanks",

@@ -166,6 +166,16 @@ def test_known_values(known, text, expected):
             "Hi Priya,\nis priya's card ok? mail jens.berg@x.example, Berg",
             "Hi [name],\nis [name]'s card ok? mail [email], [name]",
         ),
+        # A name holding a brand or a stop word is still whole after a cue; a signature line may go on.
+        (
+            "Hi Zara Ahmed, Dear Ms Holder\nRegards,\nJane Price, Finance",
+            "Hi [name], Dear Ms [name]\nRegards,\n[name], Finance",
+        ),
+        # Not names: numbered steps, all-capital acronyms, a word after "this is", a one-part email local part.
+        (
+            "1. Restart: now\nMS Teams. this is ridiculous\nbookings@x.example Bookings",
+            "1. Restart: now\nMS Teams. this is ridiculous\n[email] Bookings",
+        ),
         # Not names: a brand in the vocabulary, labels, a new paragraph after a greeting, a town district.
         ("Ted Baker card. Date of birth: x\nHej,\n\nDet er Min sag. 8000 Aarhus C. Udbetalingen", None),
     ],

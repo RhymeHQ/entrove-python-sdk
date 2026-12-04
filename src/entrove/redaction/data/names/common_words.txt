@@ -18,7 +18,7 @@ hi hello hey dear greetings thanks thank cheers regards kind warm best sincerely
 morning afternoon evening night sorry ok okay sure great good nice happy lovely welcome congratulations
 monday tuesday wednesday thursday friday saturday sunday january february march april may june july august september
 october november december jan feb mar apr jun jul aug sep sept oct nov dec mon tue tues wed thu thur thurs fri sat sun
-am pm utc gmt cet cest bst est edt pst pdt eet eest wet west ist jst aest
+am pm utc gmt cet cest bst est edt pst pdt eet eest wet west ist jst aest cst cdt mst mdt msk hkt sgt aedt nzst
 customer customers client clients agent agents support service services team staff manager supervisor admin
 administrator system bot assistant user users visitor guest member operator moderator requester recipient sender
 cardholder holder owner buyer seller merchant partner partners vendor issuer issuers bank account accounts
@@ -33,7 +33,8 @@ online website site app application portal page help centre center faq faqs arti
 conditions privacy security fraud error errors warning failed failure success successful pending active inactive
 expired expiry expires valid invalid declined approved cancelled canceled blocked locked closed open resolved solved
 new old internal external public private side conversation thread forwarded original quoted reference ref regarding
-delivery shipping shipment tracking return returns exchange replacement redeem redeemed redemption activation
+station airport hotel hospital university college school church bridge square gardens house tower market mall
+plaza delivery shipping shipment tracking return returns exchange replacement redeem redeemed redemption activation
 activate activated balance birthday christmas easter holiday holidays weekend week month year day today
 mr mrs ms miss mx dr prof sir madam madame monsieur herr frau hr fr fru mme mlle sr sra srta dhr mevr pan pani st
 attn cc bcc to from date sent via on behalf
@@ -45,7 +46,7 @@ og i jeg du han hun vi de det den der er var har have til fra med for på af som
 min mit mine din dit dine sin sit sine vores jeres deres hans hendes også kun meget mange tak hej kære venlig venlige
 hilsen hilsner mvh vh med venligste godmorgen goddag hejsa ja nej undskyld desværre venligst kunde kunder kort kortet
 gavekort beløb konto kontonummer adresse navn efternavn fornavn telefon mobil postnummer by dato fødselsdato
-ordre bestilling refusion betaling problem fejl kode koden linket link søster bror mor far datter søn mand kone kæreste
+kortnummer ordre bestilling refusion betaling problem fejl kode koden linket link søster bror mor far datter søn mand kone kæreste
 kollega jer jeres igen alle allesammen hvad hvor hvem hvorfor hvordan hilsen bedste god dag aften morgen
 och jag är inte vi ni hej tack hälsningar vänliga mvh med vänlig hälsning
 # German
@@ -56,7 +57,7 @@ dank hallo liebe lieber sehr geehrte geehrter geehrten damen herren guten tag mo
 freundliche beste viele herzliche lg mfg vg ja nein leider gerne heute gestern morgen jetzt noch schon wieder hier
 dort wenn weil dass ob wie was wer wo warum karte kartennummer gutschein geschenkkarte betrag konto kontoinhaber
 kontonummer bankverbindung überweisung adresse anschrift straße name vorname nachname telefon handy geburtsdatum
-bestellung rückerstattung zahlung auszahlung problem fehler code link nummer kunde kundin kundenservice kundendienst
+kartennummer bestellung rückerstattung zahlung auszahlung problem fehler code link nummer kunde kundin kundenservice kundendienst
 bruder schwester mutter vater tochter sohn mann frau freund freundin kollege kollegin partner partnerin ehemann
 ehefrau familie buchhaltung abteilung firma unternehmen grüß antwort frage anfrage hilfe zusammen alle allerseits
 ihnen sie ihr euch uns mich mir dich dir sich steuer steuernummer rechnung quittung

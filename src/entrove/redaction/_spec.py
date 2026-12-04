@@ -89,7 +89,7 @@ _NOT_NEIGHBOURS = _NOT_NAMES | frozenset(
 )
 
 
-_LINE_END = re.compile(r"[ \t]*[,.!]?[ \t]*(?:\r?\n|$)")
+_PROSE_AFTER = re.compile(r"[ \t]{1,8}([^\W_])")
 
 
 def _not_a_name(lower: str) -> bool:
@@ -124,18 +124,23 @@ def _name_cues(cues: list[str], not_names: frozenset[str]) -> Find | None:
             start = end = pending = -1  # pending: where held words (particles, not_names) begin
             for w in word.finditer(text, m.start(1), m.end(1)):
                 lower = re.sub(r"['’]s$", "", w[0].casefold())
+                # The wide stop list only for the first word: "Hej,\n\nDet er" isn't a name, "Hi Jane Price" is.
+                stop = _not_a_name(lower) if start < 0 else lower in _NOT_NAMES
                 if (lower in _PARTICLES and not w[0][0].isupper()) or lower in not_names:
                     pending = w.start() if pending < 0 else pending
                     continue
                 # A later word that starts another cue ("Hello Anna From: Bob") ends this name; that cue is found next.
-                if not w[0][0].isupper() or _not_a_name(lower) or (start >= 0 and cue.match(text, w.start())):
+                if not w[0][0].isupper() or stop or (start >= 0 and cue.match(text, w.start())):
                     break
                 if start < 0:
                     start = pending if pending >= 0 else w.start()
                 end, pending = w.end(), -1
-            # On a line of its own after the cue ("Regards,\nJane"), a name is the whole line: "Hej,\n\nDet er" isn't.
-            if start >= 0 and "\n" in text[m.start() : start] and not _LINE_END.match(text, end):
-                start = -1
+            # On a line of its own after the cue ("Regards,\nJane, Finance"), a name isn't followed by prose or a
+            # number: "Hej,\n\nDet er" and "Hej,\n\nKortnummer 3723" aren't names.
+            if start >= 0 and "\n" in text[m.start() : start] and (prose := _PROSE_AFTER.match(text, end)):
+                start = -1 if prose[1].islower() or prose[1].isdigit() else start
+            if start >= 0 and end - start == 1 and text.startswith(".", end):
+                end += 1  # an initial: "Many thanks\nJ. [name]"
             if start >= 0:
                 for possessive in ("'s", "’s"):
                     if text.endswith(possessive, start, end) and end - start > 2:
@@ -155,22 +160,15 @@ _INITIALS_BEFORE = re.compile(r"(?<![^\W_.])(?:[A-Z]\.[ \t]?){1,2}(?=\[name\])")
 
 
 def _name_word(text: str, w: re.Match[str], not_names: frozenset[str]) -> bool:
-    """A whole capitalised word ("Jane", not the "AB" of "AB12345", nor "CET" or "AM") that isn't a stop word, a
-    word of `_names`' stop list ("Bruder", "Kontoinhaber", "Mvg") or one of `not_names`."""
+    """A whole capitalised word ("Jane", not the "AB" of "AB12345") that isn't a stop word, a word of `_names`' stop
+    list ("Bruder", "Kontoinhaber", "Mvg", "CET") or one of `not_names`."""
     lower = re.sub(r"['’]s$", "", w[0].casefold())
     whole = not text[w.end() : w.end() + 1].isalnum() and not text[max(w.start() - 1, 0) : w.start()].isalnum()
-    capitalised = w[0][0].isupper() and (len(w[0]) > 4 or not w[0].isupper())
     stop = _NOT_NEIGHBOURS | not_names | _PARTICLES
-    return whole and capitalised and lower not in stop and fold(lower)[0] not in stop_words()
+    return whole and w[0][0].isupper() and lower not in stop and fold(lower)[0] not in stop_words()
 
 
 _LAST_WORD = re.compile(rf"(?<![^\W\d_]){_NAME_WORD}$")
-
-
-def _given_before(text: str, w: re.Match[str], not_names: frozenset[str]) -> bool:
-    """A word before a `[name]` mask joins it only if it is a given name ("Ama [name]"), not just any capitalised word
-    ("Unfortunately [name]", "Kontoinhaber [name]")."""
-    return _name_word(text, w, not_names) and fold(w[0])[0] in given_names()
 
 
 def _word_before_is_name(text: str, at: int, not_names: frozenset[str]) -> bool:
@@ -184,8 +182,8 @@ def name_neighbours(not_names: frozenset[str]) -> Find:
     """Up to three capitalised name words next to a `[name]` mask, as the rest of that name: with only "Jane" known,
     "Kind regards, [name] Thompson" and "From: [name] Mensah" lose the surname too.
 
-    After the mask, words are taken up to the first that isn't one; possessive `'s` stays. Before it, only given names
-    are taken ("Ama [name]"), back to the first word that isn't one, but the first word of a sentence only when the name ends its line or is followed
+    After the mask, words are taken up to the first that isn't one; possessive `'s` stays. Before it, words are taken
+    back to the first that isn't one, but the first word of a sentence only when the name ends its line or is followed
     by a comma ("Ama [name],"), since a capitalised word there may just start the sentence ("Yesterday [name] wrote").
     Initials right before the mask ("S. [name]") join it too. A run of more than three name words is left whole, so
     redacting again changes nothing.
@@ -213,7 +211,7 @@ def name_neighbours(not_names: frozenset[str]) -> Find:
             words = list(_WORD.finditer(text, m.start(1), m.end(1)))
             start, taken = -1, 0
             for w in reversed(words):
-                if not _given_before(text, w, not_names):
+                if not _name_word(text, w, not_names):
                     break
                 start, taken = w.start(), taken + 1
             if start < 0 or (taken == 3 and _word_before_is_name(text, start, not_names)):
@@ -381,7 +379,7 @@ class RedactionSpec:
         self._keep = keep
         self._cues = cues
         self.not_names = not_names
-        self.names = names or NameRules((), not_names, ())
+        self.names = names or NameRules(not_names, (), _NOT_NEIGHBOURS)
 
     def __repr__(self) -> str:
         return f"RedactionSpec(shapes={[s.name for s in self._shapes]})"
@@ -446,7 +444,7 @@ class RedactionSpec:
         if any(len(v) > 100 or sum(c.isalnum() for c in v) < 2 for v in vocabulary):
             raise RedactionSpecError("vocabulary entries are at most 100 characters, each with two letters or digits")
         folded = frozenset(n.casefold() for n in not_names)
-        names = NameRules(cues, folded, vocabulary)
+        names = NameRules(folded, vocabulary, _NOT_NEIGHBOURS)
         spec = cls(shapes, keep, _name_cues(list(cues), folded), folded, names)
         spec._self_test()
         return spec
@@ -491,12 +489,11 @@ class RedactionSpec:
         return [s.find for s in self._shapes if not s.validated]
 
     def passes(self) -> list[tuple[str, Find]]:
-        """Every shape's pass, in the order given, then `_names`' passes and the name cues: they run after the
+        """Every shape's pass, in the order given, then `_names`' passes with the name cues: they run after the
         built-in rules. Validated shapes run here again, for what the early pass couldn't take (a value next to a card
         or IBAN not yet masked)."""
         passes = [(s.kind, s.find) for s in self._shapes]
-        cues = [("name", self.names.protect(self._cues))] if self._cues else []
-        return passes + self.names.passes() + cues
+        return passes + self.names.passes(self._cues)
 
     def keep_spans(self, text: str) -> list[_Span]:
         """Spans of `text` that no pass may mask: non-overlapping, longest first."""
