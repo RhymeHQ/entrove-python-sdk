@@ -187,8 +187,8 @@ What the numbers say:
 - **The spec's name cues fit dev, not test.** On dev they catch greetings (0.68), headers (0.66) and sign-offs (0.59).
   On test, whose names sit in chat speakers, `key=value` dumps, quote attributions and lowercase lines, they reach
   0.03. Test is the honest number for unseen ticket styles.
-- **Known values weaken the spec's name cues** (an engine interaction, to fix in `research/pii-spec`). When only the
-  first name is known, the known pass masks it first and the cue no longer takes the surname: "Kind regards,\n[name]
+- **Known values weaken the spec's name cues** (an engine interaction, to fix in `research/pii-spec`). When only a
+  first name is known (a first-name-only requester field, or in 2 of 75 a cardholder who shares it), the known pass masks it first and the cue no longer takes the surname: "Kind regards,\n[name]
   Thompson", "From: [name] Mensah <[email]>", "mein Name ist [name] Becker". On dev, names not in the fields drop from
   0.384 (`--spec`) to 0.319 (`--spec --known`): 75 names masked in full by the spec alone leak their surname.
 - **What known fields still miss** (names in the fields): initials ("S. Walsh"), short or common names written in
