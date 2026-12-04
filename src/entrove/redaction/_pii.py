@@ -3,26 +3,29 @@
 Email, IBAN, card and phone are ported from agent-forge `backend/src/lib/pii.ts` and must keep matching exactly what it
 matches: the cases in `tests/redaction/fixtures/pii_cases.json` are shared with it. URL and IPv4 are the SDK's own.
 
-Rules match a normalised copy of the text (each code point NFKC-normalised, zero-width characters removed), and each
+Rules match a normalised copy of the text (each code point NFKC-normalised, zero-width characters removed, and, past
+the part ported from agent-forge, a symbol that folds to several letters, such as "№" or "™", read as a space outside
+email addresses and URLs), and each
 match is masked at its span in the text as given, so text outside a mask is returned exactly as it was sent. UUIDs are
 set aside before any rule runs, so nothing inside one is ever masked, unless it is part of an email address.
 Every pattern does bounded work per position, so redaction time grows linearly with the text.
 
 A `RedactionSpec` adds the client's own shapes, keyword windows and name cues after the built-in rules; shapes with a
 validator run before them instead, outside emails and URLs, so their kind wins. The values its `keep` entries match are
-set aside with the UUIDs. `known` values are masked after the built-in rules too. With a spec, each name found (and
-each name in an email address) is then masked wherever else it appears; see `_names`. With
-neither, redaction is exactly as without them.
+set aside with the UUIDs. `known` values are masked after the built-in rules too. Where a spec shape's match overlaps
+another pass's, both are masked as one placeholder over their union, and what a shape matched in the text as given but
+no pass masked is masked last; see `_union`. With a spec, each name found (and each name in an email address) is then
+masked wherever else it appears; see `_names`. With neither, redaction is exactly as without them.
 """
 
 import os
 import re
 import typing
 import unicodedata
-from bisect import bisect_left
+from bisect import bisect_left, bisect_right
 from collections.abc import Callable, Iterable, Mapping
 from dataclasses import dataclass
-from typing import Literal
+from typing import Any, Literal
 
 from ._heuristics import PASSES, national_ids, outside
 from ._known import compile_known
@@ -57,7 +60,9 @@ class _Working:
     Masks are placeholders here; `result` puts them into the text as given at those spans.
     """
 
-    def __init__(self, given: str, keep: Callable[[str], list[tuple[int, int]]] | None = None) -> None:
+    def __init__(
+        self, given: str, keep: Callable[[str], list[tuple[int, int]]] | None = None, *, symbols: bool = False
+    ) -> None:
         self.given = given
         chars: list[str] = []
         self.spans: list[tuple[int, int]] = []
@@ -67,6 +72,8 @@ class _Working:
                 chars.append(normal)
                 self.spans += [(i, i + 1)] * len(normal)
         self.text = "".join(chars)
+        if symbols:
+            self._symbols_as_spaces()
         self.mask_ids = [0] * len(self.text)  # which mask a character belongs to; 0 for none
         self._masks = 0
         self._masked: list[tuple[str, tuple[int, int]]] = []  # each mask's placeholder and the span it came from
@@ -78,12 +85,38 @@ class _Working:
             # A kept value inside an email address or URL doesn't stop the address or URL from being found.
             self.replace(_KEEP_TOKEN, outside(self.text, keep(self.text), _addresses(self.text)), mask=False)
 
-    def replace(self, new: str, found: list[tuple[int, int]], *, mask: bool = True) -> None:
-        """Replace each of `found` (sorted, not overlapping) with `new`, mapped to the span its characters came from."""
+    def _symbols_as_spaces(self) -> None:
+        """Read a symbol that folds to several letters ("№" to "No", "™" to "TM") as a space, so it doesn't glue onto
+        the value beside it; "ⓙ" is still "j", and a symbol inside an email address or URL stays folded, as part of it."""
+        inside = bytearray(len(self.given) + 1)
+        for start, end in _addresses(self.text):
+            inside[self.spans[start][0] : self.spans[end - 1][1]] = b"\x01" * (
+                self.spans[end - 1][1] - self.spans[start][0]
+            )
+        chars: list[str] = []
+        spans: list[tuple[int, int]] = []
+        k = 0
+        while k < len(self.text):
+            i = self.spans[k][0]
+            j = k
+            while j < len(self.text) and self.spans[j][0] == i:
+                j += 1
+            normal, c = self.text[k:j], self.given[i]
+            if len(normal) > 1 and not inside[i] and not c.isalnum() and any(n.isalnum() for n in normal):
+                normal = " "
+            chars.append(normal)
+            spans += [(i, i + 1)] * len(normal)
+            k = j
+        self.text, self.spans = "".join(chars), spans
+
+    def replace(self, new: str | list[str], found: list[tuple[int, int]], *, mask: bool = True) -> None:
+        """Replace each of `found` (sorted, not overlapping) with `new` (or its own of `new`), mapped to the span its
+        characters came from."""
         if not found:
             return
         text, spans, ids, last = [], [], [], 0
-        for start, end in found:
+        news = [new] * len(found) if isinstance(new, str) else new
+        for (start, end), new in zip(found, news, strict=True):
             self._masks += 1
             span = (self.spans[start][0], self.spans[end - 1][1])
             if mask:
@@ -95,6 +128,10 @@ class _Working:
         self.text = "".join(text) + self.text[last:]
         self.spans = spans + self.spans[last:]
         self.mask_ids = ids + self.mask_ids[last:]
+
+    @property
+    def mask_count(self) -> int:
+        return self._masks
 
     def masked(self, kind: str) -> list[str]:
         """The text as given under each `[kind]` mask so far."""
@@ -288,7 +325,8 @@ def _redact(
 def _detect(
     text: str, *, heuristics: bool, spec: RedactionSpec | None, known: list[_Pass] | None, structured: bool = True
 ) -> tuple[_Working, set[str]]:
-    working = _Working(text, _keep(spec, known or []) if spec is not None else None)
+    # Symbols are read as spaces only with the heuristics: `redact_patterns` matches agent-forge, which folds them.
+    working = _Working(text, _keep(spec, known or []) if spec is not None else None, symbols=heuristics)
     kinds: set[str] = set()
     # A validated spec shape runs first, but never inside what a checked rule or a known value finds, which is then
     # masked whole: see `_certain`.
@@ -296,26 +334,42 @@ def _detect(
     if spec is not None:
         certain = _certain_cache(known or [], spec.unvalidated_finds())
         passes = [(kind, lambda t, f=find: outside(t, f(t), certain(t))) for kind, find in spec.early_passes()]
+    early = len(passes)
     if structured and spec is not None and spec.regions:
         # A spec's regions add `_structured`'s passes around the built-in ones, and keep phone numbers to one line.
         extra = structured_passes(spec.regions, spec.leftover_ids)
         rules = [(kind, lambda t, p=pattern, s=spans: _matches(t, p, s)) for kind, pattern, spans in _REGION_RULES]
         passes += rules[:4] + extra.early + rules[4:] + extra.before_heuristics  # [:4]: email, URL, IP, IBAN
         passes += (extra.heuristics if heuristics else []) + extra.late
-        passes += (known or []) + spec.passes() + extra.last
+        passes += known or []
+        late = len(passes)  # the spec's shape passes, then its name passes
+        passes += spec.passes() + extra.last
     else:
         passes += [(kind, lambda t, p=pattern, s=spans: _matches(t, p, s)) for kind, pattern, spans in _RULES]
         if heuristics:
             passes += PASSES
-        passes += (known or []) + (spec.passes() if spec is not None else [])
+        passes += known or []
+        late = len(passes)
+        passes += spec.passes() if spec is not None else []
+
+    # Where the spec's shapes match the text as given, merged with what the passes masked once they've run: `_Claims`.
+    claims = None if spec is None else _Claims(working, spec.shape_finds())
+    shape_passes = {*range(early), *range(late, late + (len(spec.shape_finds()) if spec is not None else 0))}
+    by_shapes: set[int] = set()  # the masks a spec shape's pass made
 
     def run(kind: str, find: Callable[[str], list[_Span]]) -> None:
         if found := find(working.text):
             kinds.add(kind)
             working.replace(f"[{kind}]", _non_overlapping(found))
 
-    for kind, find in passes:
+    for i, (kind, find) in enumerate(passes):
+        before = working.mask_count
         run(kind, find)
+        if i in shape_passes:
+            by_shapes.update(range(before + 1, working.mask_count + 1))
+    if claims is not None and (merged := claims.merge(working, by_shapes)):
+        kinds.update(new[1:-1] for new, _ in merged)
+        working.replace([new for new, _ in merged], [span for _, span in merged])
     if spec is not None and (spread := spec.names.propagate(working.masked("name"), working.masked("email"))):
         # Each name found so far, and each name in an email address, wherever else it is written.
         run("name", spread)
@@ -330,6 +384,54 @@ def _detect(
 def pii_spans(text: str, *, spec: RedactionSpec | None, known: list[_Pass]) -> list[tuple[int, int, str]]:
     """Where `redact_text` would put each placeholder, as (start, end, kind) in `text`, in text order."""
     return _detect(text, heuristics=True, spec=spec, known=known)[0].found()
+
+
+class _Claims:
+    """The spec shapes' matches in the text as given, in groups of overlapping matches, so generic detections and spec
+    detections together mask their union. The passes run as they would alone; then each group that still holds an
+    unmasked letter or digit (a built-in rule took part of a shape's value, or an earlier mask took a window's keyword)
+    is masked whole, with every mask it cuts into, under one placeholder. Its kind is a validated shape's, else that of
+    the first generic mask it joins, else the shape's own. A group masked whole already, by one mask or by several, is
+    left as it is: an email holding a CPR stays [email], "[phone]/[code]" stays two. Kept values are never in a match.
+
+    Groups are found once and each is merged in time proportional to its length, so redaction stays linear.
+    """
+
+    def __init__(self, working: _Working, finds: list[tuple[str, bool, Callable[[str], list[_Span]]]]) -> None:
+        spans = working.spans
+        claims = sorted(
+            (spans[start][0], spans[end - 1][1], kind, validated)
+            for kind, validated, find in finds
+            for start, end in find(working.text)
+        )
+        self.groups: list[list[Any]] = []  # [low, high, kind, validated kind or None]
+        for low, high, kind, validated in claims:
+            if not self.groups or low >= self.groups[-1][1]:
+                self.groups.append([low, high, kind, None])
+            group = self.groups[-1]
+            group[1] = max(group[1], high)
+            if validated and group[3] is None:
+                group[3] = kind
+
+    def merge(self, working: _Working, by_shapes: set[int]) -> list[tuple[str, _Span]]:
+        """Each group to mask now, as its placeholder and its span in the working text."""
+        text, ids = working.text, working.mask_ids
+        starts, ends = [start for start, _ in working.spans], [end for _, end in working.spans]
+        out: list[tuple[str, _Span]] = []
+        for low, high, kind, validated in self.groups:
+            # Every character the group covers; a mask it cuts into is taken whole, as its characters share one span.
+            start, end = bisect_right(ends, low), bisect_left(starts, high)
+            if not any(not ids[k] and text[k].isalnum() for k in range(start, end)):
+                continue
+            generic = next((k for k in range(start, end) if ids[k] and ids[k] not in by_shapes), None)
+            if validated is None and generic is not None:
+                kind = text[generic + 1 : text.index("]", generic)]
+            new = f"[{validated or kind}]"
+            if out and start < out[-1][1][1]:  # groups don't overlap, but may share a mask
+                last_new, (last_start, _) = out.pop()
+                new, start = (last_new if validated is None else new), last_start
+            out.append((new, (start, end)))
+        return out
 
 
 def _addresses(text: str) -> list[_Span]:
