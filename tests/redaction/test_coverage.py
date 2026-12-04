@@ -30,8 +30,8 @@ def _inferable(shape: dict) -> bool:
     return True
 
 
-# The same spec with each mask shape's mask and validator left to inference, where its examples allow one (single CPR
-# and PESEL examples, and examples that differ in a dash, are refused).
+# The same spec with each mask shape's mask and validator left to inference, where its examples allow one (a single
+# PESEL example, and examples that differ in a dash, are refused).
 _STRIPPED = [
     {k: v for k, v in s.items() if k not in ("mask", "validate")} if "mask" in s else s for s in DATA["shapes"]
 ]

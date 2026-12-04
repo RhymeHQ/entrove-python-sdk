@@ -2,11 +2,11 @@
 
 The same spec as `agentic_cs.json`, in Markdown. Every example is synthetic. Each `## <shape name>` section below holds
 one json block with that shape. The generic layer runs with every spec (name cues, PINs, card serials, bank accounts,
-sort codes and the checked national ids), so this spec holds only what is Runa's own. The block before the first
-section holds `keep` (error codes that must never be masked), `not_names` (words that are a name only next to another
-name word: the company, after "Thanks"), `vocabulary` (brands the client sells, some named after people, never taken
-for a name; the generic layer's own brand list is added to it) and `regions`, the countries whose phone plans, address
-forms and national ids the generic layer looks for.
+sort codes and the checked national ids), so this spec holds what is Runa's own, plus a few copies of generic shapes
+kept on purpose (each says why). The block before the first section holds `keep` (error codes that must never be
+masked), `not_names` (words that are a name only next to another name word: the company, after "Thanks"),
+`vocabulary` (brands the client sells, some named after people, never taken for a name) and `regions`, the countries
+whose phone plans, address forms and national ids the generic layer looks for.
 
 ```json
 {
@@ -28,7 +28,7 @@ forms and national ids the generic layer looks for.
     }
   ],
   "not_names": ["runa"],
-  "vocabulary": ["Amazon", "Amazon.co.uk", "Apple", "App Store", "Google Play", "Steam", "Spotify", "Netflix", "Uber", "Uber Eats", "Deliveroo", "Just Eat", "IKEA", "H&M", "Zara", "Zalando", "M&S", "John Lewis", "Ted Baker", "Starbucks", "Costa", "Sephora", "Boots", "Argos", "Currys", "Tesco", "Primark", "River Island", "Nike", "Adidas", "Decathlon", "Fnac", "Darty", "Carrefour", "El Corte Inglés", "MediaMarkt", "Saturn", "Douglas", "Rituals", "Bol.com", "Allegro", "Empik", "Rossmann", "Lidl", "Aldi", "Netto", "Matas", "Magasin", "Elgiganten", "Airbnb", "Booking.com", "Hotels.com", "Xbox", "PlayStation", "Nintendo", "Roblox", "Love2shop", "One4all", "TK Maxx", "Waterstones", "Hollister", "Vero Moda", "Superdry", "JD Sports", "Foot Locker", "Selfridges", "Harrods", "Wagamama", "Pizza Express", "Burger King", "Caffè Nero", "Odeon", "Vue", "Cineworld", "Pathé", "Lush", "Pets at Home", "Halfords", "B&Q", "Dunelm", "Clarks", "Jo Malone", "Lloyds Bank"]
+  "vocabulary": ["Amazon", "Amazon.co.uk", "Apple", "App Store", "Google Play", "Steam", "Spotify", "Netflix", "Uber", "Uber Eats", "Deliveroo", "Just Eat", "IKEA", "H&M", "Zara", "Zalando", "Marks & Spencer", "M&S", "John Lewis", "Ted Baker", "Tim Hortons", "Starbucks", "Costa", "Pandora", "Sephora", "Boots", "Argos", "Currys", "Tesco", "Sainsbury's", "Primark", "River Island", "Nike", "Adidas", "Decathlon", "Fnac", "Darty", "Carrefour", "El Corte Inglés", "MediaMarkt", "Saturn", "Douglas", "Rituals", "Bol.com", "Allegro", "Empik", "Rossmann", "Lidl", "Aldi", "Netto", "Matas", "Magasin", "Elgiganten", "Airbnb", "Booking.com", "Hotels.com", "Xbox", "PlayStation", "Nintendo", "Roblox", "Love2shop", "One4all", "TK Maxx", "Waterstones", "Hollister", "Calvin Klein", "Tommy Hilfiger", "Hugo Boss", "Ralph Lauren", "Marc O'Polo", "Jack & Jones", "Vero Moda", "Massimo Dutti", "Superdry", "JD Sports", "Foot Locker", "Selfridges", "Harrods", "Fortnum & Mason", "Wagamama", "Nando's", "Pizza Express", "Domino's", "McDonald's", "Burger King", "Caffè Nero", "Odeon", "Vue", "Cineworld", "Pathé", "Victoria's Secret", "Lush", "Ann Summers", "Pets at Home", "Halfords", "B&Q", "Dunelm", "Clarks", "Jo Malone", "Charlotte Tilbury", "Dr. Martens", "Lloyds Bank"]
 }
 ```
 
@@ -135,6 +135,83 @@ Kept from the generic layer on purpose: as a client shape, refuse_in_ids also re
 }
 ```
 
+## pl_pesel
+
+Kept on purpose: the generic layer skips a checked id right after an order, case or reference word, which a customer may fill in with their PESEL.
+
+```json
+{
+  "kind": "id",
+  "mask": "{9:11}",
+  "validate": "pl_pesel",
+  "note": "Kept on purpose: the generic layer skips a checked id right after an order, case or reference word, which a customer may fill in with their PESEL.",
+  "examples": ["90010110002"],
+  "not": ["90010110003"]
+}
+```
+
+## nl_bsn
+
+Kept like bank_account: no currency filter.
+
+```json
+{
+  "kind": "id",
+  "after": ["bsn", "burgerservicenummer", "sofinummer", "sofi-nummer"],
+  "within_words": 3,
+  "value": "{9:3-4}[ .-]?{9:2-3}[ .-]?{9:3}",
+  "validate": "nl_bsn",
+  "note": "Kept like bank_account: no currency filter.",
+  "examples": ["mijn BSN is 111000002", "BSN: 1110.00.002", "BSN 111 000 002"],
+  "not": ["BSN 111000003"]
+}
+```
+
+## de_steuer_id
+
+Kept like pl_pesel: no order or reference word filter.
+
+```json
+{
+  "kind": "id",
+  "mask": "{9:2}[ ]?{9:3}[ ]?{9:3}[ ]?{9:3}",
+  "validate": "de_steuer_id",
+  "note": "Kept like pl_pesel: no order or reference word filter.",
+  "examples": ["38 273 301 463", "73194965202"],
+  "not": ["38 273 301 464"]
+}
+```
+
+## bank_account
+
+Copies of generic shapes, kept on purpose: the generic layer drops a window value next to a currency, but an account number in a refund line often has one ("account no 87654321 £20 refund").
+
+```json
+{
+  "kind": "id",
+  "after": ["account number", "account no", "acct", "kontonummer", "kontonr", "konto", "reg.nr", "reg. nr", "numéro de compte", "rekeningnummer"],
+  "within_words": 6,
+  "value": "{9:4-12}",
+  "note": "Copies of generic shapes, kept on purpose: the generic layer drops a window value next to a currency, but an account number in a refund line often has one (\"account no 87654321 £20 refund\").",
+  "examples": ["account number 12345678", "Reg.nr 1234 kontonr 0001234567", "account number for the refund is 12345678"]
+}
+```
+
+## sort_code
+
+Kept like bank_account: no currency filter.
+
+```json
+{
+  "kind": "id",
+  "after": ["sort code", "sort-code"],
+  "within_words": 3,
+  "value": "{9:2}[ -]?{9:2}[ -]?{9:2}",
+  "note": "Kept like bank_account: no currency filter.",
+  "examples": ["sort code 12-34-56", "Sort code: 123456", "sort code 12 34 56"]
+}
+```
+
 ## pin_keywords
 
 PIN words beyond the generic layer's card_pin, which keeps running alongside (with its amount filter).
@@ -169,17 +246,17 @@ Gift and voucher codes: capitals and digits, 8 to 30 long, dashes inside.
 
 ## username_dotted
 
-A handle after a username word: with a dot or underscore. The built-in username rule takes the value right after the word.
+A handle after a username word: with a dot or underscore. The built-in username rule takes the value right after the word, and after "login" and "handle" (a verb, a noun) a handle-like one.
 
 ```json
 {
   "kind": "id",
-  "note": "A handle after a username word: with a dot or underscore. The built-in username rule takes the value right after the word.",
-  "after": ["username", "user name", "user id", "login", "handle", "brugernavn", "benutzername", "nom d'utilisateur", "identifiant", "usuario", "gebruikersnaam", "nazwa użytkownika"],
+  "note": "A handle after a username word: with a dot or underscore. The built-in username rule takes the value right after the word, and after \"login\" and \"handle\" (a verb, a noun) a handle-like one.",
+  "after": ["username", "user name", "user id", "brugernavn", "benutzername", "nom d'utilisateur", "identifiant", "usuario", "gebruikersnaam", "nazwa użytkownika"],
   "within_words": 5,
   "ignore_case": true,
   "value": "{x:1-20}[._]{x:1-20}",
-  "examples": ["my username on the site is sunny_jane3", "login on the site: jan.kowalski"],
+  "examples": ["my username on the site is sunny_jane3", "brugernavn på siden: jan.kowalski"],
   "not": ["username reset, see the FAQ"]
 }
 ```
@@ -192,11 +269,11 @@ A handle after a username word: letters then digits.
 {
   "kind": "id",
   "note": "A handle after a username word: letters then digits.",
-  "after": ["username", "user name", "user id", "login", "handle", "brugernavn", "benutzername", "nom d'utilisateur", "identifiant", "usuario", "gebruikersnaam", "nazwa użytkownika"],
+  "after": ["username", "user name", "user id", "brugernavn", "benutzername", "nom d'utilisateur", "identifiant", "usuario", "gebruikersnaam", "nazwa użytkownika"],
   "within_words": 5,
   "ignore_case": true,
   "value": "{a:2-20}{9:1-4}",
-  "examples": ["benutzername auf der Seite ist janed84", "the handle I use is pixelfox7"],
+  "examples": ["benutzername auf der Seite ist janed84", "my user id for the app is pixelfox7"],
   "not": ["login at 10:30", "username for order 4"]
 }
 ```

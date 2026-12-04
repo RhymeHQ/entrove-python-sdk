@@ -1,18 +1,21 @@
 # Redaction eval: baseline
 
-## Example spec tidied: Runa's own entries only (2026-12-04)
+## Example spec tidied over the generic layer (2026-12-04)
 
-The example spec (`examples/redaction/agentic_cs.json`) no longer copies the generic layer: its name cues, the brands
-already in `data/names/brands.txt`, and its `card_pin`, CPR, short personnummer, PESEL, BSN, Steuer-ID, bank account
-and sort code shapes are gone, so the defaults run as they are (the PIN, account and sort-code windows with their
-amount filter). It keeps Runa's order ids, shop refs, payout links, gift serials and PANs, error codes in `keep`,
-"runa" in `not_names`, and 83 brands of its own. `se_personnummer_long` stays on purpose: as a client shape,
-`refuse_in_ids` also refuses an id of digits alone, which the generic layer doesn't. New client windows, tuned on dev
-only: `pin_keywords` (pin-code, code secret, Geheimzahl, numer pin, NIP, pinkoden, verification code), `gift_code`
-(gift code, voucher code, Gutscheincode, gavekortkode, code cadeau, código, cadeaucode, kod podarunkowy, kod; a value
-of capitals and digits, 8–30 long), and `username_dotted` / `username_digits` (username words; a value with a dot or
-underscore, or letters then digits). `--n 1000 --seed 0 --known`; "old spec" is the example spec at `cb5ab04`. The
-Markdown form scores the same.
+The example spec (`examples/redaction/agentic_cs.json`) drops what the generic layer does as well: its name cues and
+its `card_pin`, CPR and short personnummer shapes, so the generic PIN window runs with its amount filter. It keeps
+Runa's order ids, shop refs, payout links, gift serials and PANs, error codes in `keep`, "runa" in `not_names` and its
+brand vocabulary (all of it: keys such as `intent` are checked against the client's spec without the generic layer, so
+a brand only in `brands.txt` would refuse "Calvin Klein refund"). Some copies of generic shapes stay on purpose,
+because the generic ones are narrower: `se_personnummer_long` (as a client shape, `refuse_in_ids` also refuses an id
+of digits alone), `bank_account`, `sort_code` and `nl_bsn` (no currency filter: "account no 87654321 £20 refund"),
+`pl_pesel` and `de_steuer_id` (no order or reference word filter: "Reference: 90010110002"). New client windows,
+tuned on dev only: `pin_keywords` (pin-code, code secret, Geheimzahl, numer pin, NIP, pinkoden, verification code),
+`gift_code` (gift code, voucher code, Gutscheincode, gavekortkode, code cadeau, código, cadeaucode, kod podarunkowy,
+kod; a value of capitals and digits, 8–30 long), and `username_dotted` / `username_digits` (username words but "login"
+and "handle", a noun and a verb that the built-in username rule already covers; a value with a dot or underscore, or
+letters then digits). `--n 1000 --seed 0 --known`; "old spec" is the example spec at `cb5ab04`. The Markdown form
+scores the same.
 
 | split | mode | span recall | char recall | precision | neg. survival |
 |---|---|---|---|---|---|
@@ -29,12 +32,16 @@ and bare serials), `pin` 0.75 → 0.88 and `gift_code` 0.89 → 0.92 (the new wi
 (its vocabulary). On dev it adds the same formats, brand survival 0.94 → 1.00 and capitalised-word survival 0.987 →
 1.000 (mostly "Runa", via `not_names`). Against the old spec, test `pin` 0.735 → 0.879, `gift_code` 0.888 → 0.923
 and `amount` survival 0.885 → 1.000 (the generic PIN window's amount filter is no longer replaced by name), with
-precision unchanged; dev is unchanged but for `pin` 0.994 → 1.000. Every other kind is the same in all three columns.
+precision unchanged; dev is unchanged but for `pin` 0.994 → 1.000. Every other kind and negative is the same with the old
+and the new spec.
 
 Still missed: `username` on test (0.00: "i log in as …" has no username word, and the new windows weren't tuned to
 it), gift codes in lowercase letters only (indistinguishable from a word), and one dev code whose last group is taken
 for an `[address]` postcode, leaving the rest. A known false positive of `gift_code`: a capitalised word of eight or
-more letters within four words of a code word ("gift code is URGENTLY needed").
+more letters, or a date, within four words of a code word ("gift code is URGENTLY needed", "kod 2026-12-04"); and
+`pin_keywords` takes an amount ("code secret pour la carte de 250 €"), since a client window has no amount filter.
+A PIN with a currency code next to it ("my pin is 4821 EUR") is left by the generic PIN window's amount filter, which
+the old spec's copy didn't have; keeping that filter is what lifts `amount` survival.
 
 Per kind (span recall) and negatives (survival):
 
