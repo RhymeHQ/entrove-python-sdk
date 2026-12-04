@@ -217,9 +217,14 @@ def _window(
     spans: set[_Span] = set()
     ends = [m.start() for m in _SENTENCE_END.finditer(text)] + [len(text)]
     for cue in keyword.finditer(text):
-        stop = min(ends[bisect_left(ends, cue.end())], cue.end() + within * _WORD_ROOM + _VALUE_ROOM)
+        # A value must start within the words' room, and may run on past it by up to a whole value (128 characters at
+        # most), so one at the edge is matched whole, not in part.
+        sentence_end = ends[bisect_left(ends, cue.end())]
+        start_by = cue.end() + within * _WORD_ROOM + _VALUE_ROOM
         count, at = 0, cue.end()
-        for found in value.finditer(text, cue.end(), stop):
+        for found in value.finditer(text, cue.end(), min(sentence_end, start_by + _VALUE_ROOM)):
+            if found.start() >= start_by:
+                break
             count += len(_words(text[at : found.start()]))
             if count >= within:
                 break
