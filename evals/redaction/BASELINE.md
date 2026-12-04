@@ -1,5 +1,43 @@
 # Redaction eval: baseline
 
+## Fresh split for usernames, PINs and gift codes (2026-12-04)
+
+`test` is spent for these three kinds (its leaks were read while building the spec), so `--split fresh` holds them out
+again: new templates in styles no other family uses and new ways of writing the values (see the README). Scored on
+the code at `f7d5c7d`, `--split fresh --n 1000 --seed 0 --known`, without and with `examples/redaction/agentic_cs.json`.
+`dev` and `test` tickets are byte-identical to before.
+
+| split | kind | n | no spec + known | spec + known |
+|---|---|---|---|---|
+| test | username | 40 | 0.000 | 0.000 |
+| test | pin | 593 | 0.754 | 0.879 |
+| test | gift_code | 169 | 0.888 | 0.923 |
+| **fresh** | username | 1020 | 0.438 | 0.438 |
+| **fresh** | pin | 1729 | 0.455 | 0.455 |
+| **fresh** | gift_code | 2207 | 0.609 | 0.609 |
+
+Span recall. On fresh the spec adds nothing for these kinds; it lifts `error_code` survival 0.837 → 0.930 and brand
+0.880 → 1.000, and precision 0.969 → 0.978 (fresh's overall figures mix in names and aren't the point).
+
+By detail on fresh (span recall; the same with and without the spec):
+
+| detail | n | recall | | detail | n | recall |
+|---|---|---|---|---|---|---|
+| pin (plain) | 730 | 0.649 | | gift_code (plain) | 1291 | 0.778 |
+| pin/cvv | 382 | 0.309 | | gift_code/lowercase | 393 | 0.768 |
+| pin/otp | 275 | 0.506 | | gift_code/spaced | 303 | 0.119 |
+| pin/spaced | 184 | 0.304 | | gift_code/split | 220 | 0.005 |
+| pin/bracketed | 158 | 0.000 | | | | |
+| username (plain) | 428 | 0.000 | | username/at | 144 | 1.000 |
+| username/camel | 139 | 0.669 | | username/dashed | 161 | 0.702 |
+| username/year | 148 | 0.655 | | | | |
+
+`pin/bracketed` is a PIN or CVV in square brackets ("PIN [4821]"). The SDK skips digits that touch a bracket on
+purpose (`src/entrove/redaction/_ids.py:124` and `:288`), so all of these leak.
+
+Negatives on fresh that something masks (survival, no spec → spec): `sku` 0.758 → 0.758, `error_code` 0.837 → 0.930,
+`brand` 0.880 → 1.000, `ticket_id` 0.998 → 0.996; amounts, dates, timestamps, versions and capitalised words survive.
+
 ## Example spec tidied over the generic layer (2026-12-04)
 
 The example spec (`examples/redaction/agentic_cs.json`) drops what the generic layer does as well: its name cues and

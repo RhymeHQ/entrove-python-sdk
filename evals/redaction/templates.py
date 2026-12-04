@@ -1,4 +1,5 @@
-"""Ticket templates in two families written in different styles, so a detector tuned on `dev` is checked on `test`.
+"""Ticket templates in three families written in different styles, so a detector tuned on `dev` is checked on `test`
+and `fresh`.
 
 `dev`: tidy support emails. A greeting, one or two body paragraphs, a sign-off and signature, sometimes a forwarded
 header, an intake form, an internal note or a side conversation with an issuer.
@@ -6,8 +7,10 @@ header, an intake form, an internal note or a side conversation with an issuer.
 `test`: everything else a ticket holds. Chat transcripts with timestamps, quoted replies (`>`), `key: value` and
 JSON-ish intake dumps, terse lowercase messages, shorthand internal notes, Outlook-style "Original Message" headers.
 
-Holes are slots in `generate._SLOTS`. No template may contain a square bracket, so a placeholder in the redacted
-text is never confused with the ticket's own text.
+`fresh`: usernames, PINs and gift codes only, in styles neither of the others uses (see `FRESH`).
+
+Holes are slots in `generate._SLOTS`. No template may contain a square bracket, except around a slot of digits, so a
+placeholder in the redacted text is never confused with the ticket's own text.
 """
 
 from __future__ import annotations
@@ -400,4 +403,158 @@ def compose_test(rng: random.Random, family: Family, lang: str) -> list[str]:
     # English agents' notes and tool dumps sit in tickets in every language.
     if lang != "en" and rng.random() < 0.4:
         out.append(rng.choice(family["en"][rng.choice(["note", "dump"])]))
+    return out
+
+
+# --- fresh: usernames, PINs and gift codes, held out again ------------------------------------------------------------
+#
+# Written blind, after `test` had been read for these three kinds, in styles neither family uses: SMS shorthand, bare
+# answers to an agent's question, bulleted and numbered lists, values in quotes, backticks or brackets, codes spaced
+# out or broken over two lines, form dumps, CSV and YAML exports, query strings and tool calls.
+
+FRESH: Family = {
+    "en": {
+        "sms": [
+            "SMS from {phone}: hi its {first_lc}. vchr {gift_code} rejected, says {n_error}. pin was {pin} if u need\n",
+            "txt: card fine but code {gift_lc} not taking?? bought {n_date} for {n_amount}\n",
+            "sms> pls block it. sec code {otp} - i did NOT ask for that\n",
+            "{first_lc} (sms): my acct {handle} wont open since update {n_version}\n",
+        ],
+        "reply": [
+            "{agent}: What's printed under the silver strip?\n{first}: {gift_code}\n{agent}: And the four digits "
+            "beside it?\n{first}: {pin}\n",
+            "{agent}: Which account did you sign up with in the app?\n{first}: {handle}\n{agent}: Thanks, I can see "
+            "{n_ticket} on it.\n",
+            "{agent}: Can you read me the digits on the back?\n{first}: {cvv}\n",
+            "> Could you copy the code from the email exactly as it appears?\nsure, here:\n{gift_split}\nit was "
+            "{n_amount}\n",
+            "{agent}: To confirm it's you, what number did we just text?\n{first}: {otp}\n",
+        ],
+        "list": [
+            "Things I tried:\n- redeemed {gift_code} on {n_brand}\n- typed the pin {pin_spaced}\n- got {n_error} both "
+            "times\n",
+            "details:\n* user: {handle}\n* voucher: `{gift_code}`\n* product {n_sku}\n",
+            '1) account name {username}\n2) gift voucher "{gift_code}"\n3) value {n_amount}\n',
+        ],
+        "inline": [
+            "the code is `{gift_code}` (copied from the PDF, app {n_version})\n",
+            "Signed in under '{username}' and tried «{gift_lc}», nothing happens. Ref {n_ticket}.\n",
+            "PIN [{pin_bracketed}] / CVC [{cvv_bracketed}], please keep these private\n",
+            "My handle there is ({handle}) and the voucher reads {gift_spaced}.\n",
+        ],
+    },
+    "da": {
+        "sms": [
+            "sms fra {first_lc}: koden {gift_code} går ikke igennem, fejl {n_error}. pin {pin}\n",
+            "hej, mit brugernavn er {handle} og jeg kan ikke komme ind efter opdatering {n_version}\n",
+        ],
+        "reply": [
+            "{agent}: Hvad står der under skrabefeltet?\n{first}: {gift_code}\n{agent}: Og de fire cifre ved siden "
+            "af?\n{first}: {pin_spaced}\n",
+            "{agent}: Hvilken konto er du logget ind med?\n{first}: {username}\n",
+            "{agent}: Hvad var koden i den sms vi lige sendte?\n{first}: {otp}\n",
+        ],
+        "list": ["Det har jeg prøvet:\n- gavekort {gift_spaced}\n- sikkerhedskode {cvv}\n- beløb {n_amount}\n"],
+        "inline": [
+            "Koden «{gift_lc}» står i mailen fra {n_date}, men den bliver afvist\n",
+            "kontrolcifrene bag på kortet: [{cvv_bracketed}]\n",
+        ],
+    },
+    "de": {
+        "sms": [
+            "SMS von {first_lc}: gutschein {gift_lc} klappt nicht, fehler {n_error}\n",
+            "bin als {handle} angemeldet seh aber kein guthaben ({n_amount})\n",
+        ],
+        "reply": [
+            "{agent}: Was steht unter dem Rubbelfeld?\n{first}: {gift_code}\n{agent}: Und die Ziffern daneben?\n"
+            "{first}: {pin}\n",
+            "{agent}: Unter welchem Benutzerkonto haben Sie bestellt?\n{first}: {username}, Bestellung {n_ticket}\n",
+            "{agent}: Bitte nennen Sie die Prüfziffer auf der Rückseite.\n{first}: {cvv}\n",
+        ],
+        "list": ["Zusammenfassung:\n• Code: „{gift_code}“\n• Bestätigungscode: {otp}\n• Artikel {n_sku}\n"],
+        "inline": ["Der Code lautet\n{gift_split}\n(aus dem PDF abgetippt)\n"],
+    },
+    "fr": {
+        "sms": [
+            "sms de {first_lc} : le bon {gift_code} est refusé, erreur {n_error}. code {pin}\n",
+            "mon pseudo c'est {handle}, je n'arrive plus à me connecter depuis la {n_version}\n",
+        ],
+        "reply": [
+            "{agent} : Que voyez-vous sous la zone à gratter ?\n{first} : {gift_lc}\n{agent} : Et les chiffres à "
+            "côté ?\n{first} : {pin_spaced}\n",
+            "{agent} : Pouvez-vous me donner le code reçu par SMS ?\n{first} : {otp}\n",
+            "{agent} : Avec quel compte êtes-vous connecté ?\n{first} : « {username} »\n",
+        ],
+        "list": ["Récap :\n- carte cadeau {gift_spaced}\n- cryptogramme {cvv}\n- montant {n_amount}\n"],
+        "inline": ["Le code (copié du mail du {n_date}) : `{gift_code}`\n"],
+    },
+    "es": {
+        "sms": [
+            "sms de {first_lc}: el cupón {gift_lc} no entra, sale {n_error}. pin {pin}\n",
+            "mi usuario es {handle} y no me sale el saldo de {n_amount}\n",
+        ],
+        "reply": [
+            "{agent}: ¿Qué pone debajo de la banda para rascar?\n{first}: {gift_code}\n{agent}: ¿Y los números de "
+            "al lado?\n{first}: {pin}\n",
+            "{agent}: ¿Me dices el código que te llegó por SMS?\n{first}: {otp}\n",
+            "{agent}: ¿Con qué cuenta entraste?\n{first}: {username}\n",
+        ],
+        "list": ['Resumen:\n1. código: "{gift_code}"\n2. CVV: {cvv}\n3. referencia {n_ticket}\n'],
+        "inline": ["El código es este:\n{gift_split}\nlo copié del correo del {n_date}\n"],
+    },
+    "nl": {
+        "sms": [
+            "sms van {first_lc}: code {gift_lc} doet het niet, foutmelding {n_error}. pincode {pin}\n",
+            "mijn gebruikersnaam is {handle}, inloggen lukt niet meer sinds {n_version}\n",
+        ],
+        "reply": [
+            "{agent}: Wat staat er onder de kraslaag?\n{first}: {gift_code}\n{agent}: En de cijfers ernaast?\n"
+            "{first}: {pin_spaced}\n",
+            "{agent}: Welke code kreeg je per sms?\n{first}: {otp}\n",
+            "{agent}: Met welk account ben je ingelogd?\n{first}: '{username}'\n",
+        ],
+        "list": ["Overzicht:\n- cadeaukaart {gift_spaced}\n- beveiligingscode {cvv}\n- bedrag {n_amount}\n"],
+        "inline": ["De code (uit de mail van {n_date}): `{gift_code}`\n"],
+    },
+    "pl": {
+        "sms": [
+            "sms od {first_lc}: kod {gift_lc} nie przechodzi, błąd {n_error}. pin {pin}\n",
+            "mój login to {handle}, nie mogę się zalogować od wersji {n_version}\n",
+        ],
+        "reply": [
+            "{agent}: Co jest pod polem do zdrapania?\n{first}: {gift_code}\n{agent}: A cyfry obok?\n"
+            "{first}: {pin_spaced}\n",
+            "{agent}: Jaki kod przyszedł SMS-em?\n{first}: {otp}\n",
+            "{agent}: Na jakie konto się logujesz?\n{first}: {username}\n",
+        ],
+        "list": ["Podsumowanie:\n- bon {gift_spaced}\n- kod CVV {cvv}\n- kwota {n_amount}\n"],
+        "inline": ["Kod wygląda tak:\n{gift_split}\n(przepisany z maila z {n_date})\n"],
+    },
+    # Written by tools and agents, in English whatever the customer's language.
+    "shared": {
+        "header": [
+            "Ticket {n_ticket} - via SMS - {n_date}\n",
+            "merged from web widget, case {n_ticket}\n",
+            "== imported from old helpdesk {n_time} ==\n",
+        ],
+        "dump": [
+            "Web form submission\n  Full name ........ {full}\n  Account ID ....... {username}\n  Voucher .......... "
+            "{gift_code}\n  Security PIN ..... {pin}\n  Error shown ...... {n_error}\n",
+            "POST /support?user_handle={handle}&voucher={gift_code}&pin={pin}&sku={n_sku}\n",
+            "export.csv\nticket,login,code,pin,amount\n{n_ticket},{username},{gift_code},{pin},{n_amount}\n",
+            "ticket;customer;voucher;status\n{n_ticket};{full};{gift_lc};{n_error}\n",
+            "tool redeem_voucher code='{gift_code}' pin='{pin}' -> {n_error}\n",
+            "account:\n  handle: {handle}\nvoucher:\n  code: {gift_code}\n  pin: {pin}\n  sku: {n_sku}\n",
+        ],
+    },
+}
+
+
+def compose_fresh(rng: random.Random, family: Family, lang: str) -> list[str]:
+    parts, shared = family[lang], family["shared"]
+    out = [rng.choice(shared["header"])]
+    for kind in rng.sample(["sms", "reply", "list", "inline"], rng.randint(2, 3)):
+        out.append(rng.choice(parts[kind]) + "\n")
+    if rng.random() < 0.5:
+        out.append(rng.choice(shared["dump"]))
     return out
