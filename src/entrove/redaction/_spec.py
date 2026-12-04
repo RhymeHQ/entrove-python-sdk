@@ -156,7 +156,7 @@ _NAME_MASK = "[name]"
 _AFTER_NAME = re.compile(rf"(?<=\[name\])((?:[ \t]{{1,4}}{_NAME_WORD}){{1,3}})")
 _BEFORE_NAME = re.compile(rf"((?:{_NAME_WORD}[ \t]{{1,4}}){{1,3}})(?=\[name\])")
 _WORD = re.compile(_NAME_WORD)
-_INITIALS_BEFORE = re.compile(r"(?<![^\W_.])(?:[A-Z]\.[ \t]?){1,2}(?=\[name\])")
+_INITIALS_BEFORE = re.compile(r"(?<![^\W_.])(?:[A-Z]\.[ \t]?)?[A-Z]\.(?=[ \t]?\[name\])")
 
 
 def _name_word(text: str, w: re.Match[str], not_names: frozenset[str]) -> bool:

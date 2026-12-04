@@ -86,7 +86,7 @@ class NameRules:
         # A one-word brand ("Pandora") is never a name word; a word of a longer one ("Jack" of "Jack & Jones") may be.
         brands = {p for p in phrases if " " not in p}
         self.stop = stop_words() | {_folded(n) for n in not_names} | brands
-        self._never = {_folded(n) for n in never | not_names} | brands
+        self._never = {_folded(n) for n in never | not_names} | brands | _DATES
         self._given = given_names()
         self._wordlike = word_names() | self.stop
         signoffs = sorted(_SIGN_OFFS, key=lambda c: (-len(c), c))
@@ -203,7 +203,8 @@ class NameRules:
         r"Sr|Sra|Srta|Señor|Señora|Señorita|Don|Doña|Dhr|Mevr|Mevrouw|Meneer|Pan|Pani|Pana|Panią|Panu|Panem|Sig)"
         r"(?:\.|(?![^\W_]))[ \t]{1,3}"
     )
-    _WEAK_TITLES = frozenset({"Sr", "Don", "Pan"})  # also "senior" and words: only before a given name
+    # Also "senior", words, or a size ("size M. Delivery"): only before a given name.
+    _WEAK_TITLES = frozenset({"Sr", "Don", "Pan", "M."})
 
     def _titled(self, text: str) -> list[_Span]:
         """The name after a title: "Herr Abubakar", "Ms Holder", "Mr. van der Berg" (the title stays)."""
@@ -342,6 +343,15 @@ def _local_parts(local: str) -> list[str]:
     """Name-like parts of an email's local part: "jane.doe85" gives "jane" and "doe"."""
     return [_folded(p) for p in re.split(r"[._+\-\d]+", local) if len(p) >= 3 and p.isalpha()]
 
+
+# Days and months, never a name even after a title or before "wrote:" ("On Mon wrote:").
+_DATES = frozenset(
+    """
+    mon tue tues wed thu thur thurs fri sat sun monday tuesday wednesday thursday friday saturday sunday jan feb mar
+    apr jun jul aug sep sept oct nov dec january february march april june july august september october november
+    december
+    """.split()
+)
 
 # Words naming a chat speaker's role before the name: "Agent Sam: hi".
 _CHAT_ROLES = frozenset(
