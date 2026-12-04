@@ -119,15 +119,24 @@ _JOIN_LINE = r"(?:,?[ \t]{0,3}\r?\n[ \t]{0,3})"
 _UNIT_BEFORE = re.compile(rf"(?<![\w\[])(?:{_UNIT}){_JOIN}$")
 _AFTER = re.compile(rf"{_JOIN}(?:{_UNIT})(?![\w])")
 _POST_AFTER = re.compile(rf"(?:{_JOIN}|{_JOIN_LINE})(?:{_POSTTOWN})(?![\w-])")
-_YEAR = re.compile(r"(?:,?[ \t]{0,3}\r?\n?[ \t]{0,3})(?:19|20)\d\d(?!\d)")
 _UNIT_START = re.compile(rf"(?:{_UNIT}){_JOIN}")
 _POSTTOWN_START = re.compile(rf"(?:{_POSTTOWN})(?![\w-])")
+# A month and a day, not a street: "On March 12, 2026 I ordered" isn't a street, postcode and town.
+_MONTH_DAY = re.compile(
+    r"(?<![^\W_])(?i:jan|feb|mar|apr|may|jun|jul|aug|sep|sept|oct|nov|dec|january|february|march|april|june|july"
+    r"|august|september|october|november|december|januar|februar|marts|märz|maj|mai|juni|juli|oktober|dezember"
+    r"|janvier|février|mars|avril|juin|juillet|août|septembre|octobre|novembre|décembre|enero|febrero|marzo|abril"
+    r"|mayo|junio|julio|agosto|septiembre|octubre|noviembre|diciembre|januari|februari|maart|mei|augustus)\.?[ \t]{1,3}\d"
+)
 
 _ADDRESS_WORDS = (
     r"address|addr|home\s+address|postal\s+address|delivery\s+address|shipping\s+address|billing\s+address|adresse"
     r"|adressen|leveringsadresse|lieferadresse|anschrift|wohnadresse|adresse\s+de\s+livraison|adresse\s+postale"
     r"|dirección|direccion|domicilio|dirección\s+de\s+envío|adres|bezorgadres|woonadres|adres\s+dostawy"
     r"|adres\s+zamieszkania|indirizzo|street"
+    # where someone lives or wants things sent: "Jeg bor på Kirkebakken 4", "Ich wohne Am Markt 5"
+    r"|bor\s+på|bor\s+i|bor|wohne(?:\s+in)?|live\s+(?:at|on|in)|lives\s+(?:at|on|in)|j['’]habite(?:\s+au)?|habito\s+en"
+    r"|vivo\s+en|woon\s+(?:op|aan|in)|mieszkam\s+(?:na|przy|w)|ship\s+to|deliver\s+to|send\s+(?:it\s+)?to"
 )
 _FILLER = r"(?:is|er|ist|lautet|est|es|to|jest|är|is\s+now|er\s+nu|ist\s+jetzt|est\s+maintenant|now)"
 _ADDRESS_CUE = re.compile(
@@ -171,10 +180,9 @@ def find_addresses(text: str) -> list[tuple[int, int]]:
         if joined or _on_own_line(text, start, end) or _cued_at(cues, start):
             spans.append((start, end))
     # Any capitalised words and a number, with a postcode and town after them: "Lange Voorhout 58, 2514 JK Den Haag".
-    # Not a date before a word ("On March 12, 2026 I ordered"): a year is never the postcode here.
     for m in _STREET_LOOSE.finditer(text):
         start, end, _, posted = _extend(text, *m.span())
-        if posted and not _YEAR.match(text, m.end()):
+        if posted and not _MONTH_DAY.search(text, m.start(), m.end()):
             spans.append((start, end))
     for _, cue_end in cues:
         at = cue_end

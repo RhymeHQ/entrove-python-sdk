@@ -18,6 +18,7 @@ SPEC = RedactionSpec.load(Path(__file__).parents[2] / "examples/redaction/agenti
         # Phones: grouped and valid for a region, or any digits after a phone word; dates and amounts aren't.
         ("ring 06 74 34 96 28, eller (020) 7946 0942", "ring [phone], eller [phone]"),
         ("Tlf. 27899316 / 602-698-042", "Tlf. [phone] / [phone]"),
+        ("Tlf. 27 89 9316, [phone] then 2025-07-06", "Tlf. [phone], [phone] then 2025-07-06"),
         ("on 27-10-2026 for 1250 DKK, ticket 12345678", "on 27-10-2026 for 1250 DKK, ticket 12345678"),
         # A phone number stops at a line break; a checked card still crosses one.
         ("Tel. +45 27 89 93 16\n2200 people", "Tel. [phone]\n2200 people"),
@@ -29,7 +30,8 @@ SPEC = RedactionSpec.load(Path(__file__).parents[2] / "examples/redaction/agenti
         ("Min adresse er Bøgevej 121a, st. th, 2200 København N. Tak", "Min adresse er [address]. Tak"),
         ("Jo\nFlat 6, 42 Church Drive\nBristol BS7 9XY\n", "Jo\n[address]\n"),
         ("Mi dirección es Calle Mayor 53, 3ºIzq.", "Mi dirección es [address]."),
-        ("address: Lange Voorhout 58-H", "address: [address]"),
+        ("address: Lange Voorhout 58-H; Meir 12, 2000 Antwerpen", "address: [address]; [address]"),
+        ("Jeg bor på Kirkebakken 4. On March 12, 2026 I wrote", "Jeg bor på [address]. On March 12, 2026 I wrote"),
         ("3 Musketeers Way, Spring 2024 at Gate 12", "3 Musketeers Way, Spring 2024 at Gate 12"),
         # Digit-group runs before the card rule: a closed-loop PAN, a serial, a bank account.
         ("card 7450 6291 7527 9475 321, serial 2656 3767 5940 2565 0866 9692", "card [card], serial [code]"),

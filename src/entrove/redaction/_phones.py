@@ -70,7 +70,8 @@ _PHONE_VERBS = (
     r"sms|call|called|calling|ring|ringe|ringer|anrufen|erreichen|erreichbar|bellen|gebeld|joindre|appeler|appelez"
     r"|llamar|llamarme|llamadme|llámame|llámenos|contacto|dzwonić|zadzwoń"
 )
-_PHONE_WORD = re.compile(rf"(?<![^\W_])(?:(?P<noun>(?i:{_PHONE_NOUNS}))|(?i:{_PHONE_VERBS}))(?![^\W_])")
+# Not inside a placeholder: "[phone]" earlier on the line is no phone word.
+_PHONE_WORD = re.compile(rf"(?<![^\W_])(?<!\[)(?:(?P<noun>(?i:{_PHONE_NOUNS}))|(?i:{_PHONE_VERBS}))(?![^\W_])")
 _LOOK_BACK = 48  # characters before a number, on its line, where a phone word counts
 
 
@@ -102,11 +103,12 @@ def phone_finder(regions: tuple[str, ...]) -> Callable[[str], list[tuple[int, in
         for m in _RUN.finditer(text):
             run = m[0]
             digits = re.sub(r"\D", "", run.replace("(0)", "", 1) if "(0)" in run[2:] else run)
-            if not 7 <= len(digits) <= 15 or _NOT_A_PHONE.fullmatch(run):
-                continue
+            cue = _cue(text, m.start())
+            if not 7 <= len(digits) <= 15 or (cue != "noun" and _NOT_A_PHONE.fullmatch(run)):
+                continue  # after "Tlf." a phone number written like a date ("27 89 9316") is still one
             if amount(text, *m.span()) or after_ticket_word(text, m):
                 continue
-            cue, valid = _cue(text, m.start()), _valid(digits, regions)
+            valid = _valid(digits, regions)
             grouped = len(re.findall(r"\d+", run)) > 1
             if cue == "noun" or (valid and (cue == "verb" or (grouped and len(digits) >= 8))):
                 spans.append(m.span())

@@ -209,7 +209,7 @@ _ADULT = 13  # years: a full date this long ago or more is taken for a date of b
 
 # A date after one of these starts or ends something other than a life: "customer since 2010-05-01".
 _NOT_BIRTH_BEFORE = re.compile(
-    r"(?i:since|from|until|till|created|opened|registered|joined|member|version|warranty|valid|expires?|expired"
+    r"(?<![^\W_])(?i:since|from|until|till|created|opened|registered|joined|member|version|warranty|valid|expires?|expired"
     r"|siden|fra|seit|ab|depuis|desde|sinds|vanaf|od|från)[ \t:]*(?:on|den|am|le|el|op)?[ \t]*$"
 )
 
@@ -264,7 +264,7 @@ def not_dates_or_amounts(find: Find) -> Find:
 
 _NUMBER = re.compile(r"(?<![\w\[\]./:#@$€£+-])\d{6,24}(?![\w\]]|[.,:/-]\d)")
 _TICKET_WORDS = re.compile(
-    r"(?i:ticket|tickets|ticketnummer|ticketnr|case|sag|sagsnummer|sagsnr|fall|vorgang|dossier|caso|zaak|zgłoszenie"
+    r"(?<![^\W_])(?i:ticket|tickets|ticketnummer|ticketnr|case|sag|sagsnummer|sagsnr|fall|vorgang|dossier|caso|zaak|zgłoszenie"
     r"|zgłoszenia|ärende|incident|issue|build|version|order|ordre|ordrenummer|bestilling|bestellung|bestellnummer"
     r"|commande|pedido|bestelling|zamówienie|zamówienia|invoice|faktura|fakturanummer|rechnung|facture|factura|factuur"
     r"|booking|reservation|reference|ref|tracking|sendung|shipment)[ \t]*(?:no\.?|nr\.?|number|nummer|n[º°o])?[ \t:#]*$"
