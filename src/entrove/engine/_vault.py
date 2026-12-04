@@ -12,7 +12,11 @@ import json
 import re
 from collections.abc import AsyncGenerator, Mapping
 from contextlib import asynccontextmanager
+from datetime import date, time
+from decimal import Decimal
+from enum import Enum
 from typing import Any, NoReturn
+from uuid import UUID
 
 from pydantic import BaseModel
 from pydantic_ai import RunContext
@@ -96,21 +100,32 @@ def _encoded_str(vault: Vault, text: str, key: str | None) -> str:
 
 
 def _decoded(vault: Vault, value: Any) -> Any:
-    """`value` with every string, mapping key, number and model field in it decoded, without validating again."""
+    """`value` with every string, mapping key, number, date and model or dataclass field in it decoded, without
+    validating again. A type it can't look inside fails as an unknown value, rather than reach a tool unread."""
+    if isinstance(value, Enum) or isinstance(value, bool) or value is None:
+        return value  # an enum's values are the tool's own
     if isinstance(value, str):
         return vault.decode(value)
-    if isinstance(value, bool) or value is None:
-        return value
     if isinstance(value, int | float):
         decoded = vault.decode(str(value))
         return value if decoded == str(value) else (int(decoded) if decoded.isdigit() else decoded)
+    if isinstance(value, date | time):  # a datetime is a date
+        decoded = vault.decode(value.isoformat())
+        return value if decoded == value.isoformat() else type(value).fromisoformat(decoded)
     if isinstance(value, Mapping):
         return {_decoded(vault, k): _decoded(vault, v) for k, v in value.items()}
-    if isinstance(value, list | tuple):
+    if isinstance(value, list | tuple | set | frozenset):
         return type(value)(_decoded(vault, v) for v in value)
     if isinstance(value, BaseModel):
         return value.model_copy(update={f: _decoded(vault, getattr(value, f)) for f in type(value).model_fields})
-    return value
+    if dataclasses.is_dataclass(value) and not isinstance(value, type):
+        fields = {f.name: _decoded(vault, getattr(value, f.name)) for f in dataclasses.fields(value) if f.init}
+        return dataclasses.replace(value, **fields)
+    if isinstance(value, Decimal | UUID | bytes):
+        if vault.decode(str(value)) != str(value):
+            raise VaultError("a value the vault can't swap back in place")
+        return value
+    raise VaultError(f"an argument of type {type(value).__name__}, which the vault can't read")
 
 
 def _part(vault: Vault, part: Any) -> Any:
