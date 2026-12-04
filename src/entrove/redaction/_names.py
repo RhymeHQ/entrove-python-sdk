@@ -5,7 +5,7 @@ Everything here is rules and small word lists in `data/names`: a list of given n
 written capitalised but aren't names (function words, greetings, labels, everyday support nouns, in the languages the
 SDK sees), and names that are also everyday words ("Grace", "Will", "Brown"). A given name counts on its own; one that
 is also a word counts only with a surname after it. A spec's `vocabulary` (brands, products, help-centre terms) and
-`not_names` are never taken as a name, nor a gift card's brand ("a Ted Baker gift card"). These passes run in the
+`not_names` are never taken as a name, nor are the well-known brands of `data/names/brands.txt` or a brand field. These passes run in the
 generic layer, spec or none.
 """
 
@@ -144,8 +144,8 @@ class NameRules:
         return [("name", self.protect(f)) for f in finds if f is not None]
 
     def protect(self, find: Find) -> Find:
-        """`find`, without what touches a placeholder, names a gift card's brand ("a Ted Baker gift card", "carte
-        cadeau Fnac") or lies within a vocabulary phrase: "Ted Baker" alone is a brand, but "Zara Ahmed" and "Maria
+        """`find`, without what touches a placeholder, fills a brand field ("Brand: John Lewis") or lies within a
+        vocabulary phrase: "Ted Baker" alone is a brand, but "Zara Ahmed" and "Maria
         Costa" are names that hold one."""
 
         def protected(text: str) -> list[_Span]:
@@ -341,27 +341,20 @@ class NameRules:
         return _folded(" ".join(kept))
 
 
-# A brand between an article (or "Re:") and a gift-card word: "a Ted Baker gift card", "Re: Pandora gift card", "ein
-# Zalando Gutschein". A person's name is written there only as a possessive, which isn't taken: "Jane Doe gift card",
-# "the voucher Anna received" and "Store: Jane Doe" stay names.
-_GIFT = (
-    r"e-?gift(?:[ \t-]?card)?|gift[ \t-]?(?:card|voucher|certificate)s?|giftcards?|vouchers?|gavekort(?:et)?|presentkort"
-    r"|gåvokort|gutschein(?:e|s)?|geschenk(?:karte|gutschein)n?|cartes?[ \t]cadeaux?|bons?[ \t]d['’]achat|cadeau(?:kaart|bon)"
-    r"|tarjetas?[ \t]regalo|cheques?[ \t]regalo|kart[aęy][ \t]podarunkow(?:a|ą|ej)|bony?[ \t]podarunkow[ey]"
-)
-_GIFT_AFTER = re.compile(rf"[ \t]{{1,3}}(?i:{_GIFT})(?![^\W_])")
-_ARTICLE_BEFORE = re.compile(
-    r"(?:(?<![^\W_])(?i:a|an|the|et|en|ein|eine|einen|einem|un|une|een|het|el|la|le)|(?i:re|aw|sv|fw|fwd|wg):)[ \t]{1,3}$"
-)
 # A field that holds a brand: "Brand: Ted Baker", "merchant=John Lewis".
 _BRAND_KEY = re.compile(r"(?<![^\W_])(?i:brand|merchant|retailer|marke|marque|marca|merk|marka)[ \t]*[:=][ \t]*$")
 
 
 def _brand(text: str, start: int, end: int) -> bool:
-    """Whether text[start:end] names the brand of a gift card next to it, or fills a brand field."""
-    before = max(0, start - 40)
-    gift = _GIFT_AFTER.match(text, end) and _ARTICLE_BEFORE.search(text, before, start)
-    return bool(gift or _BRAND_KEY.search(text, before, start))
+    """Whether text[start:end] fills a brand field. Brands elsewhere are known only from a vocabulary (`brands`)."""
+    return bool(_BRAND_KEY.search(text, max(0, start - 40), start))
+
+
+@cache
+def brands() -> tuple[str, ...]:
+    """The generic layer's vocabulary: well-known brands written like a name ("Ted Baker", "Tim Hortons")."""
+    text = files(__package__).joinpath("data", "names", "brands.txt").read_text(encoding="utf-8")
+    return tuple(line.strip() for line in text.splitlines() if line.strip() and not line.startswith("#"))
 
 
 def _local_parts(local: str) -> list[str]:

@@ -208,5 +208,7 @@ def test_an_id_with_pii_is_refused_without_its_value(caplog, fields, field):
     ],
     ids=["typical", "luhn-valid", "nir-shaped", "personnummer-shaped", "name-like-key", "code-shaped", "uuid"],
 )
-def test_ids_without_pii_pass_unchanged(activity):
-    assert redact_activity(activity).to_api() == activity.to_api()
+# With a client's spec, empty here, the generic layer's names and shapes still don't refuse an id or key.
+@pytest.mark.parametrize("spec", [None, RedactionSpec.from_dict({"version": 1})], ids=["no-spec", "empty-spec"])
+def test_ids_without_pii_pass_unchanged(activity, spec):
+    assert redact_activity(activity, spec=spec).to_api() == activity.to_api()

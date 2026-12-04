@@ -42,8 +42,9 @@ def test_the_generic_layer_is_the_default():
 @pytest.mark.parametrize(
     ("text", "expected"),
     [
-        # A gift card's brand after an article isn't a name, nor one in a brand field; a person anywhere else is.
-        ("I bought a Ted Baker gift card for Jane Doe", "I bought a Ted Baker gift card for [name]"),
+        # A well-known brand isn't a name, nor one in a brand field; a person next to a gift-card word still is.
+        ("I bought a Tim Hortons gift card for Jane Doe", "I bought a Tim Hortons gift card for [name]"),
+        ("Re: the Jane Doe gift card", "Re: the [name] gift card"),
         ("Brand: John Lewis. Store: Jane Doe called", "Brand: John Lewis. Store: [name] called"),
         ("the voucher Anna Müller received", "the voucher [name] received"),
         # An upper-snake status isn't a bank word, so the number after it is kept; a snake_case key is one.

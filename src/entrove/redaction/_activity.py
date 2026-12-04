@@ -294,8 +294,8 @@ def redact_activity(
 
     `spec` and `known` are as for `redact_text`; an id is refused too if it holds a spec shape marked `refuse_in_ids`.
     """
-    # Keys go through the client's own spec only: the generic layer's name passes would refuse "Hello World".
-    key_spec = None if spec is None else resolve(spec)
+    # Keys go through the client's own spec only: the generic layer's name cues would refuse "Hello World".
+    key_spec = None if spec is None else resolve(spec).own
     spec = resolve(spec)
     passes = known_passes(known)
 

@@ -37,7 +37,7 @@ from ._ids import not_after_ticket_words, not_dates_or_amounts
 from ._infer import InferError, infer
 from ._known import fold
 from ._mask import VALIDATORS, MaskError, compile_mask
-from ._names import NameRules, given_names, stop_words
+from ._names import NameRules, brands, given_names, stop_words
 from ._phones import PLANS
 
 type _Span = tuple[int, int]
@@ -412,6 +412,7 @@ class RedactionSpec:
         # Turn on `_structured`'s detectors: phone plans, addresses and the rest; see there.
         self.regions = regions
         self.leftover_ids = leftover_ids
+        self.own = self  # without `_defaults`; see `from_dict`
 
     def __repr__(self) -> str:
         return f"RedactionSpec(shapes={[s.name for s in self._shapes]})"
@@ -482,7 +483,7 @@ class RedactionSpec:
         if any(len(v) > 100 or sum(c.isalnum() for c in v) < 2 for v in vocabulary):
             raise RedactionSpecError("vocabulary entries are at most 100 characters, each with two letters or digits")
         folded = frozenset(n.casefold() for n in not_names)
-        names = NameRules(folded, vocabulary, _NOT_NEIGHBOURS)
+        names = NameRules(folded, (*vocabulary, *brands()), _NOT_NEIGHBOURS)
         # No `regions` means every region; a spec narrows them by naming some.
         regions = tuple(PLANS)
         if data.get("regions") is not None:
@@ -492,9 +493,20 @@ class RedactionSpec:
         leftover_ids = _flag("spec", data, "leftover_ids")
         if leftover_ids and not regions:
             raise RedactionSpecError("leftover_ids needs regions")
+        # The client's own spec alone, as base ran it: for activity keys, which the generic name cues would refuse.
+        own = cls(
+            list(shapes),
+            keep,
+            _name_cues(list(cues), folded),
+            folded,
+            NameRules(folded, vocabulary, _NOT_NEIGHBOURS),
+            regions,
+            leftover_ids,
+        )
         shapes += _default_shapes(regions, {s.name for s in shapes})
         cues += tuple(c for c in defaults.NAME_CUES if c not in cues)
         spec = cls(shapes, keep, _name_cues(list(cues), folded), folded, names, regions, leftover_ids)
+        spec.own = own
         spec._self_test()
         return spec
 
