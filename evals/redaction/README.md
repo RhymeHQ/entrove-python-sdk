@@ -40,12 +40,14 @@ tickets every time. Each ticket has gold spans `{start, end, kind, detail}` and 
   The split also changes the seed, so dev and test values differ too.
 
 - **Known fields.** Each ticket also carries the structured fields the agentic CS agent holds, as `known` keyed by
-  placeholder kind: the requester's name and email always, a cardholder name in 30% of tickets (half the time someone
-  else, the gift's recipient), and the order id in 70% of the tickets that mention one (from the intake form). Names
+  placeholder kind: the requester's email always; the requester's name as the full name (75%), the first name only
+  (15%) or not at all (10%); a cardholder name in 30% of tickets (half the time someone else, the gift's recipient);
+  and the order id in 70% of the tickets that mention one (from the intake form). Names
   in the thread, other people's signatures and the agent's name are not fields, so they stay unknown. Known fields
   come from their own RNG, so the tickets are identical with and without `--known`.
 - **Name forms.** Each gold name has a `form`: `lowercase` or `possessive` when written so, otherwise where it sits:
-  `greeting`, `sign_off`, `header` (a field, label or email header), `chat` (a chat line's speaker) or `mid_sentence`.
+  `greeting`, `sign_off`, `header` (a field, a label, an email header or a quote attribution), `chat` (a chat line's
+  speaker) or `mid_sentence`.
   Names are also split by whether every word is in the ticket's known name fields.
 
 ## The metrics

@@ -186,16 +186,22 @@ def _render(template: str, t: _Ticket, out: Sample) -> None:
 
 def _known_fields(t: _Ticket, sample: Sample) -> dict[str, list[str]]:
     """What a real ticket carries as fields, not text: the requester's name and email, sometimes a cardholder name
-    (often someone else, the gift's recipient), and the order id when the intake form asked for it. Names in the
+    (half the time someone else, the gift's recipient), and the order id when the intake form asked for it. Names in the
     thread, other people's signatures and the agent's own name are not fields, so they stay unknown.
 
     It draws from its own RNG, so the tickets are the same with or without known values.
     """
     rng = random.Random(f"known:{sample.id}")
     email = t.cache["email"][0][0] if "email" in t.cache else v.email(rng, t.person)
-    known = {"name": [t.person.full], "email": [email]}
+    known: dict[str, list[str]] = {"email": [email]}
+    # The requester name field is often the full name, sometimes only a first name, sometimes empty (a web form or
+    # an email with no display name).
+    requester = rng.choices([t.person.full, t.person.first, ""], weights=[75, 15, 10])[0]
+    names = [requester] if requester else []
     if rng.random() < 0.3:
-        known["name"].append(t.other.full if rng.random() < 0.5 else t.person.full)
+        names.append(t.other.full if rng.random() < 0.5 else t.person.full)
+    if names:
+        known["name"] = names
     if "order_id" in t.cache and rng.random() < 0.7:
         known["id"] = [t.cache["order_id"][0][0]]
     return known
@@ -211,34 +217,46 @@ def _in_known(name: str, known_names: list[str]) -> bool:
     return True
 
 
+# A field label right before the name: "Name: ", "requester_name=", '"requester_name": "', "| Requester: ".
 _LABEL = re.compile(r"(?:^|[|;,{]\s*)\"?[\w ._-]{1,30}\"?\s*[:=]\s*\"?\s*$")
+_EMAIL_HEADER = re.compile(r"\b(?:From|To|Fra|Von|De|Van|Od):?\s*$")
+# After a name in a field: nothing more on the line, or the next field ("; dob=", " | Channel", '", "', ",", " <a@b>").
+_FIELD_END = re.compile(r"\s*(?:<[^>\s]+>|\([^)\s]+\))?\s*(?:$|[;|,\"}])")
 _GREETING = re.compile(
-    r"(?i:\b(?:hi|hello|hey|dear|thanks|hej|kære|hallo|guten tag|bonjour|salut|hola|beste|hoi|cześć|witam)"
-    r"(?: there)?,?\s*)$"
+    r"^\s*(?i:hi|hello|hey|dear|hej|kære|hallo|guten tag|bonjour|salut|hola|beste|hoi|cześć|witam)(?: there)?,?\s*$"
 )
-_SIGN_OFF = re.compile(
-    r"(?i:\b(?:thanks|regards|cheers|wishes|hilsen|vh|mvh\.?|grüßen|grüße|lg|cordialement|d'avance|à vous|journée"
-    r"|saludo|gracias|atentamente|saludos|groet|groetjes|mvg|gr|pozdrawiam|poważaniem|dzięki)[,!.]?\s*)$"
+# A closing phrase that starts its line or follows a sentence: "Kind regards,", "Mvh.", "Bien à vous,", "Thanks, ".
+_CLOSING = (
+    r"(?i:(?:[\w'’]+ ){0,2}(?:thanks|regards|cheers|wishes|hilsen|vh|mvh\.?|grüßen|grüße|lg|cordialement|d'avance"
+    r"|à vous|journée|saludo|gracias|atentamente|saludos|groet|groetjes|mvg|gr|pozdrawiam|poważaniem|dzięki))[,!.]?"
 )
-_CHAT_SPEAKER = re.compile(r"^(?:\S+ )?(?:Visitor \()?$")
+_SIGN_OFF_BEFORE = re.compile(rf"(?:^\s*|[.!?]\s+){_CLOSING}\s*$")
+_SIGN_OFF_LINE = re.compile(rf"^\s*{_CLOSING}\s*$")
+# A chat line's speaker: a timestamp of one or two words ("14:02", "14:02 CET"), then the name, then ":" or, for a
+# widget visitor, "Visitor (" before it and "):" after.
+_CHAT_BEFORE = re.compile(r"^\S*\d\S* (?:[A-Z]{2,4} )?(?:Visitor \()?$")
 
 
 def _name_form(text: str, span: Span) -> str:
-    """lowercase or possessive when written so; otherwise where the name sits: greeting, sign-off, header (a field,
-    label or email header), chat (a chat line's speaker) or mid-sentence."""
+    """lowercase or possessive when written so; otherwise where the name sits: greeting, sign_off, header (a field,
+    label or email header, where nothing but the next field follows the name), chat (a chat line's speaker) or
+    mid_sentence. Quote attributions ("On …, Jane Doe <a@b> wrote:") count as headers."""
     if span.detail in ("lowercase", "possessive"):
         return span.detail
     line_start = text.rfind("\n", 0, span.start) + 1
     before = text[line_start : span.start]
-    prev_line = text[text.rfind("\n", 0, max(line_start - 1, 0)) + 1 : max(line_start - 1, 0)]
-    if _SIGN_OFF.search(before) or (not before.strip() and _SIGN_OFF.search(prev_line)):
-        return "sign_off"
-    if _GREETING.search(before):
-        return "greeting"
-    if span.detail == "header" or _LABEL.search(before) or re.search(r"\b(?:From|To|Fra|Von|De|Van|Od):?\s*$", before):
-        return "header"
-    if _CHAT_SPEAKER.match(before) and text.startswith((":", " ("), span.end):
+    after = text[span.end : (text.find("\n", span.end) + 1 or len(text) + 1) - 1]
+    previous = [line for line in text[:line_start].split("\n")[:-1] if line.strip()][-1:]
+    if _CHAT_BEFORE.match(before) and (after.startswith(":") or (before.endswith("(") and after.startswith("):"))):
         return "chat"
+    if _SIGN_OFF_BEFORE.search(before) or (not before.strip() and previous and _SIGN_OFF_LINE.match(previous[0])):
+        return "sign_off"
+    if _GREETING.match(before):
+        return "greeting"
+    if span.detail == "header" or after.startswith((" <", " wrote:")):
+        return "header"
+    if (_LABEL.search(before) or _EMAIL_HEADER.search(before) or before.endswith(",")) and _FIELD_END.match(after):
+        return "header"
     return "mid_sentence"
 
 
@@ -275,6 +293,6 @@ def generate(split: str, n: int, seed: int) -> list[Sample]:
         sample.known = _known_fields(t, sample)
         for span in sample.spans:
             if span.kind == "name":
-                span.in_known = _in_known(sample.text[span.start : span.end], sample.known["name"])
+                span.in_known = _in_known(sample.text[span.start : span.end], sample.known.get("name", []))
         samples.append(sample)
     return samples
