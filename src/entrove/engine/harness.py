@@ -10,7 +10,9 @@ from collections.abc import Sequence
 
 from pydantic_ai.models import Model
 
+from ..redaction import Vault
 from ..types import Activity, ActivityStatus, MetadataScalar, ModelCall, ModelUsage, StepRef, ToolCall, WorkflowPrompt
+from ._vault import vault_model
 from .loop import final_action_name, model_usage, run_final_action_checks, run_plan
 from .plan import ExecutionPlan, interpret
 from .profile import AgentProfile, TurnFailed, TurnResult, error_frames
@@ -32,29 +34,38 @@ MAX_TOOL_CALLS = 500  # the most an activity's `tools` takes
 
 
 async def run_turn[DepsT: EngineDeps](
-    workflow: WorkflowPrompt, deps: DepsT, *, external_id: str, profile: AgentProfile[DepsT], model: Model
+    workflow: WorkflowPrompt,
+    deps: DepsT,
+    *,
+    external_id: str,
+    profile: AgentProfile[DepsT],
+    model: Model,
+    vault: Vault | None = None,
 ) -> TurnResult:
     """Run one unit of work through the workflow the caller fetched, with the profile's tools, final-action checks and hooks.
 
     `external_id` is the activity's; an invalid one raises `ValueError` before the turn starts. The activity's
     `occurred_at` is the turn's start: `deps.now` if the deps have it, else the first `traced_step` or this call,
     whichever came first. Every call's `offset_ms`, the `model_calls` and `duration_ms` count from it.
+
+    With a `vault` (one per turn, holding the turn's known values), every model in the turn, the summary model too, is
+    sent dummies in place of PII; tools and the final-action checks get real values; step summaries get placeholders.
     """
     result = _start(external_id, workflow, deps)
     try:
         plan = interpret(workflow, profile.registry)
         _note(result.activity, "workflow_notes", plan.notes)
     except Exception as e:
-        raise await _failed(e, deps, result, profile) from e
-    return await _run(plan, deps, result, profile=profile, model=model)
+        raise await _failed(e, deps, result, profile, vault=vault) from e
+    return await _run(plan, deps, result, profile=profile, model=model, vault=vault)
 
 
 async def stop_turn[DepsT: EngineDeps](
-    reason: str, deps: DepsT, *, external_id: str, profile: AgentProfile[DepsT]
+    reason: str, deps: DepsT, *, external_id: str, profile: AgentProfile[DepsT], vault: Vault | None = None
 ) -> TurnResult:
     """End a unit of work that has no workflow to run (none chosen, or none servable) as `fallback_action(reason)`."""
     plan = ExecutionPlan(None, stop_reason=reason)
-    return await _run(plan, deps, _start(external_id, None, deps), profile=profile, model=None)
+    return await _run(plan, deps, _start(external_id, None, deps), profile=profile, model=None, vault=vault)
 
 
 def _start(external_id: str, workflow: WorkflowPrompt | None, deps: EngineDeps) -> TurnResult:
@@ -72,6 +83,7 @@ async def _run[DepsT: EngineDeps](
     *,
     profile: AgentProfile[DepsT],
     model: Model | None,
+    vault: Vault | None,
 ) -> TurnResult:
     """Run the loop and final-action checks (or the plan's stop, checked once), enforce, commit and record.
 
@@ -83,7 +95,7 @@ async def _run[DepsT: EngineDeps](
         deps.plan = plan
         if plan.stop_reason is None:
             assert model is not None
-            result.terminal = await run_plan(plan, deps, vetoes, usage, profile=profile, model=model)
+            result.terminal = await run_plan(plan, deps, vetoes, usage, profile=profile, model=model, vault=vault)
             if usage:
                 activity.usage = usage
             # Where the loop was when it ended: a fallback's mapped step may be one it never reached.
@@ -106,9 +118,9 @@ async def _run[DepsT: EngineDeps](
         async with _Traced(deps, "commit", None):
             await profile.commit(deps, plan, result)
     except Exception as e:
-        raise await _failed(e, deps, result, profile, usage) from e
+        raise await _failed(e, deps, result, profile, usage, vault=vault) from e
     duration_ms = turn_trace(deps).elapsed_ms()  # the turn, up to the summary: that is timed on its own
-    await _summarize(deps, activity, profile, profile.summary_timeout)  # never raises
+    await _summarize(deps, activity, profile, profile.summary_timeout, vault)  # never raises
     _finish(result, deps, duration_ms)
     try:
         await profile.record(deps, result)
@@ -124,6 +136,8 @@ async def _failed[DepsT: EngineDeps](
     result: TurnResult,
     profile: AgentProfile[DepsT],
     usage: list[ModelUsage] | None = None,
+    *,
+    vault: Vault | None = None,
 ) -> TurnFailed:
     """Record the turn as failed (type, frames, the step reached, the usage so far; never the message).
 
@@ -138,7 +152,7 @@ async def _failed[DepsT: EngineDeps](
     _note(activity, "error_type", type(error).__name__)
     _note(activity, "error_frames", error_frames(error))
     duration_ms = turn_trace(deps).elapsed_ms()
-    await _summarize(deps, activity, profile, profile.summary_failure_timeout)
+    await _summarize(deps, activity, profile, profile.summary_failure_timeout, vault)
     _finish(result, deps, duration_ms)
     try:
         await profile.record(deps, result)
@@ -149,7 +163,7 @@ async def _failed[DepsT: EngineDeps](
 
 
 async def _summarize[DepsT: EngineDeps](
-    deps: DepsT, activity: Activity, profile: AgentProfile[DepsT], timeout: float
+    deps: DepsT, activity: Activity, profile: AgentProfile[DepsT], timeout: float, vault: Vault | None
 ) -> None:
     """Set the activity's `step_summaries` from the profile's `summary_model`, if any; never raises.
 
@@ -160,12 +174,21 @@ async def _summarize[DepsT: EngineDeps](
     model = profile.summary_model
     if model is None or not steps or any(c.name == "summarize_steps" for c in deps.trace):
         return
+    if vault is not None:
+        model = vault_model(model, vault)
     async with _Traced(deps, "summarize_steps", None) as call:
         try:
             assert deps.plan is not None
             prompt = summary_input(deps.plan, deps.trace, turn_trace(deps).messages, steps)
             summaries, responses = await asyncio.wait_for(
-                summarize(model, prompt, steps, max_tokens=profile.summary_max_tokens), timeout
+                summarize(
+                    model,
+                    prompt,
+                    steps,
+                    max_tokens=profile.summary_max_tokens,
+                    scrub=vault.placeholders if vault else None,
+                ),
+                timeout,
             )
         except Exception as e:
             call.ok = False

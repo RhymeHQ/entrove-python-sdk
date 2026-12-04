@@ -2,8 +2,10 @@ import asyncio
 import contextlib
 import dataclasses
 import re
+import sys
 import time
 from datetime import UTC, datetime, timedelta
+from pathlib import Path
 
 import pytest
 from pydantic_ai import ModelRequest, ModelResponse, ToolCallPart
@@ -14,14 +16,16 @@ from pydantic_ai.models.function import FunctionModel
 from entrove import ModelUsage, StepRef, ToolCall
 from entrove.engine import TurnFailed, harness, run_turn, stop_turn, traced_model, traced_step, turn_model_calls
 from entrove.engine.registry import call_step
+from entrove.redaction import Vault
 from entrove.testing import AsyncFakeEntrove
 
+ROOT = Path(__file__).parents[2]
 OK = ("reply", {"body": "Here is how to fix it."})
 REFUND = ("reply", {"body": "We will refund you."})
 
 
-def _turn(flow, deps, model, profile):
-    return asyncio.run(run_turn(flow, deps, external_id="t:1", profile=profile, model=model))
+def _turn(flow, deps, model, profile, vault=None):
+    return asyncio.run(run_turn(flow, deps, external_id="t:1", profile=profile, model=model, vault=vault))
 
 
 def test_a_turn_runs_the_fetched_workflow_to_a_final_action_that_passes_its_checks(flow, deps, profile, scripted):
@@ -329,3 +333,43 @@ def test_error_frames_keep_the_agents_own_frames_over_library_internals():
     assert not [f for f in frames if f.startswith("thread.py")]
     assert "my_agent/tools.py:2:run_tool" in frames  # the agent's own frame survives
     assert frames[-1] == "pydantic_ai/models.py:2:lib40"  # and the raise site
+
+
+def test_a_vaulted_turn_sends_no_pii_to_any_model(flow, deps, profile):
+    """Safety: with a vault, every model in the turn (the loop's, the summary's) gets only encoded text, while the
+    tools and the final action get real values back, and a value the model was never given never reaches a tool."""
+    sys.path.insert(0, str(ROOT))  # the eval's ticket generator sits beside the package, not in it
+    from evals.redaction.generate import ACCEPTED, generate
+
+    ticket = generate("dev", 1, 0)[0]
+    known: dict[str, list[str]] = {}
+    for span in ticket.spans:
+        known.setdefault(min(ACCEPTED[span.kind]), []).append(ticket.text[span.start : span.end])
+    gold = {v for values in known.values() for v in values} | {w for n in known["name"] for w in n.split()}
+    vault = Vault(ROOT / "examples/redaction/agentic_cs.json", known)
+    received: list[str] = []
+
+    def loop(messages, info):  # a made-up email, refused; then the requester's as given; then a reply naming them
+        received.append(repr(messages) + repr(info))
+        given = re.search(r"Requester: (\w+) \w+ \(([^)]+)\)", repr(messages))
+        assert given is not None
+        script = [("lookup", {"ref": "someone.else@gmail.com"}), ("lookup", {"ref": given[2]})]
+        script.append(("reply", {"body": f"Hi {given[1]}"}))
+        return ModelResponse(parts=[ToolCallPart(*script[sum(isinstance(m, ModelResponse) for m in messages)])])
+
+    def summarise(messages, info):
+        received.append(repr(messages) + repr(info))
+        greeted = re.search(r"Hi (\w+)", repr(messages))
+        assert greeted is not None
+        steps = [{"step": "find", "text": f"Found {greeted[1]}'s order."}]
+        return ModelResponse(parts=[ToolCallPart(info.output_tools[0].name, {"steps": steps})])
+
+    deps.found = ticket.text  # the tool's result holds the ticket's PII too
+    profile = dataclasses.replace(profile, prompt=lambda d: [ticket.text], summary_model=FunctionModel(summarise))
+    result = _turn(flow, deps, FunctionModel(loop), profile, vault)
+
+    sent = "\n".join(received).casefold()
+    assert len(received) == 4 and not [g for g in gold if g.casefold() in sent]
+    assert deps.looked_up == known["email"]
+    assert result.terminal.body == f"Hi {known['name'][0].split()[0]}"
+    assert [s.text for s in result.activity.step_summaries or []] == ["Found [name]'s order."]

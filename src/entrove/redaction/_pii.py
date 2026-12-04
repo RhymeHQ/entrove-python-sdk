@@ -99,6 +99,22 @@ class _Working:
         """The text as given under each `[kind]` mask so far."""
         return [self.given[start:end] for new, (start, end) in self._masked if new == f"[{kind}]"]
 
+    def found(self) -> list[tuple[int, int, str]]:
+        """Each mask's span in the text as given and its kind, in text order: what `result` puts placeholders at."""
+        out: list[tuple[int, int, str]] = []
+        k = 0
+        while k < len(self.text):
+            if mask := self.mask_ids[k]:
+                j = k
+                while j < len(self.text) and self.mask_ids[j] == mask:
+                    j += 1
+                start, end = self.spans[k][0], self.spans[j - 1][1]
+                out.append((start, end, self.text[k:j].strip("[]")))
+                k = j
+            else:
+                k += 1
+        return out
+
     def result(self) -> str:
         """The text as given, with each mask's placeholder in place of the span it came from."""
         out: list[str] = []
@@ -235,6 +251,13 @@ type Known = Mapping[str, Iterable[str]]
 def _redact(
     text: str, *, heuristics: bool, spec: RedactionSpec | None = None, known: list[_Pass] | None = None
 ) -> Redacted:
+    working, kinds = _detect(text, heuristics=heuristics, spec=spec, known=known)
+    return Redacted(working.result(), frozenset(typing.cast(set[PiiKind], kinds)))
+
+
+def _detect(
+    text: str, *, heuristics: bool, spec: RedactionSpec | None, known: list[_Pass] | None
+) -> tuple[_Working, set[str]]:
     working = _Working(text, _keep(spec, known or []) if spec is not None else None)
     kinds: set[str] = set()
     # A validated spec shape runs first, but never inside what a checked rule or a known value finds, which is then
@@ -263,7 +286,12 @@ def _redact(
         # so a `[name]` already in the text changes nothing without them.
         neighbours = name_neighbours(spec.not_names if spec is not None else frozenset())
         run("name", spec.names.protect(neighbours) if spec is not None else neighbours)
-    return Redacted(working.result(), frozenset(typing.cast(set[PiiKind], kinds)))
+    return working, kinds
+
+
+def pii_spans(text: str, *, spec: RedactionSpec | None, known: list[_Pass]) -> list[tuple[int, int, str]]:
+    """Where `redact_text` would put each placeholder, as (start, end, kind) in `text`, in text order."""
+    return _detect(text, heuristics=True, spec=spec, known=known)[0].found()
 
 
 def _addresses(text: str) -> list[_Span]:

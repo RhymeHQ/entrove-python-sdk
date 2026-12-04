@@ -1,6 +1,7 @@
 """Step summaries: once per turn, the profile's `summary_model` notes what the agent did at each workflow step."""
 
 import json
+from collections.abc import Callable
 from typing import Any
 
 from pydantic import BaseModel, Field
@@ -115,9 +116,12 @@ def summary_input(plan: ExecutionPlan, trace: list[ToolCall], messages: list[Mod
 
 
 async def summarize(
-    model: Model, prompt: str, steps: list[str], *, max_tokens: int
+    model: Model, prompt: str, steps: list[str], *, max_tokens: int, scrub: Callable[[str], str] | None = None
 ) -> tuple[list[StepSummary], list[ModelResponse]]:
-    """Ask the model for one note per visited step; return the kept notes and the model's responses (for usage)."""
+    """Ask the model for one note per visited step; return the kept notes and the model's responses (for usage).
+
+    `scrub` rewrites each note before it is cut to length: a vault's `placeholders`, under one.
+    """
     agent = Agent(output_type=_Notes, instructions=INSTRUCTIONS, defer_model_check=True)
     run = await agent.run(
         prompt,
@@ -127,7 +131,7 @@ async def summarize(
     )
     notes: dict[str, str] = {}
     for note in run.output.steps:
-        text = " ".join(note.text.split())
+        text = " ".join((scrub(note.text) if scrub else note.text).split())
         if note.step in steps and note.step not in notes and text:
             notes[note.step] = _cut(text, MAX_STEP_SUMMARY_LENGTH)
     summaries = [StepSummary(step=s, text=notes[s]) for s in steps if s in notes][:MAX_STEP_SUMMARIES]

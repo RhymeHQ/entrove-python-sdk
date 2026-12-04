@@ -7,6 +7,7 @@ requester's name, say) and a `RedactionSpec` for those: with a spec, names after
 attributions, titles, initials, given names from a word list and names in email addresses are masked, each wherever
 else it appears. A spec, loaded from the client's own JSON or Markdown file, adds its own id shapes, keyword windows,
 values to keep and vocabulary, all model-free.
+A `Vault` swaps PII for same-shape dummies on the way into a model and back on the way out (see `entrove.engine`).
 `redact_activity` raises `RedactionRefused` when an id holds PII: the caller decides what to send. Entrove's own DLP on
 receipt is the fail-safe.
 """
@@ -14,6 +15,7 @@ receipt is the fail-safe.
 from ._activity import RedactionRefused, redact_activity
 from ._pii import PiiKind, Redacted, redact_text
 from ._spec import RedactionSpec, RedactionSpecError
+from ._vault import Vault, VaultError
 
 __all__ = [
     "PiiKind",
@@ -21,6 +23,8 @@ __all__ = [
     "RedactionRefused",
     "RedactionSpec",
     "RedactionSpecError",
+    "Vault",
+    "VaultError",
     "redact_activity",
     "redact_text",
 ]

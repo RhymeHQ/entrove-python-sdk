@@ -19,6 +19,8 @@ class Deps:
     trace: list = field(default_factory=list)
     now: datetime | None = None
     calls: list = field(default_factory=list)
+    found: str = "found"  # what `lookup` returns
+    looked_up: list = field(default_factory=list)  # the refs `lookup` was called with
 
 
 class Reply(BaseModel):
@@ -67,14 +69,15 @@ async def send(ctx: RunContext[Deps], to: str) -> str:
 async def lookup(ctx: RunContext[Deps], ref: str) -> str:
     """Look up a reference.
 
-    Returns: `found`.
+    Returns: what was found.
     Side effects: none.
     Constraints: none.
 
     Args:
         ref: The reference to look up.
     """
-    return "found"
+    ctx.deps.looked_up.append(ref)
+    return ctx.deps.found
 
 
 REGISTRY.register_terminal("reply", Reply, status="done")
