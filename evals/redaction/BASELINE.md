@@ -32,8 +32,8 @@ By detail on fresh (span recall; the same with and without the spec):
 | username/camel | 139 | 0.669 | | username/dashed | 161 | 0.702 |
 | username/year | 148 | 0.655 | | | | |
 
-`pin/bracketed` is a PIN or CVV in square brackets ("PIN [4821]"); the reviewer reports the SDK skips digits touching
-a bracket on purpose, so all of these leak.
+`pin/bracketed` is a PIN or CVV in square brackets ("PIN [4821]"). The SDK skips digits that touch a bracket on
+purpose (`src/entrove/redaction/_ids.py:124` and `:288`), so all of these leak.
 
 Negatives on fresh that something masks (survival, no spec → spec): `sku` 0.758 → 0.758, `error_code` 0.837 → 0.930,
 `brand` 0.880 → 1.000, `ticket_id` 0.998 → 0.996; amounts, dates, timestamps, versions and capitalised words survive.
