@@ -43,18 +43,11 @@ class VaultError(ValueError):
     """A value can't be swapped or swapped back. The message names a kind, never a value."""
 
 
-# Synthetic name words: plausible across the languages the SDK sees, but chosen to be rare as real names or words.
-_NAMES = """
-Alvaro Ambrin Arvel Ashby Aurin Balin Bastra Belwyn Brannoc Brisa Calder Carvel Cendra Corvin Dalvin Dariel Delwen
-Doran Elbrin Elvara Emrys Ennis Evarin Falwen Faren Fendrel Galen Garrow Hadria Halvar Helvi Ilsabet Imrel Ishtal
-Jarlo Jessamy Joriel Kaelin Kestrel Kirra Larkin Lisandra Lorwen Lunet Maelis Marwen Merrin Mirel Nadrel Nerys Nilsa
-Norvin Odalys Orwen Osric Pellam Perrin Quillon Radwin Rhosyn Riven Roswin Saffra Selwyn Sorrel Tamsin Taveron Tenley
-Thessaly Torvin Ulrika Ulwin Valdric Varena Velmar Wendel Wyndham Ysolde Yvaine Zarek Zephyra Zoltan Ardwen Bellamy
-Corriden Dunstan Elowen Feylin Gwendra Harrow Ingram Juniper Kilbride Linwood Merriam Nolwenn Oakhurst Pendry Quenby
-Rowntree Sallow Thornby Underhill Vellacott Whitlow Yarrow Ashdown Blakemore Carrow Dellow Eversley Fenwick Galloway
-Hollins Ivesdale Jessop Kettering Lockwood Marlow Netherby Orrell Pennick Quayle Rendell Stanmore Tolliver Upcott
-Varley Wexford Yelland
-""".split()
+# Synthetic name words, invented so that none is a real name, place or word ("Bravix", "Tavzand"): a real one would
+# be sent as a dummy and swapped back into someone else's name.
+_ONSETS = "Bra Cor Dav Elv Fen Gal Hask Ith Jor Kel Lor Mav Nev Orl Per Quel Ros Syl Tav Ulv Vash Wen Yor Zan".split()
+_ENDINGS = "vix zand thryl quin drex ryth zor kesh".split()
+_NAMES = [onset + ending for onset in _ONSETS for ending in _ENDINGS]
 _DOMAINS = ["example.org", "example.net", "example.com"]
 _TEST_NETS = ["192.0.2", "198.51.100", "203.0.113"]  # RFC 5737
 # Address words kept as written: they carry the address's form, not the person's.
@@ -227,7 +220,19 @@ _NAME_PART = re.compile(r"[^\W\d_](?:[^\W\d_]|['’](?=[^\W\d_]))*")
 class Vault:
     """Swaps one run's PII for dummies and back. Make one per run; see the module's docstring."""
 
-    __slots__ = ("_cache", "_dummies", "_finds", "_given", "_reals", "_secret", "_sent", "_spec", "_swap", "_version")
+    __slots__ = (
+        "_cache",
+        "_dummies",
+        "_finds",
+        "_given",
+        "_reals",
+        "_secret",
+        "_sent",
+        "_spec",
+        "_swap",
+        "_text",
+        "_version",
+    )
 
     def __init__(
         self,
@@ -242,6 +247,7 @@ class Vault:
         self._sent: dict[str, None] = {}  # what the model was given, folded, to tell its own values from new ones
         self._cache: tuple[int, dict[str, str]] = (0, {})
         self._version = 0
+        self._text = ""  # the text being encoded, as compared: a dummy must not already be in it
         self._finds: tuple[int, list[Any]] | None = None
         self._swap: tuple[int, re.Pattern[str] | None] | None = None
         if isinstance(known, Mapping):
@@ -274,6 +280,7 @@ class Vault:
         if (cached := self._cache[1].get(text)) is not None:
             return cached
         version = self._version
+        self._text = _key(text)
         spans = self._spans(text)
         for start, end, kind in spans:
             self._swapped(kind, text, start, end)
@@ -290,6 +297,7 @@ class Vault:
             self._cache = (self._version, {})
         self._cache[1][text] = encoded
         self._sent[" ".join(fold(encoded)[0].split())] = None
+        self._text = ""
         return encoded
 
     def decode(self, text: str) -> str:
@@ -301,7 +309,8 @@ class Vault:
             rest = dummies.sub("", value) if dummies else value
             if not _key(rest) or _key(value) in self._reals:
                 continue
-            if " ".join(fold(value)[0].split()) not in "\n".join(self._sent):
+            given = r"\s+".join(map(re.escape, fold(value)[0].split()))
+            if not re.search(rf"(?<![^\W_]){given}(?![^\W_])", "\n".join(self._sent)):
                 raise VaultError(f"holds a value of kind {kind} that the model was never given")
         return self._replace(text, lambda real, kind, written: _as_written(real, kind, written))
 
@@ -341,7 +350,8 @@ class Vault:
         return random.Random(digest)
 
     def _free(self, key: str, real_key: str) -> bool:
-        return bool(key) and key != real_key and key not in self._reals and key not in self._dummies
+        free = key != real_key and key not in self._reals and key not in self._dummies
+        return bool(key) and free and key not in self._text
 
     def _name(self, part: str) -> str:
         if len(part) < 2:

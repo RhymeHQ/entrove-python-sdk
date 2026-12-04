@@ -7,12 +7,13 @@ interpretation included, is recorded as a failed turn and raised as TurnFailed.
 import asyncio
 import logging
 from collections.abc import Sequence
+from functools import partial
 
 from pydantic_ai.models import Model
 
 from ..redaction import Vault
 from ..types import Activity, ActivityStatus, MetadataScalar, ModelCall, ModelUsage, StepRef, ToolCall, WorkflowPrompt
-from ._vault import vault_model
+from ._vault import encoded_value, vault_model
 from .loop import final_action_name, model_usage, run_final_action_checks, run_plan
 from .plan import ExecutionPlan, interpret
 from .profile import AgentProfile, TurnFailed, TurnResult, error_frames
@@ -179,7 +180,8 @@ async def _summarize[DepsT: EngineDeps](
     async with _Traced(deps, "summarize_steps", None) as call:
         try:
             assert deps.plan is not None
-            prompt = summary_input(deps.plan, deps.trace, turn_trace(deps).messages, steps)
+            encode = partial(encoded_value, vault) if vault else (lambda value: value)
+            prompt = summary_input(deps.plan, deps.trace, turn_trace(deps).messages, steps, encode)
             summaries, responses = await asyncio.wait_for(
                 summarize(
                     model,

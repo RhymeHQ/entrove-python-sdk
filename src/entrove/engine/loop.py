@@ -24,7 +24,7 @@ from pydantic_ai.usage import RequestUsage
 from ..redaction import Vault
 from ..types import ModelUsage
 from ._traced_model import model_name as _model_name
-from ._vault import DecodingToolset, decoded_output, vault_model
+from ._vault import DecodingToolset, decoded_args, vault_model
 from .plan import ExecutionPlan
 from .profile import AgentProfile, Check
 from .registry import EngineDeps, Refusal, _Traced, step_reached, turn_trace
@@ -115,7 +115,7 @@ async def run_plan[DepsT: EngineDeps](
     @agent.output_validator
     async def validate(ctx: RunContext[DepsT], output: BaseModel) -> BaseModel:
         if vault is not None:
-            output = decoded_output(vault, output)  # a Refusal here is retried as a check's veto is
+            output = decoded_args(vault, output)  # a Refusal here is retried as a check's veto is
         codes: list[str] = []
         failed = await run_final_action_checks(profile, ctx, plan, output, codes)
         if failed:

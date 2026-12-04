@@ -2,7 +2,6 @@ import asyncio
 import contextlib
 import dataclasses
 import re
-import sys
 import time
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
@@ -335,10 +334,10 @@ def test_error_frames_keep_the_agents_own_frames_over_library_internals():
     assert frames[-1] == "pydantic_ai/models.py:2:lib40"  # and the raise site
 
 
-def test_a_vaulted_turn_sends_no_pii_to_any_model(flow, deps, profile):
+def test_a_vaulted_turn_sends_no_pii_to_any_model(flow, deps, profile, monkeypatch):
     """Safety: with a vault, every model in the turn (the loop's, the summary's) gets only encoded text, while the
     tools and the final action get real values back, and a value the model was never given never reaches a tool."""
-    sys.path.insert(0, str(ROOT))  # the eval's ticket generator sits beside the package, not in it
+    monkeypatch.syspath_prepend(str(ROOT))  # the eval's ticket generator sits beside the package, not in it
     from evals.redaction.generate import ACCEPTED, generate
 
     ticket = generate("dev", 1, 0)[0]
@@ -364,12 +363,12 @@ def test_a_vaulted_turn_sends_no_pii_to_any_model(flow, deps, profile):
         steps = [{"step": "find", "text": f"Found {greeted[1]}'s order."}]
         return ModelResponse(parts=[ToolCallPart(info.output_tools[0].name, {"steps": steps})])
 
-    deps.found = ticket.text  # the tool's result holds the ticket's PII too
+    deps.found = {known["email"][0]: {"ticket": ticket.text}}  # a structured result, with PII as a key too
     profile = dataclasses.replace(profile, prompt=lambda d: [ticket.text], summary_model=FunctionModel(summarise))
     result = _turn(flow, deps, FunctionModel(loop), profile, vault)
 
     sent = "\n".join(received).casefold()
     assert len(received) == 4 and not [g for g in gold if g.casefold() in sent]
     assert deps.looked_up == known["email"]
-    assert result.terminal.body == f"Hi {known['name'][0].split()[0]}"
+    assert result.terminal == profile.registry.final_actions["reply"](body=f"Hi {known['name'][0].split()[0]}")
     assert [s.text for s in result.activity.step_summaries or []] == ["Found [name]'s order."]

@@ -8,13 +8,30 @@ given.
 """
 
 import dataclasses
-from collections.abc import AsyncGenerator, Callable, Mapping
+import json
+import re
+from collections.abc import AsyncGenerator, Mapping
 from contextlib import asynccontextmanager
 from typing import Any, NoReturn
 
 from pydantic import BaseModel
 from pydantic_ai import RunContext
-from pydantic_ai.messages import CachePoint, ModelMessage, ModelRequest
+from pydantic_ai.messages import (
+    AudioUrl,
+    BinaryContent,
+    CachePoint,
+    DocumentUrl,
+    ImageUrl,
+    InstructionPart,
+    ModelMessage,
+    ModelRequest,
+    RetryPromptPart,
+    SystemPromptPart,
+    ToolReturnPart,
+    UploadedFile,
+    UserPromptPart,
+    VideoUrl,
+)
 from pydantic_ai.models import Model, ModelRequestParameters, StreamedResponse
 from pydantic_ai.models.wrapper import WrapperModel
 from pydantic_ai.settings import ModelSettings
@@ -29,34 +46,77 @@ UNKNOWN_VALUE = "unknown_value"
 _UNKNOWN_MESSAGE = "An argument holds a value that isn't in the conversation. Use only the values you were given."
 
 
-def _walk(value: Any, swap: Callable[[str], str]) -> Any:
-    """`value` with `swap` applied to every string in it, at any depth, mapping keys and plain values kept."""
+_MEDIA = (ImageUrl, AudioUrl, DocumentUrl, VideoUrl, BinaryContent, UploadedFile)
+# The request parts the loop sends, each with only `content` to encode; any other part fails the request rather than
+# be sent unread.
+_PARTS = (UserPromptPart, SystemPromptPart, ToolReturnPart, RetryPromptPart, InstructionPart)
+
+
+def encoded_value(vault: Vault, value: Any, key: str | None = None) -> Any:
+    """`value` with every string, mapping key and number in it encoded, at any depth.
+
+    A value under a mapping key is encoded with the key in front as its label ("date of birth: …"), so a field name
+    gives the cue a sentence would. A string holding a JSON object or array is encoded as that structure. Media can't be
+    encoded and fails; any other object is encoded as its JSON form.
+    """
     if isinstance(value, str):
-        return swap(value)
-    if value is None or isinstance(value, bool | int | float | CachePoint):
+        return _encoded_str(vault, value, key)
+    if value is None or isinstance(value, bool | CachePoint):
         return value
+    if isinstance(value, int | float):
+        written = str(value)
+        encoded = _encoded_str(vault, written, key)
+        return value if encoded == written else encoded
     if isinstance(value, Mapping):
-        return {k: _walk(v, swap) for k, v in value.items()}
+        return {
+            (vault.encode(k) if isinstance(k, str) else k): encoded_value(vault, v, k if isinstance(k, str) else key)
+            for k, v in value.items()
+        }
     if isinstance(value, list | tuple):
-        return type(value)(_walk(v, swap) for v in value)
-    if dataclasses.is_dataclass(value) and not isinstance(value, type) and hasattr(value, "content"):
-        return _part(value, swap)
-    if getattr(value, "kind", None) in (
-        "image-url",
-        "audio-url",
-        "document-url",
-        "video-url",
-        "binary",
-        "uploaded-file",
-    ):
+        return type(value)(encoded_value(vault, v, key) for v in value)
+    if isinstance(value, _MEDIA):
         raise VaultError("a model input holds a file or media, which can't be encoded")
-    return _walk(to_jsonable_python(value), swap)
+    return encoded_value(vault, to_jsonable_python(value), key)
 
 
-def _part(part: Any, swap: Callable[[str], str]) -> Any:
-    """A message part with its `content` (and a baseline's `instructions`) swapped."""
-    changes = {f: _walk(getattr(part, f), swap) for f in ("content", "instructions") if hasattr(part, f)}
-    return dataclasses.replace(part, **changes)
+def _encoded_str(vault: Vault, text: str, key: str | None) -> str:
+    if text.lstrip()[:1] in ("{", "["):
+        try:
+            parsed = json.loads(text)
+        except ValueError:
+            parsed = None
+        if isinstance(parsed, dict | list):
+            return json.dumps(encoded_value(vault, parsed), ensure_ascii=False)
+    label = re.sub(r"[\W_]+", " ", key or "").strip()
+    if label:
+        encoded = vault.encode(f"{label}: {text}")
+        if encoded.startswith(f"{label}: "):
+            return encoded[len(label) + 2 :]
+    return vault.encode(text)
+
+
+def _decoded(vault: Vault, value: Any) -> Any:
+    """`value` with every string, mapping key, number and model field in it decoded, without validating again."""
+    if isinstance(value, str):
+        return vault.decode(value)
+    if isinstance(value, bool) or value is None:
+        return value
+    if isinstance(value, int | float):
+        decoded = vault.decode(str(value))
+        return value if decoded == str(value) else (int(decoded) if decoded.isdigit() else decoded)
+    if isinstance(value, Mapping):
+        return {_decoded(vault, k): _decoded(vault, v) for k, v in value.items()}
+    if isinstance(value, list | tuple):
+        return type(value)(_decoded(vault, v) for v in value)
+    if isinstance(value, BaseModel):
+        return value.model_copy(update={f: _decoded(vault, getattr(value, f)) for f in type(value).model_fields})
+    return value
+
+
+def _part(vault: Vault, part: Any) -> Any:
+    if not isinstance(part, _PARTS):
+        raise VaultError(f"a model request holds a {type(part).__name__}, which the vault doesn't encode")
+    return dataclasses.replace(part, content=encoded_value(vault, part.content))
 
 
 def _encoded(
@@ -66,13 +126,11 @@ def _encoded(
     for message in messages:
         if isinstance(message, ModelRequest):
             instructions = vault.encode(message.instructions) if message.instructions else message.instructions
-            parts = [_part(p, vault.encode) for p in message.parts]
+            parts = [_part(vault, p) for p in message.parts]
             message = dataclasses.replace(message, parts=parts, instructions=instructions)
         out.append(message)
     if params.instruction_parts:
-        params = dataclasses.replace(
-            params, instruction_parts=[_part(p, vault.encode) for p in params.instruction_parts]
-        )
+        params = dataclasses.replace(params, instruction_parts=[_part(vault, p) for p in params.instruction_parts])
     return out, params
 
 
@@ -130,17 +188,13 @@ def vault_model(model: Model, vault: Vault) -> Model:
     return _VaultModel(model, vault)
 
 
-def decoded_args(vault: Vault, args: dict[str, Any]) -> dict[str, Any]:
-    """Tool arguments with dummies swapped back; a value the model was never given is refused as `unknown_value`."""
+def decoded_args[ValueT](vault: Vault, args: ValueT) -> ValueT:
+    """Tool arguments or a final action with dummies swapped back, keys and numbers too; a value the model was never
+    given is refused as `unknown_value`."""
     try:
-        return _walk(args, vault.decode)
+        return _decoded(vault, args)
     except VaultError:
         raise Refusal(UNKNOWN_VALUE, _UNKNOWN_MESSAGE) from None
-
-
-def decoded_output[OutputT: BaseModel](vault: Vault, output: OutputT) -> OutputT:
-    """A final action with dummies swapped back; refused as `decoded_args` refuses."""
-    return type(output).model_validate(decoded_args(vault, output.model_dump()))
 
 
 @dataclasses.dataclass

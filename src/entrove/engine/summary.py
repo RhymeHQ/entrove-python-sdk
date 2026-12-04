@@ -67,8 +67,17 @@ def _content(value: Any) -> str:
     return value if isinstance(value, str) else json.dumps(value, default=str, ensure_ascii=False)
 
 
-def summary_input(plan: ExecutionPlan, trace: list[ToolCall], messages: list[ModelMessage], steps: list[str]) -> str:
-    """Return what the summary model reads: the request, then each visited step's description, calls and messages."""
+def summary_input(
+    plan: ExecutionPlan,
+    trace: list[ToolCall],
+    messages: list[ModelMessage],
+    steps: list[str],
+    encode: Callable[[Any], Any] = lambda value: value,
+) -> str:
+    """Return what the summary model reads: the request, then each visited step's description, calls and messages.
+
+    `encode` rewrites each message's content before it is cut to length, so no value is cut in part: a vault's.
+    """
     assert plan.workflow is not None
     graph = plan.workflow.graph
     request: list[str] = []
@@ -80,7 +89,7 @@ def summary_input(plan: ExecutionPlan, trace: list[ToolCall], messages: list[Mod
     for message in messages:
         for part in message.parts:
             if isinstance(part, UserPromptPart):
-                request.append(_content(part.content))
+                request.append(_content(encode(part.content)))
                 continue
             if isinstance(part, ToolCallPart):
                 reached = call_steps[part.tool_call_id] = plan.step_for(part.tool_name, reached) or reached
@@ -88,13 +97,13 @@ def summary_input(plan: ExecutionPlan, trace: list[ToolCall], messages: list[Mod
             if isinstance(part, ToolReturnPart):
                 current = call_steps.get(part.tool_call_id) or current
             if isinstance(part, ToolCallPart):
-                line = f"called {part.tool_name} {_content(part.args)}"
+                line = f"called {part.tool_name} {_content(encode(part.args))}"
             elif isinstance(part, ToolReturnPart):
-                line = f"{part.tool_name} returned {_content(part.content)}"
+                line = f"{part.tool_name} returned {_content(encode(part.content))}"
             elif isinstance(part, TextPart) and isinstance(message, ModelResponse):
-                line = f"agent: {part.content}"
+                line = f"agent: {encode(part.content)}"
             elif isinstance(part, RetryPromptPart):
-                line = f"sent back to the agent: {_content(part.content)}"
+                line = f"sent back to the agent: {_content(encode(part.content))}"
             else:
                 continue
             if current in lines:
