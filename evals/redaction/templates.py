@@ -425,7 +425,7 @@ FRESH: Family = {
             "beside it?\n{first}: {pin}\n",
             "{agent}: Which account did you sign up with in the app?\n{first}: {handle}\n{agent}: Thanks, I can see "
             "{n_ticket} on it.\n",
-            "{agent}: Can you read me the 3 digits on the back?\n{first}: {cvv}\n",
+            "{agent}: Can you read me the digits on the back?\n{first}: {cvv}\n",
             "> Could you copy the code from the email exactly as it appears?\nsure, here:\n{gift_split}\nit was "
             "{n_amount}\n",
             "{agent}: To confirm it's you, what number did we just text?\n{first}: {otp}\n",
@@ -439,7 +439,7 @@ FRESH: Family = {
         "inline": [
             "the code is `{gift_code}` (copied from the PDF, app {n_version})\n",
             "Signed in under '{username}' and tried «{gift_lc}», nothing happens. Ref {n_ticket}.\n",
-            "PIN [{pin}] / CVC [{cvv}], please keep these private\n",
+            "PIN [{pin_bracketed}] / CVC [{cvv_bracketed}], please keep these private\n",
             "My handle there is ({handle}) and the voucher reads {gift_spaced}.\n",
         ],
     },
@@ -457,7 +457,7 @@ FRESH: Family = {
         "list": ["Det har jeg prøvet:\n- gavekort {gift_spaced}\n- sikkerhedskode {cvv}\n- beløb {n_amount}\n"],
         "inline": [
             "Koden «{gift_lc}» står i mailen fra {n_date}, men den bliver afvist\n",
-            "kontrolcifrene bag på kortet: [{cvv}]\n",
+            "kontrolcifrene bag på kortet: [{cvv_bracketed}]\n",
         ],
     },
     "de": {

@@ -12,28 +12,31 @@ the code at `f7d5c7d`, `--split fresh --n 1000 --seed 0 --known`, without and wi
 | test | username | 40 | 0.000 | 0.000 |
 | test | pin | 593 | 0.754 | 0.879 |
 | test | gift_code | 169 | 0.888 | 0.923 |
-| **fresh** | username | 1008 | 0.420 | 0.420 |
-| **fresh** | pin | 1708 | 0.444 | 0.444 |
-| **fresh** | gift_code | 2207 | 0.595 | 0.595 |
+| **fresh** | username | 1020 | 0.438 | 0.438 |
+| **fresh** | pin | 1729 | 0.455 | 0.455 |
+| **fresh** | gift_code | 2207 | 0.609 | 0.609 |
 
-Span recall. On fresh the spec adds nothing for these kinds; it lifts `error_code` survival 0.872 → 0.942 and brand
-0.945 → 1.000, and precision 0.971 → 0.976 (fresh's overall figures mix in names and aren't the point).
+Span recall. On fresh the spec adds nothing for these kinds; it lifts `error_code` survival 0.837 → 0.930 and brand
+0.880 → 1.000, and precision 0.969 → 0.978 (fresh's overall figures mix in names and aren't the point).
 
 By detail on fresh (span recall; the same with and without the spec):
 
 | detail | n | recall | | detail | n | recall |
 |---|---|---|---|---|---|---|
-| pin (plain) | 780 | 0.591 | | gift_code (plain) | 1264 | 0.773 |
-| pin/cvv | 460 | 0.239 | | gift_code/lowercase | 395 | 0.744 |
-| pin/otp | 282 | 0.479 | | gift_code/spaced | 299 | 0.134 |
-| pin/spaced | 186 | 0.285 | | gift_code/split | 249 | 0.004 |
-| username (plain) | 418 | 0.000 | | username/at | 136 | 1.000 |
-| username/camel | 164 | 0.634 | | username/dashed | 136 | 0.669 |
-| username/year | 154 | 0.597 | | | | |
+| pin (plain) | 730 | 0.649 | | gift_code (plain) | 1291 | 0.778 |
+| pin/cvv | 382 | 0.309 | | gift_code/lowercase | 393 | 0.768 |
+| pin/otp | 275 | 0.506 | | gift_code/spaced | 303 | 0.119 |
+| pin/spaced | 184 | 0.304 | | gift_code/split | 220 | 0.005 |
+| pin/bracketed | 158 | 0.000 | | | | |
+| username (plain) | 428 | 0.000 | | username/at | 144 | 1.000 |
+| username/camel | 139 | 0.669 | | username/dashed | 161 | 0.702 |
+| username/year | 148 | 0.655 | | | | |
 
-Negatives on fresh that something masks (survival, no spec → spec): `sku` 0.734 → 0.734, `error_code` 0.872 → 0.942,
-`brand` 0.945 → 1.000, `version` 0.986, `ticket_id` 1.000 → 0.998; amounts, dates, timestamps and capitalised words
-all survive.
+`pin/bracketed` is a PIN or CVV in square brackets ("PIN [4821]"); the reviewer reports the SDK skips digits touching
+a bracket on purpose, so all of these leak.
+
+Negatives on fresh that something masks (survival, no spec → spec): `sku` 0.758 → 0.758, `error_code` 0.837 → 0.930,
+`brand` 0.880 → 1.000, `ticket_id` 0.998 → 0.996; amounts, dates, timestamps, versions and capitalised words survive.
 
 ## Example spec tidied over the generic layer (2026-12-04)
 

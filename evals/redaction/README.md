@@ -42,7 +42,7 @@ tickets every time. Each ticket has gold spans `{start, end, kind, detail}` and 
   them, written without looking at the detector. Styles neither other family uses, in all seven languages: SMS
   shorthand, bare answers to an agent's question, bulleted and numbered lists, values in quotes, «», backticks,
   parentheses or (digits only) square brackets, and English form, CSV, YAML, query-string and tool-call dumps. It also
-  writes the values in ways the others don't, each its own `detail`: `pin/cvv`, `pin/otp`, `pin/spaced`,
+  writes the values in ways the others don't, each its own `detail`: `pin/cvv`, `pin/otp`, `pin/spaced`, `pin/bracketed`,
   `gift_code/lowercase`, `gift_code/spaced`, `gift_code/split` (over two lines), and usernames shaped `at`
   (`@first_last`), `camel`, `dashed` and `year`. Names, a few phones and the usual negatives sit around them, but
   `fresh` is only meant to be read for those three kinds. Don't tune on it.

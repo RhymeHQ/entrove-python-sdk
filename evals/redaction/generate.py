@@ -128,10 +128,17 @@ def _gift_split(t: _Ticket) -> list[Piece]:
     if "-" in code:
         parts = code.split("-")
         cut = len(parts) // 2
-        text = "-".join(parts[:cut]) + t.rng.choice(["-\n", "\n"]) + "-".join(parts[cut:])
+        text = "-".join(parts[:cut]) + "\n" + "-".join(parts[cut:])
     else:
         text = code[: len(code) // 2] + "\n" + code[len(code) // 2 :]
     return [(text, "gift_code", None, "split")]
+
+
+def _gift_lc(t: _Ticket) -> list[Piece]:
+    """An upper-case code typed in lower case (a code already in lower case would read as a plain one)."""
+    while (code := v.gift_code(t.rng)) == code.lower():
+        pass
+    return [(code.lower(), "gift_code", None, "lowercase")]
 
 
 def _gift_spaced(t: _Ticket) -> list[Piece]:
@@ -180,8 +187,10 @@ _SLOTS: dict[str, Callable[[_Ticket], list[Piece]]] = {
     # fresh split only: other ways the same values are written
     "cvv": lambda t: _gold("pin", "cvv")(v.digits(t.rng, t.rng.choice([3, 3, 4]))),
     "otp": lambda t: _gold("pin", "otp")(v.digits(t.rng, 6)),
+    "pin_bracketed": lambda t: _gold("pin", "bracketed")(v.pin(t.rng)),
+    "cvv_bracketed": lambda t: _gold("pin", "bracketed")(v.digits(t.rng, 3)),
     "pin_spaced": _pin_spaced,
-    "gift_lc": lambda t: _gold("gift_code", "lowercase")(v.gift_code(t.rng).lower()),
+    "gift_lc": _gift_lc,
     "gift_split": _gift_split,
     "gift_spaced": _gift_spaced,
     "serial": lambda t: _gold("card_serial")(v.serial(t.rng)),
@@ -313,8 +322,9 @@ def _name_form(text: str, span: Span) -> str:
     return "mid_sentence"
 
 
-# A bracket may wrap a slot of digits only ("PIN [{pin}]"): kept as given, "[4821]" can't be read as a placeholder.
-_DIGITS_IN_BRACKETS = re.compile(r"\[\{(?:pin|cvv|otp|pin_spaced)\}\]")
+# A bracket may wrap a slot of digits only ("PIN [{pin_bracketed}]"): kept as given, "[4821]" can't be read as a
+# placeholder.
+_DIGITS_IN_BRACKETS = re.compile(r"\[\{(?:pin|cvv)_bracketed\}\]")
 
 
 def check_templates() -> None:
