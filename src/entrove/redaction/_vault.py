@@ -152,6 +152,47 @@ def _real_date(value: str) -> bool:
     return False
 
 
+_MONTH_WORDS = {
+    word: n
+    for n, words in enumerate(
+        [
+            "jan janv ene gen",
+            "feb fev fév",
+            "mar mär mär maa",
+            "apr avr abr",
+            "may mai mei mag",
+            "jun juin",
+            "jul juil lug",
+            "aug aoû ago",
+            "sep set",
+            "oct okt ott",
+            "nov",
+            "dec dez déc dic",
+        ],
+        1,
+    )
+    for word in words.split()
+}
+
+
+def _readings(value: str) -> list[date | None]:
+    """The date `value` reads as, day-month-year, year-month-day and month-day-year in turn (None where it doesn't)."""
+    groups = [int(g) for g in re.findall(r"\d+", value)]
+    if len(groups) == 2:  # a month written as a word
+        word = next((w for w in re.findall(r"[^\W\d_]{3,}", fold(value)[0]) if w[:3] in _MONTH_WORDS), "")
+        groups = [min(groups), _MONTH_WORDS.get(word[:3], 0), max(groups)] if word else []
+    if len(groups) != 3:
+        return []
+    a, b, c = groups
+    out: list[date | None] = []
+    for year, month, day in ((c, b, a), (a, b, c), (c, a, b)):
+        try:
+            out.append(date(year if year > 99 else 1900 + year, month, day))
+        except ValueError:
+            out.append(None)
+    return out
+
+
 def _dob(value: str, rng: random.Random) -> str:
     """Random digits, the century kept, until the date is a real one."""
     digits = [c for c in value if c.isdigit()]
@@ -313,6 +354,18 @@ class Vault:
             if not re.search(rf"(?<![^\W_]){given}(?![^\W_])", "\n".join(self._sent)):
                 raise VaultError(f"holds a value of kind {kind} that the model was never given")
         return self._replace(text, lambda real, kind, written: _as_written(real, kind, written))
+
+    def decode_date(self, value: date) -> date | None:
+        """The real date of birth a dummy one stands for, matched by the date it reads as, however it was written; None
+        when `value` is no dummy's date."""
+        for dummy, kind in self._reals.values():
+            if kind != "dob":
+                continue
+            real = self._dummies[_key(dummy)][0]
+            for read, real_read in zip(_readings(dummy), _readings(real), strict=False):
+                if read == value and real_read is not None:
+                    return real_read
+        return None
 
     def placeholders(self, text: str) -> str:
         """`text` with each dummy, and any PII left, as its `[kind]`: for what is sent to Entrove."""

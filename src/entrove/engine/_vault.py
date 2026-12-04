@@ -12,7 +12,7 @@ import json
 import re
 from collections.abc import AsyncGenerator, Mapping
 from contextlib import asynccontextmanager
-from datetime import date, time
+from datetime import date, datetime, time
 from decimal import Decimal
 from enum import Enum
 from typing import Any, NoReturn
@@ -109,9 +109,13 @@ def _decoded(vault: Vault, value: Any) -> Any:
     if isinstance(value, int | float):
         decoded = vault.decode(str(value))
         return value if decoded == str(value) else (int(decoded) if decoded.isdigit() else decoded)
-    if isinstance(value, date | time):  # a datetime is a date
-        decoded = vault.decode(value.isoformat())
-        return value if decoded == value.isoformat() else type(value).fromisoformat(decoded)
+    if isinstance(value, datetime):
+        real = vault.decode_date(value.date())
+        return value if real is None else datetime.combine(real, value.timetz())
+    if isinstance(value, date):
+        return vault.decode_date(value) or value
+    if isinstance(value, time):
+        return value
     if isinstance(value, Mapping):
         return {_decoded(vault, k): _decoded(vault, v) for k, v in value.items()}
     if isinstance(value, list | tuple | set | frozenset):
