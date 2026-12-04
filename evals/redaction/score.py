@@ -99,6 +99,8 @@ class Report:
     by_kind: dict[str, _Tally] = field(default_factory=lambda: defaultdict(_Tally))
     by_detail: dict[str, _Tally] = field(default_factory=lambda: defaultdict(_Tally))
     by_lang: dict[str, _Tally] = field(default_factory=lambda: defaultdict(_Tally))
+    by_name_form: dict[str, _Tally] = field(default_factory=lambda: defaultdict(_Tally))
+    by_name_source: dict[str, _Tally] = field(default_factory=lambda: defaultdict(_Tally))
     overall: _Tally = field(default_factory=_Tally)
     negatives: dict[str, list[int]] = field(default_factory=lambda: defaultdict(lambda: [0, 0]))  # [survived, n]
     negatives_by_lang: dict[str, list[int]] = field(default_factory=lambda: defaultdict(lambda: [0, 0]))
@@ -124,6 +126,8 @@ class Report:
             },
             "by_kind": {k: t.row() for k, t in sorted(self.by_kind.items())},
             "by_detail": {k: t.row() for k, t in sorted(self.by_detail.items())},
+            "by_name_form": {k: t.row() for k, t in sorted(self.by_name_form.items())},
+            "by_name_source": {k: t.row() for k, t in sorted(self.by_name_source.items())},
             "by_lang": {
                 lang: {**t.row(), "negative_survival": _survival(self.negatives_by_lang[lang])}
                 for lang, t in sorted(self.by_lang.items())
@@ -161,6 +165,12 @@ def score(samples: Iterable[Sample], outputs: Iterable[str]) -> Report:
                 report.by_kind[span.kind],
                 report.by_lang[sample.lang],
                 report.by_detail[f"{span.kind}/{span.detail}" if span.detail else span.kind],
+                *([report.by_name_form[span.form]] if span.form else []),
+                *(
+                    [report.by_name_source["in known fields" if span.in_known else "not in known fields"]]
+                    if span.kind == "name"
+                    else []
+                ),
             ):
                 tally.add(len(idx), len(kinds), right)
             if len(kinds) < len(idx):
@@ -199,7 +209,7 @@ def show(leak: Leak, width: int = 50) -> str:
                 i += 1
         return "".join(out)
 
-    detail = f"/{span.detail}" if span.detail else ""
+    detail = (f"/{span.detail}" if span.detail else "") + (f" ({span.form})" if span.form else "")
     return (
         f"{span.kind}{detail}  {leak.sample.id} ({leak.sample.lang})\n"
         f"  gold: …{plain(lo, span.start)}«{plain(span.start, span.end)}»{plain(span.end, hi)}…\n"

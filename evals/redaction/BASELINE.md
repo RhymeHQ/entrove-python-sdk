@@ -135,3 +135,63 @@ version                            68              1.000
 
 precision (masked chars inside gold spans): 0.994   negative survival (not counting capitalised words): 0.975 of 5341
 ```
+
+## With the spec and known fields
+
+Measured on a throwaway merge of this branch with `research/pii-spec` at `030e36a` (not merged here), with
+`--spec examples/redaction/agentic_cs.json` from that branch, `--n 1000 --seed 0`. The no-spec rows match the tables
+above: known fields don't change the tickets.
+
+| split | mode | span recall | char recall | precision | negative survival | name | order_id |
+|---|---|---|---|---|---|---|---|
+| dev | no spec | 0.406 | 0.525 | 0.990 | 0.970 | 0.000 | 0.000 |
+| dev | `--known` | 0.669 | 0.729 | 0.991 | 0.970 | 0.631 | 0.700 |
+| dev | `--spec` | 0.636 | 0.746 | 0.984 | 0.969 | 0.329 | 1.000 |
+| dev | `--spec --known` | 0.789 | 0.844 | 0.985 | 0.969 | 0.742 | 1.000 |
+| test | no spec | 0.299 | 0.436 | 0.994 | 0.975 | 0.000 | 0.000 |
+| test | `--known` | 0.648 | 0.732 | 0.996 | 0.975 | 0.659 | 0.705 |
+| test | `--spec` | 0.446 | 0.642 | 0.996 | 0.972 | 0.027 | 1.000 |
+| test | `--spec --known` | 0.734 | 0.836 | 0.996 | 0.972 | 0.664 | 1.000 |
+
+Name span recall by form, and by whether the name is in the ticket's known fields (labels as the CLI prints
+them):
+
+| dev | n | no spec | `--known` | `--spec` | `--spec --known` |
+|---|---|---|---|---|---|
+| `greeting` | 215 | 0.000 | 0.000 | 0.684 | 0.684 |
+| `header` | 399 | 0.000 | 0.677 | 0.657 | 0.852 |
+| `lowercase` | 202 | 0.000 | 0.743 | 0.000 | 0.743 |
+| `mid_sentence` | 1322 | 0.000 | 0.593 | 0.115 | 0.604 |
+| `possessive` | 276 | 0.000 | 0.920 | 0.018 | 0.924 |
+| `sign_off` | 878 | 0.000 | 0.705 | 0.588 | 0.854 |
+| `in known fields` | 2149 | 0.000 | 0.967 | 0.299 | 0.967 |
+| `not in known fields` | 1143 | 0.000 | 0.000 | 0.384 | 0.319 |
+
+| test | n | no spec | `--known` | `--spec` | `--spec --known` |
+|---|---|---|---|---|---|
+| `chat` | 956 | 0.000 | 0.349 | 0.000 | 0.349 |
+| `header` | 2042 | 0.000 | 0.815 | 0.040 | 0.826 |
+| `lowercase` | 888 | 0.000 | 0.748 | 0.000 | 0.748 |
+| `mid_sentence` | 974 | 0.000 | 0.527 | 0.053 | 0.532 |
+| `possessive` | 110 | 0.000 | 0.891 | 0.000 | 0.891 |
+| `in known fields` | 3474 | 0.000 | 0.942 | 0.030 | 0.942 |
+| `not in known fields` | 1496 | 0.000 | 0.000 | 0.018 | 0.018 |
+
+What the numbers say:
+
+- **Known fields do most of the work on names, as far as the fields go.** Names whose every word is in a field are
+  masked at 0.97 (dev) and 0.94 (test). The requester name field is the full name in 75% of tickets, the first name
+  only in 15% and empty in 10%, so a third of names (recipients, other people, agents, and surnames the field
+  lacks) are not in the fields; without the spec those stay at 0.00. Known order ids lift `order_id` to 0.70; the
+  spec's shape takes it to 1.00.
+- **The spec's name cues fit dev, not test.** On dev they catch greetings (0.68), headers (0.66) and sign-offs (0.59).
+  On test, whose names sit in chat speakers, `key=value` dumps, quote attributions and lowercase lines, they reach
+  0.03. Test is the honest number for unseen ticket styles.
+- **Known values weaken the spec's name cues** (an engine interaction, to fix in `research/pii-spec`). When only a
+  first name is known (a first-name-only requester field, or in 2 of 75 a cardholder who shares it), the known pass masks it first and the cue no longer takes the surname: "Kind regards,\n[name]
+  Thompson", "From: [name] Mensah <[email]>", "mein Name ist [name] Becker". On dev, names not in the fields drop from
+  0.384 (`--spec`) to 0.319 (`--spec --known`): 75 names masked in full by the spec alone leak their surname.
+- **What known fields still miss** (names in the fields): initials ("S. Walsh"), short or common names written in
+  lowercase ("rich", "mei"), which the matcher skips on purpose, and particles in a capitalised surname ("VAN DEN
+  BERG"). Greetings ("Hi Sam") and most chat speakers name the agent, who isn't a field.
+- Precision and negative survival barely move: known values cost nothing in over-masking here.
