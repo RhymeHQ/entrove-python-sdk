@@ -84,10 +84,12 @@ async def run_plan[DepsT: EngineDeps](
     *,
     profile: AgentProfile[DepsT],
     model: Model,
-) -> BaseModel:
+) -> tuple[BaseModel, str | None]:
     """Run the agent under `plan` until a proposed final action passes the final-action checks or the run can't end.
 
-    Return the final action. Vetoes go in `vetoes`, and the usage, one entry per model that served a request, in
+    Return the final action, and None if it passed the checks, else why the run couldn't end (the step's stop reason:
+    `step_cap`, `content_filter`, `output_token_limit`, `output_retries`, `refused` or `checks_failed`), its action
+    the profile's fallback. Vetoes go in `vetoes`, and the usage, one entry per model that served a request, in
     `usage`, also when the run raises.
     """
     assert plan.workflow is not None
@@ -153,19 +155,20 @@ async def run_plan[DepsT: EngineDeps](
                             span.output_tokens = response.usage.output_tokens
                             span.cached_input_tokens = response.usage.cache_read_tokens
                 assert run.result is not None
-                terminal = run.result.output
+                terminal, stop = run.result.output, None
         except UsageLimitExceeded:
-            terminal = profile.fallback_action("step_cap")
+            terminal, stop = profile.fallback_action("step_cap"), "step_cap"
         except _RetriesExhausted:
-            terminal = profile.fallback_action(last_codes())
+            terminal, stop = profile.fallback_action(last_codes()), "checks_failed"
         except UnexpectedModelBehavior as e:
             # Pydantic AI raises this when the model can't end the run: a provider's own failure still fails the turn.
             if isinstance(e, ModelAPIError):
                 raise
-            terminal = profile.fallback_action(_stop_code(e, veto[0] if veto else None, last_codes))
+            code, stop = _stop_code(e, veto[0] if veto else None, last_codes)
+            terminal = profile.fallback_action(code)
         finally:
             usage[:] = model_usage(messages)
-    return terminal
+    return terminal, stop
 
 
 # Stop causes by Pydantic AI's exception class name. Looked up by name, since older releases within the
@@ -177,17 +180,21 @@ _STOP_CAUSES = tuple(
 )
 
 
-def _stop_code(error: UnexpectedModelBehavior, veto: ModelRetry | None, last_codes: Callable[[], str]) -> str:
-    """The fallback's code for a run the model couldn't end: the real cause, not an older veto."""
+def _stop_code(
+    error: UnexpectedModelBehavior, veto: ModelRetry | None, last_codes: Callable[[], str]
+) -> tuple[str, str]:
+    """The fallback's code for a run the model couldn't end, the real cause and not an older veto, and its kind (the
+    step's stop reason): a Refusal's code and a check's code are otherwise alike."""
     cause = error.__cause__
     if isinstance(cause, Refusal):
-        return cause.code
+        return cause.code, "refused"
     for cls, code in _STOP_CAUSES:
         if isinstance(error, cls):
-            return code
+            return code, code
     if veto is not None and cause is veto:  # the run stopped right after a final-action check's veto
-        return last_codes()
-    return "output_retries"  # plain text, or arguments no final action accepts, until the retries ran out
+        return last_codes(), "checks_failed"
+    # Plain text, or arguments no final action accepts, until the retries ran out.
+    return "output_retries", "output_retries"
 
 
 def model_usage(messages: list[ModelMessage], usage: list[ModelUsage] | None = None) -> list[ModelUsage]:

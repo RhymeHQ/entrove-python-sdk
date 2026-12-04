@@ -24,6 +24,8 @@ def test_final_actions_and_the_manifest_break_on_agent_forges_limits(profile):
     registry = ToolRegistry()
     with pytest.raises(ValidationError):
         registry.register_terminal("Reply", Reply, status="done")  # not an activity's action
+    with pytest.raises(ValidationError):
+        registry.register_terminal("ask", Reply, status="pending", stop_reason="Awaiting reply")  # not snake_case
     registry.register_terminal("reply", Reply, status="done")
 
     async def big(ctx: RunContext[None]) -> str:

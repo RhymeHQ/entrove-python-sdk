@@ -66,8 +66,11 @@ def test_a_turn_runs_the_fetched_workflow_to_a_final_action_that_passes_its_chec
     assert offered[0] == ["lookup", "send", "hand_off", "reply"]
     assert result.terminal == profile.registry.final_actions["reply"](body="Here is how to fix it.")
     activity = result.activity
-    assert (activity.external_id, activity.status, activity.action) == ("t:1", "done", "reply")
-    assert (activity.workflow, activity.step) == (flow.workflow_ref(), StepRef(key="act"))
+    assert (activity.external_id, activity.run_id, activity.status, activity.action) == ("t:1", "t:1", "done", "reply")
+    assert (activity.workflow, activity.step) == (
+        flow.workflow_ref(),
+        StepRef(key="act", completed=True, stop_reason="awaiting_reply"),
+    )
     tools = activity.tools or []
     parent = {c.id: c.name for c in tools}
     assert [(type(c), c.name, c.ok, c.step, parent.get(c.parent_id)) for c in tools] == [
@@ -107,27 +110,38 @@ def test_a_turn_runs_the_fetched_workflow_to_a_final_action_that_passes_its_chec
     ]
 
 
+# The step records whether the turn finished it, and why it stopped there: `stop` is (completed, stop_reason).
 @pytest.mark.parametrize(
-    ("calls", "terminal", "requests", "vetoes", "passes"),
+    ("calls", "terminal", "requests", "vetoes", "passes", "stop"),
     [
-        ((REFUND, OK), ("reply", {"body": "Here is how to fix it."}), 2, 1, 2),
+        ((REFUND, OK), ("reply", {"body": "Here is how to fix it."}), 2, 1, 2, (True, "awaiting_reply")),
+        # A committed handover's stop reason, when the final action registers none.
+        ((("hand_off", {"reason": "vip"}),), ("hand_off", {"reason": "vip"}), 1, 0, 1, (True, "handed_over")),
         # The first proposal and two retries, then the profile's fallback with the last failure's codes.
-        ((REFUND,), ("hand_off", {"reason": "refund:promised"}), 3, 3, 3),
+        ((REFUND,), ("hand_off", {"reason": "refund:promised"}), 3, 3, 3, (False, "checks_failed")),
         # A tool's Refusal ends the turn with its code once the tool's two retries run out.
-        ((("send", {"to": "no"}),), ("hand_off", {"reason": "not_allowed"}), 3, 0, 0),
-        ((("lookup", {"ref": "a"}),), ("hand_off", {"reason": "step_cap"}), 5, 0, 0),
+        ((("send", {"to": "no"}),), ("hand_off", {"reason": "not_allowed"}), 3, 0, 0, (False, "refused")),
+        ((("lookup", {"ref": "a"}),), ("hand_off", {"reason": "step_cap"}), 5, 0, 0, (False, "step_cap")),
         # Two failing final actions in one response are one try, and its vetoes count once (one pass each, but the
         # last response stops at its first).
-        (([REFUND, REFUND],), ("hand_off", {"reason": "refund:promised"}), 3, 3, 5),
+        (([REFUND, REFUND],), ("hand_off", {"reason": "refund:promised"}), 3, 3, 5, (False, "checks_failed")),
         # Plain text, or arguments no final action accepts, until the retries run out.
-        (("I can help with that.",), ("hand_off", {"reason": "output_retries"}), 3, 0, 0),
-        ((("reply", {"nope": 1}),), ("hand_off", {"reason": "output_retries"}), 3, 0, 0),
+        (("I can help with that.",), ("hand_off", {"reason": "output_retries"}), 3, 0, 0, (False, "output_retries")),
+        ((("reply", {"nope": 1}),), ("hand_off", {"reason": "output_retries"}), 3, 0, 0, (False, "output_retries")),
         # A stop after a veto is reported as its real cause, not as the veto.
-        ((REFUND, "I can help."), ("hand_off", {"reason": "output_retries"}), 3, 1, 1),
-        ((REFUND, ContentFilterError("filtered")), ("hand_off", {"reason": "content_filter"}), 2, 1, 1),
+        ((REFUND, "I can help."), ("hand_off", {"reason": "output_retries"}), 3, 1, 1, (False, "output_retries")),
+        (
+            (REFUND, ContentFilterError("filtered")),
+            ("hand_off", {"reason": "content_filter"}),
+            2,
+            1,
+            1,
+            (False, "content_filter"),
+        ),
     ],
     ids=[
         "check_retry_passes",
+        "handover",
         "check_retries_exhausted",
         "refusal",
         "step_cap",
@@ -139,7 +153,7 @@ def test_a_turn_runs_the_fetched_workflow_to_a_final_action_that_passes_its_chec
     ],
 )
 def test_the_final_action_check_retries_and_the_fallbacks(
-    flow, deps, profile, scripted, calls, terminal, requests, vetoes, passes
+    flow, deps, profile, scripted, calls, terminal, requests, vetoes, passes, stop
 ):
     model, offered = scripted(*calls)
 
@@ -148,6 +162,8 @@ def test_the_final_action_check_retries_and_the_fallbacks(
     name, args = terminal
     assert result.terminal == profile.registry.final_actions[name](**args)
     assert (result.activity.action, result.activity.status) == (name, profile.registry.statuses[name])
+    step = result.activity.step
+    assert step is not None and (step.completed, step.stop_reason) == stop
     assert len(offered) == requests
     # Vetoes are the failed checks' codes, without their detail.
     assert (result.activity.metadata or {}).get("vetoes", []) == ["refund"] * vetoes
@@ -219,6 +235,7 @@ def test_the_final_actions_are_always_offered_even_when_no_tool_is_mapped(flow, 
     stopped = asyncio.run(stop_turn("no_intent", fresh, external_id="t:1", profile=profile)).activity
     assert stopped.to_api() == {
         "externalId": "t:1",
+        "runId": "t:1",
         "status": "handed_over",
         "action": "hand_off",
         "tools": stopped.to_api()["tools"],
@@ -267,7 +284,8 @@ def test_a_failure_is_recorded_without_its_message_and_raised(flow, deps, profil
     result = failed.value.result
     activity, metadata = result.activity, result.activity.metadata or {}
     assert recorded == [result] and str(failed.value) == "KeyError"
-    assert (activity.status, activity.step, metadata["error_type"]) == ("failed", StepRef(key="act"), "KeyError")
+    failed_step = StepRef(key="act", completed=False, stop_reason="error")
+    assert (activity.status, activity.step, metadata["error_type"]) == ("failed", failed_step, "KeyError")
     frames = metadata["error_frames"]
     assert isinstance(frames, list)  # as file:line:function, innermost last
     assert re.fullmatch(r"test_harness\.py:\d+:(boom|commit|respond)", str(frames[-1]))

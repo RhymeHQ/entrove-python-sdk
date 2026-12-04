@@ -228,12 +228,15 @@ def _id_fields(data: dict[str, Any]) -> list[tuple[str, Any]]:
     request, workflow, step = data.get("request") or {}, data.get("workflow") or {}, data.get("step") or {}
     return [
         ("externalId", data.get("external_id")),
+        ("runId", data.get("run_id")),
+        ("resumedFrom", data.get("resumed_from")),
         ("request.id", request.get("id")),
         ("intent", data.get("intent")),
         ("workflow.key", workflow.get("key")),
         ("workflow.id", workflow.get("id")),
         ("step.key", step.get("key")),
         ("step.id", step.get("id")),
+        ("step.stopReason", step.get("stop_reason")),
         *((f"tools[{i}].name", tool.get("name")) for i, tool in enumerate(data.get("tools") or [])),
         *((f"usage[{i}].model", usage.get("model")) for i, usage in enumerate(data.get("usage") or [])),
         # The waterfall's keys: call ids, their parents, steps and the models called.
@@ -252,7 +255,7 @@ def _id_fields(data: dict[str, Any]) -> list[tuple[str, Any]]:
 
 
 # Keys are names, not numbers someone else issued: any PII in one refuses it, digits alone included.
-_KEY_FIELDS = frozenset({"intent", "workflow.key", "step.key"})
+_KEY_FIELDS = frozenset({"intent", "workflow.key", "step.key", "step.stopReason"})
 
 
 def _refused_field(data: dict[str, Any]) -> str | None:
@@ -283,9 +286,9 @@ def redact_activity(activity: Activity) -> Activity:
     detectors. Only fields already set are touched, so an unset field stays unset rather than becoming an explicit
     null, which the API would read as "clear it".
 
-    Raises `RedactionRefused` if an id field (`externalId`, `request.id`, workflow and step ids, tool names, usage
-    models) holds an email, phone, card or IBAN number or a national id, or a key (`intent`, workflow and step keys)
-    holds PII of any kind; a UUID is never refused. The error never includes the value.
+    Raises `RedactionRefused` if an id field (`externalId`, `runId`, `resumedFrom`, `request.id`, workflow and step
+    ids, tool names, usage models) holds an email, phone, card or IBAN number or a national id, or a key (`intent`,
+    workflow and step keys, `step.stopReason`) holds PII of any kind; a UUID is never refused. The error never includes the value.
     """
     # By field name and unset fields left out, so validation sets exactly the fields the activity set.
     data = activity.model_dump(by_alias=False, exclude_unset=True)

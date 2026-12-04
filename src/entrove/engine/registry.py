@@ -218,6 +218,7 @@ async def traced_step(deps: EngineDeps, func: Callable[..., Any], *args: Any, **
 
 
 _ACTION_NAME: TypeAdapter[str] = TypeAdapter(sdk.ActionName)
+_STOP_REASON: TypeAdapter[str] = TypeAdapter(sdk.StopReason)
 
 
 class ToolRegistry[DepsT: EngineDeps]:
@@ -226,6 +227,7 @@ class ToolRegistry[DepsT: EngineDeps]:
     def __init__(self) -> None:
         self.final_actions: dict[str, type[BaseModel]] = {}
         self.statuses: dict[str, sdk.ActivityStatus] = {}  # each final action's activity status
+        self.stop_reasons: dict[str, str] = {}  # each final action's step stop reason, where it has one
         self._toolset: FunctionToolset[DepsT] = FunctionToolset(require_parameter_descriptions=True)
 
     def tool(self, *, retries: int | None = None) -> Callable[[Callable[..., Any]], Callable[..., Any]]:
@@ -241,15 +243,27 @@ class ToolRegistry[DepsT: EngineDeps]:
         return register
 
     def register_terminal(
-        self, name: str, output: type[BaseModel], *, status: sdk.ActivityStatus | sdk.ActivityStatusName
+        self,
+        name: str,
+        output: type[BaseModel],
+        *,
+        status: sdk.ActivityStatus | sdk.ActivityStatusName,
+        stop_reason: str | None = None,
     ) -> None:
         """Register a final action: an output tool the model fills in to end the run, and the activity's `action`.
 
-        `status` is the activity's status when the turn ends on it.
+        `status` is the activity's status when the turn ends on it. `stop_reason` (snake_case, e.g. `awaiting_reply`) is
+        the step's `stop_reason` once the turn commits it; left out, it is `handed_over` for a `handed_over` status and
+        none otherwise.
         """
         self._check_new(_ACTION_NAME.validate_python(name))
+        status = sdk.ActivityStatus(status)
+        if stop_reason is None and status == sdk.ActivityStatus.HANDED_OVER:
+            stop_reason = "handed_over"
+        if stop_reason is not None:
+            self.stop_reasons[name] = _STOP_REASON.validate_python(stop_reason)
         self.final_actions[name] = output
-        self.statuses[name] = sdk.ActivityStatus(status)
+        self.statuses[name] = status
 
     def _check_new(self, name: str) -> None:
         if name in self._toolset.tools or name in self.final_actions:
