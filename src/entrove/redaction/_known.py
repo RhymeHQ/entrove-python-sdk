@@ -86,24 +86,42 @@ def _pattern(values: set[str], suffix: str) -> re.Pattern[str]:
     return re.compile(rf"(?<![^\W_])(?:{_alternation(values)}){suffix}(?![^\W_])")
 
 
-# Before a name: a sentence's or line's start, or a label.
-_SENTENCE_START = re.compile(r"(?:^|[.!?:\n])[ \t]*$")
-_NEXT_WORD = re.compile(r"[ \t]{1,3}([^\W\d_])")
+# A sentence's or line's start before a word; a label's colon isn't one ("Efternavn: Smith").
+_SENTENCE_START = re.compile(r"(?:^|[.!?\n])[ \t]*$")
+# What may follow a name that starts its line: "Smith, John", "Smith/John", "Smith" alone.
+_ALONE_AFTER = re.compile(r"[ \t]*(?:[,/]|\r?\n|$)")
+_PREV_WORD = re.compile(r"([^\W\d_][^\s]{0,40})[ \t]{1,3}$")
+_NEXT_WORD = re.compile(r"[ \t]{1,3}([^\W\d_][^\s]{0,40})")
+_NOT_IN_RUN = frozenset("i mr mrs ms miss mx dr prof herr frau hr fr mme mlle sr sra".split())
+_RUN = 3  # capitalised words looked at on each side
+
+
+def _counts(word: str) -> bool:
+    """Whether a capitalised neighbour makes a run of capitalised words: not an initial ("J."), a title or "I"."""
+    bare = word.strip(".,;:!?")
+    return bare[:1].isupper() and len(bare) > 1 and bare.casefold() not in _NOT_IN_RUN
 
 
 def _name_position(text: str, start: int, end: int, *, given: bool) -> bool:
-    """Whether the capitalised word at `start:end` stands where a name would, not where any word is capitalised: not in
-    a run of capitalised words ("Gift Card Services"), and first in a sentence or line only if it is a `given` name
-    ("Will said", but not "Card declined")."""
-    before = text[max(0, start - 40) : start]
-    if _SENTENCE_START.search(before):
-        last = None
-        if not given:
-            return False
-    else:
-        last = re.search(r"([^\W\d_]+)[ \t]{1,3}$", before)
-    after = _NEXT_WORD.match(text, end)
-    return not ((last and last[1][0].isupper()) or (after and after[1].isupper()))
+    """Whether the capitalised word at `start:end` stands where a name may: not inside a run of two or more other
+    capitalised words ("Gift Card Services"), where the first word of a sentence, initials and titles don't count; and,
+    unless it is a `given` name ("Will said"), first in a sentence or line only on its own or before "," or "/"
+    ("Smith, John"), not before more words ("Card declined")."""
+    if _SENTENCE_START.search(text, max(0, start - 8), start) and not given and not _ALONE_AFTER.match(text, end):
+        return False
+    others, at = 0, start
+    for _ in range(_RUN):
+        m = _PREV_WORD.search(text, max(0, at - 44), at)
+        if m is None or not m[1][:1].isupper() or _SENTENCE_START.search(text, max(0, m.start() - 8), m.start()):
+            break
+        others, at = others + _counts(m[1]), m.start()
+    at = end
+    for _ in range(_RUN):
+        m = _NEXT_WORD.match(text, at)
+        if m is None or not _counts(m[1]):
+            break
+        others, at = others + 1, m.end()
+    return others < 2
 
 
 def name_finder(

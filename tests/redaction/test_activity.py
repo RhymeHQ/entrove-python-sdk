@@ -77,7 +77,7 @@ def test_cuts_to_the_server_limit(field, text, expected):
         assert getattr(redact_activity(_activity(**{field: text})), field) == expected
 
 
-@pytest.mark.parametrize("unit", ["AB1-", "code ", "a.", "1-", "Hi Jo ", "pin 1", "hi" + " " * 3998])
+@pytest.mark.parametrize("unit", ["AB1-", "code ", "a.", "1-", "Hi Jo ", "pin 1", "pin?\n> ", "hi" + " " * 3998])
 @pytest.mark.parametrize("spec", [None, SPEC])
 def test_a_field_at_its_limit_redacts_quickly(unit, spec):
     # Inputs that once took seconds: every pattern does bounded work at each position, and a field is cut to its

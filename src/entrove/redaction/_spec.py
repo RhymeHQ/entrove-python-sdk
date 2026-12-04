@@ -70,6 +70,7 @@ _LIMITS = {
     "not_after": 50,
     "regions": 50,
 }
+_ONE_WORD = re.compile(r"[^\W_](?:[\w'’-]{0,38}[^\W_])?")
 _MAX_TEXT = 500  # characters in an example, a cue or a note
 _MAX_WINDOW = 12
 
@@ -317,6 +318,10 @@ def _shape(index: int, data: Any, kinds: frozenset[str]) -> _Shape:
     if "note" in data and not isinstance(data["note"], str):
         raise _fail(where, "note is a string")
     not_after = frozenset(w.casefold() for w in _strings(where, "not_after", data.get("not_after"), required=False))
+    if any(not _ONE_WORD.fullmatch(w) for w in not_after):
+        raise _fail(where, "not_after holds single words")
+    if not_after and "mask" in data:
+        raise _fail(where, "not_after is for a keyword window or a reply shape")
     if "asked" in data:
         return _asked_shape(where, data, kind, check, examples, not_, not_after, ignore_case)
     window = {"after", "within_words", "value"} & set(data)
@@ -414,7 +419,11 @@ def _window(
     spans: set[_Span] = set()
     ends = [m.start() for m in _SENTENCE_END.finditer(text)] + [len(text)]
     for cue in keyword.finditer(text):
-        if not_after and (before := _words(text[max(0, cue.start() - 24) : cue.start()])) and before[-1] in not_after:
+        if (
+            not_after
+            and (before := _words(text[max(0, cue.start() - 24) : cue.start()]))
+            and before[-1].casefold() in not_after
+        ):
             continue
         # A value must start within the words' room, and may run on past it by up to a whole value (128 characters at
         # most), so one at the edge is matched whole, not in part.

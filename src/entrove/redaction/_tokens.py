@@ -6,7 +6,8 @@
 - A random-looking token: 8–64 letters and digits, at least two of each, that switch between letters and digits three
   times or more ("k3j9x2m1p0", "7QX4M2KD9R"), or twice in one case and ten long ("sa424jnhxk"), standing alone: not
   part of a dashed, dotted or slashed id, a path, an address or a placeholder, not an ISO timestamp, not right after an
-  order or ticket word, and not everyday words and numbers ("summer2024winter"). A word with a number ("summer2024",
+  order, ticket, product or error word, not a size or duration ("30x40x50cm"), and not everyday words and numbers
+  ("summer2024winter"). A word with a number ("summer2024",
   "iPhone15Pro") switches fewer times.
 """
 
@@ -23,6 +24,7 @@ type Span = tuple[int, int]
 type Find = Callable[[str], list[Span]]
 
 _NAME_PART = re.compile(r"[^\W\d_]{2,}")
+_LETTERS = re.compile(r"[^\W\d_]+")
 # A run of letters, digits, ".", "_", "-" and `[name]` placeholders, not inside a path, address or other placeholder.
 _RUN = re.compile(r"(?<![\w@/#:.\[\]-])(?:\[name\]|[\w.-])+")
 _EDGES = "._-"
@@ -31,8 +33,8 @@ _PLACEHOLDER = "[name]"
 
 def handle_finder(names: Iterable[str], common: frozenset[str]) -> Find:
     """Finds handles built from `names` (as written or folded):
-    - a part of four letters or more that isn't in `common`, with digits, "." or "_" in the token ("janed84",
-      "pixel_jane3", "jan.kowalski");
+    - a part of four letters or more that isn't in `common`, with digits, "." or "_" in the token, as a whole run of
+      letters or with an initial or two ("janed84", "pixel_jane3", "jan.kowalski"; not "balance_due" for Alan);
     - two parts of one name, or one and the other's initial, run together, with any digits or separators ("doejane",
       "jackb75", "weih83", "obrienf"): five letters or more, or four with digits, and not a word in `common`.
     A `[name]` mask is part of one when glued to digits ("[name]84"), to another mask by "." or "_" ("[name].[name]"),
@@ -58,7 +60,16 @@ def handle_finder(names: Iterable[str], common: frozenset[str]) -> Find:
             return True
         if not digits and not any(c in "._" for c in token):
             return False
-        return any(part in folded and folded not in (part, part + "s") for part in strong)
+        # The part is a whole letter run ("pixel_jane3", "jan.kowalski") or one with an initial or two ("janed84"):
+        # not inside a word ("balance_due" for Alan, "christmas2026" for Chris).
+        runs = _LETTERS.findall(folded)
+        return folded not in strong and any(
+            run == part
+            or (len(run) - len(part) <= 2 and run.startswith(part) and run not in common)
+            or (len(run) - len(part) <= 2 and run.endswith(part) and run not in common)
+            for run in runs
+            for part in strong
+        )
 
     def find(text: str) -> list[Span]:
         spans: list[Span] = []
@@ -96,6 +107,14 @@ def _common() -> frozenset[str]:
 
 _TOKEN = re.compile(r"(?<![\w@/#:.$€£+\[\]-])[A-Za-z0-9]{8,64}(?![\w@\[\]-]|[./:]\w)")
 _TIMESTAMP = re.compile(r"\d{8}T\d{4,6}Z?")
+# Sizes, durations and rates: "30x40x50cm", "2h30m15s", "24x330ml", "1080p60fps".
+_MEASURE = re.compile(
+    r"(?i:(?:\d+(?:x|mm|cm|m|km|g|kg|mg|ml|cl|l|h|s|min|p|fps|hz|khz|ghz|gb|mb|tb|kb|w|kw|v|mah)){2,})"
+)
+_WORD_BEFORE = re.compile(r"([^\W\d_]+)[ \t:#.]{1,3}$")
+_NOT_AFTER = frozenset(
+    "sku model item part art artikel varenr varenummer produkt product error fejl fehler erreur commit hash build".split()
+)
 _SWITCH = re.compile(r"(?<=[A-Za-z])(?=\d)|(?<=\d)(?=[A-Za-z])")
 
 
@@ -115,7 +134,9 @@ def random_tokens(text: str) -> list[Span]:
             continue
         if all(fold(run)[0] in _common() for run in re.findall(r"[A-Za-z]{3,}", token) or ["-"]):
             continue  # "summer2024winter": words and a number
-        if _TIMESTAMP.fullmatch(token) or after_ticket_word(text, m):
+        if _TIMESTAMP.fullmatch(token) or _MEASURE.fullmatch(token) or after_ticket_word(text, m):
             continue
+        if (word := _WORD_BEFORE.search(text, max(0, m.start() - 24), m.start())) and word[1].lower() in _NOT_AFTER:
+            continue  # "SKU TSH12BLK34", "error E4012X77A1": a product or an error code
         spans.append(m.span())
     return spans

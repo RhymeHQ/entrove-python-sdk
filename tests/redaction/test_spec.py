@@ -142,9 +142,11 @@ def test_a_bad_spec_fails_at_load_without_quoting_examples(data, message):
         # A part that is a common word only where a name stands, a given name first in a sentence too; a handle built
         # from a name is an [id].
         (
-            {"name": ["Mark Card", "Jane Doe"]},
-            "My gift card was declined. Card Services said to mark it. Mark, call me. Login: janed84 or jane.doe",
-            "My gift card was declined. Card Services said to mark it. [name], call me. Login: [id] or [id]",
+            {"name": ["Mark Card", "Jane Doe", "Alan Berg"]},
+            "My gift card was declined. Card Services said to mark it. Ok Mark, call me. Efternavn: Card\n"
+            "Login: janed84 or jane.doe, not balance_due",
+            "My gift card was declined. Card Services said to mark it. Ok [name], call me. Efternavn: [name]\n"
+            "Login: [id] or [id], not balance_due",
         ),
         # A part shorter than four letters only capitalised: "do" and "an" stay words.
         ({"name": ["Đỗ Văn An"]}, "do you have an update, An? Do", "do you have an update, [name]? [name]"),

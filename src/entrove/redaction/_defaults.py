@@ -200,7 +200,7 @@ SHAPES: tuple[tuple[tuple[str, ...] | None, dict[str, Any]], ...] = (
                 "kod pin",
                 "kod bezpieczeństwa",
             ],
-            "not_after": ["error", "fejl", "fehler", "erreur", "error-", "wrong", "forkert", "falsche", "falscher"],
+            "not_after": ["error", "fejl", "fehler", "erreur", "wrong", "forkert", "falsche", "falscher"],
             "value": "{9:3-8}",
             "examples": [
                 "Agent: What is the PIN on the card?\nCustomer: 4821",

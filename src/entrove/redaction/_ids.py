@@ -269,7 +269,7 @@ def amount(text: str, start: int, end: int) -> bool:
     return bool(_AMOUNT_BEFORE.search(text, max(0, start - 6), start) or _AMOUNT_AFTER.match(text, end))
 
 
-def _date(text: str, start: int, end: int) -> bool:
+def is_date(text: str, start: int, end: int) -> bool:
     """Whether `text[start:end]` is a date: year first or last, and a day and month that can be one, either way round."""
     if not _PLAIN_DATE.fullmatch(text, start, end):
         return False
@@ -280,7 +280,7 @@ def _date(text: str, start: int, end: int) -> bool:
 
 def not_dates_or_amounts(find: Find) -> Find:
     """`find`, without the spans that are a date or a number with a currency next to it."""
-    return lambda text: [(s, e) for s, e in find(text) if not _date(text, s, e) and not amount(text, s, e)]
+    return lambda text: [(s, e) for s, e in find(text) if not is_date(text, s, e) and not amount(text, s, e)]
 
 
 # --- numbers left over -------------------------------------------------------------------------------------------

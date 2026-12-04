@@ -56,10 +56,15 @@ def test_the_generic_layer_is_the_default():
         ("men koden «KBQGHLCDD» virker ikke, pincode 9412", "men koden «[code]» virker ikke, pincode [code]"),
         # An IBAN check passing by chance doesn't start inside a dashed code or take in the words after it.
         ("gavekortkoden KD6W-FC56-3X5A-TGQC virker ikke", "gavekortkoden [code] virker ikke"),
-        # A value in reply to a question for a PIN; not after "error", nor a question for an error's code.
+        # A value in reply to a question for a PIN, past an amount; not after "error" or "page", nor a question for an
+        # error's code, a statement, or the older message quoted below the question.
         (
-            "Agent: What is the PIN on the card?\nCustomer: 4821\nAgent: Any error PIN message?\nCustomer: yes, 404",
-            "Agent: What is the PIN on the card?\nCustomer: [code]\nAgent: Any error PIN message?\nCustomer: yes, 404",
+            "Agent: What is the PIN?\nCustomer: I paid 250 EUR, it is 4821\nAgent: Any error PIN message?\n"
+            "Customer: yes, 404\nCustomer: I need a new PIN.\nAgent: see page 404\n"
+            "Can you confirm the PIN?\nOn Tue, Jane wrote:\n> Terminal 4471 is blank",
+            "Agent: What is the PIN?\nCustomer: I paid 250 EUR, it is [code]\nAgent: Any error PIN message?\n"
+            "Customer: yes, 404\nCustomer: I need a new PIN.\nAgent: see page 404\n"
+            "Can you confirm the PIN?\nOn Tue, [name] wrote:\n> Terminal 4471 is blank",
         ),
         # A random-looking token; not a timestamp, a word with a number, or one after an order word.
         (

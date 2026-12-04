@@ -198,7 +198,7 @@
       "asked": ["gift code", "gavekortkode", "gavekortkoden", "gavekortet", "gift card", "code", "kode", "koden", "gutscheincode", "gutschein", "code cadeau", "cadeaucode", "cadeaukaart", "código", "kod"],
       "not_after": ["error", "fejl", "fehler", "erreur", "promo", "rabat", "rabatt", "discount", "postal", "post", "zip", "area", "país", "country"],
       "value": "{X:4-5}-{X:4-6}-{X:4-5}-?{X:0-5}-?{X:0-5}",
-      "examples": ["Agent: What is the code on the gift card?\nCustomer: KQ7M-P2XR-9TDF", "Kan du sende koden?\n\n> ZX9K-Q2MP-7TAB-CDEF"],
+      "examples": ["Agent: What is the code on the gift card?\nCustomer: KQ7M-P2XR-9TDF", "ZX9K-Q2MP-7TAB-CDEF\n\n> Kan du sende koden?"],
       "not": ["Agent: What is the error code?\nCustomer: CARD_DECLINED", "Agent: Can you send the gift code?\nCustomer: it was 2026-11-03"]
     },
     {
