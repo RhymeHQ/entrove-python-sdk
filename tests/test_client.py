@@ -166,6 +166,47 @@ def test_get_activity_encodes_the_id_and_flattens_the_body(make_client):
     assert len(transport.calls) == 1
 
 
+@pytest.mark.parametrize(
+    ("kwargs", "sent", "activity"),
+    [
+        ({}, {}, None),
+        (
+            {"mode": "shadow", "exclude_external_id": "zd:4822:2"},
+            {"mode": "shadow", "excludeExternalId": "zd:4822:2"},
+            {
+                "externalId": "zd:4822:1",
+                "status": "done",
+                "mode": "shadow",
+                "occurredAt": "2026-12-04T10:00:00Z",
+                "action": "ask_for_info",
+                "intent": {"id": "i-1"},
+                "workflow": {"key": "wf", "version": 3},
+                "step": {"key": "ask", "completed": True, "stopReason": "awaiting_reply"},
+                "runId": "zd:4822:0",
+                "resumedFrom": "zd:4822:0",
+                "resumable": True,
+                "stepCalls": [{"name": "get_order", "ok": True, "step": "ask"}],
+            },
+        ),
+    ],
+    ids=["none", "found"],
+)
+def test_latest_activity_sends_only_the_request_key_and_parses_the_activity(make_client, kwargs, sent, activity):
+    client, transport = make_client(respond(200, {"requestId": "req_l", "activity": activity}))
+    # The request's URL is never sent: the read needs only its source and id.
+    ticket = ActivityRequest(source="zendesk", id="4822", url="https://acme.zendesk.com/4822")
+    latest = client.latest_activity(ticket, **kwargs)
+    call = transport.calls[0]
+    assert (call.method, str(call.url)) == ("POST", f"{BASE_URL}/activities/latest")
+    assert transport.body() == {"request": {"source": "zendesk", "id": "4822"}, **sent}
+    if activity is None:
+        assert latest is None
+        return
+    assert latest is not None and latest.request_id == "req_l"
+    assert (latest.step and latest.step.stop_reason, latest.step_calls[0].name) == ("awaiting_reply", "get_order")
+    assert (latest.run_id, latest.resumable, latest.pinned_workflow) == ("zd:4822:0", True, ("i-1", 3))
+
+
 def _stored_activity_body() -> dict[str, Any]:
     return {
         "id": "4f9c",

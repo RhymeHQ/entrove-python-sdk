@@ -629,3 +629,69 @@ class WorkflowPrompt(_Response):
     def workflow_ref(self) -> WorkflowRef:
         """The `WorkflowRef` for this turn's `Activity`, linking it to the exact version that ran."""
         return WorkflowRef(key=self.workflow.key, version=self.workflow.version)
+
+
+class RequestKey(_Request):
+    """A request by its source and id alone, as `latest_activity` sends it (never its URL)."""
+
+    source: str = Field(max_length=40, pattern=r"^[a-z0-9]+(-[a-z0-9]+)*$")
+    id: str = Field(min_length=1, max_length=128)
+
+
+class LatestActivityRequest(_Request):
+    """The body for `POST /activities/latest`."""
+
+    request: RequestKey
+    mode: ActivityMode | ActivityModeName | None = None
+    exclude_external_id: str | None = Field(default=None, pattern=r"^[A-Za-z0-9._:-]{1,200}$")
+
+    _reject_null = _not_null("mode", "exclude_external_id")
+
+
+class LatestIntent(_Response):
+    id: str
+
+
+class LatestStep(_Response):
+    """Where the earlier turn ended: its step, whether the engine completed it, and why the turn stopped there."""
+
+    key: str
+    completed: bool | None = None
+    stop_reason: str | None = None
+
+
+class StepCallRef(_Response):
+    """One of the earlier turn's tool calls in its end step: its name and whether it succeeded."""
+
+    name: str
+    ok: bool | None = None
+    step: str | None = None
+
+
+class LatestActivity(_Response):
+    """The agent's newest activity on a request, from `latest_activity`: what a new turn needs to resume its run.
+
+    `resumable` is agent-forge's verdict on `step.stop_reason`; the SDK trusts it. `step_calls` are the turn's tool
+    calls in its end step, for "already done in this step".
+    """
+
+    request_id: str | None = None
+    external_id: str
+    status: ActivityStatus
+    mode: ActivityMode | None = None
+    occurred_at: datetime
+    action: str | None = None
+    intent: LatestIntent | None = None
+    workflow: IntentWorkflow | None = None
+    step: LatestStep | None = None
+    run_id: str | None = None
+    resumed_from: str | None = None
+    resumable: bool = False
+    step_calls: list[StepCallRef] = Field(default_factory=list)
+
+    @property
+    def pinned_workflow(self) -> tuple[str, int] | None:
+        """The intent id and version to pass to `get_workflow(intent_id, version=)` to resume this turn's run."""
+        if self.intent is None or self.workflow is None:
+            return None
+        return self.intent.id, self.workflow.version

@@ -11,6 +11,7 @@ import httpx2
 from ._base_client import (
     DEFAULT_MAX_RETRIES,
     DEFAULT_TIMEOUT,
+    LATEST_ACTIVITY_PATH,
     WORKFLOW_TIMEOUT,
     ActivityInput,
     BaseClient,
@@ -21,9 +22,11 @@ from ._base_client import (
     claim_request,
     intent_search_body,
     json_body,
+    latest_activity_body,
     only_result,
     parse_activity_claim,
     parse_body,
+    parse_latest_activity,
     parse_stored_activity,
     release_request,
     status_error,
@@ -41,6 +44,7 @@ from .types import (
     ActivityResult,
     ClaimRelease,
     IntentSearchResult,
+    LatestActivity,
     Me,
     PostAllResult,
     StoredActivity,
@@ -60,6 +64,14 @@ class AsyncEntroveClient(Protocol):
     async def post_all(self, activities: Iterable[ActivityInput], *, max_items: int = MAX_BATCH) -> PostAllResult: ...
 
     async def get_activity(self, external_id: str) -> StoredActivity: ...
+
+    async def latest_activity(
+        self,
+        request: RequestInput,
+        *,
+        mode: ActivityMode | ActivityModeName | None = None,
+        exclude_external_id: str | None = None,
+    ) -> LatestActivity | None: ...
 
     async def claim_activity(
         self,
@@ -153,6 +165,22 @@ class AsyncEntrove(BaseClient):
         """
         path = activity_path(external_id)
         return parse_stored_activity(await self._request("GET", path), path)
+
+    async def latest_activity(
+        self,
+        request: RequestInput,
+        *,
+        mode: ActivityMode | ActivityModeName | None = None,
+        exclude_external_id: str | None = None,
+    ) -> LatestActivity | None:
+        """The agent's newest activity on `request` (by `occurred_at`), or None: what a new turn reads to resume its run.
+
+        Only the request's `source` and `id` are sent. With `mode`, only activities of that mode count; pass the turn you
+        just claimed as `exclude_external_id`, since its own `pending` activity is already on the request. Needs
+        agent-forge with `POST /activities/latest` (scope `activities:write`).
+        """
+        body = latest_activity_body(request, mode, exclude_external_id)
+        return parse_latest_activity(await self._request("POST", LATEST_ACTIVITY_PATH, body))
 
     async def claim_activity(
         self,

@@ -11,6 +11,7 @@ from pydantic import BaseModel
 
 from entrove import Activity, ToolDefinition
 from entrove.redaction._activity import text_slots
+from entrove.types import LatestActivityRequest
 
 # Every string in a request body that is sent as given, and why. Anything else must be a redaction slot, so a new
 # field can never skip redaction silently: add it to `text_slots` or, if it is an id or an enum, here.
@@ -38,6 +39,10 @@ ALLOWED: dict[str, str] = {
     "Activity.model_calls.*.id": "id: refused if it holds PII",
     "Activity.model_calls.*.parent_id": "id: refused if it holds PII",
     "Activity.step_summaries.*.step": "id: refused if it holds PII",
+    # The read for resuming sends the request's source and id only (never its URL), as the claim does.
+    "LatestActivityRequest.request.source": "machine name, ^[a-z0-9-]*$",
+    "LatestActivityRequest.request.id": "id: as the claim's request.id",
+    "LatestActivityRequest.exclude_external_id": "id: the turn's own externalId",
     "ToolDefinition.name": "the agent's own tool, written by its developer",
     "ToolDefinition.description": "the agent's own tool, written by its developer",
 }
@@ -91,6 +96,7 @@ def _slot_paths() -> set[str]:
 
 def test_every_outbound_string_is_redacted_or_allowed():
     strings = _strings(Activity, "Activity") + _strings(ToolDefinition, "ToolDefinition")
+    strings += _strings(LatestActivityRequest, "LatestActivityRequest")
     slots = _slot_paths()
 
     unaccounted = [p for p in strings if p not in slots and p not in ALLOWED]

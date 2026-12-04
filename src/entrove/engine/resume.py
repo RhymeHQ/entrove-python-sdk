@@ -1,0 +1,153 @@
+"""Resuming a run: what a turn does with the request's latest earlier activity, and what the model is told about it.
+
+The earlier turn's end step, whether it was completed and agent-forge's `resumable` decide, never its status. The text
+added to the model's instructions is the SDK's own and holds only ids and codes from the earlier activity (step keys,
+tool and action names, stop reasons), never stored text.
+"""
+
+from __future__ import annotations
+
+from dataclasses import dataclass
+from typing import Literal
+
+from ..types import ActivityStatus, LatestActivity, WorkflowPrompt, WorkflowStep
+
+MAX_DONE_CALLS = 50  # the most earlier calls the model is told about by name
+
+
+@dataclass(frozen=True)
+class Resume:
+    """Where a turn starts, given the request's latest earlier activity: `decide_resume` makes one for `run_turn`.
+
+    `after`: start at the step after the earlier turn's completed end step. `reenter`: carry on in its end step, which
+    it didn't complete, without redoing its calls. `fresh`: start from the top, with `earlier`, when set, as context.
+    `reason` is a snake_case code saying why.
+    """
+
+    start: Literal["after", "reenter", "fresh"]
+    reason: str
+    earlier: LatestActivity | None = None
+
+    @property
+    def resumes(self) -> bool:
+        """Whether the turn continues the earlier turn's run."""
+        return self.start != "fresh" and self.earlier is not None
+
+    @property
+    def step(self) -> str | None:
+        """The earlier turn's end step, which the turn starts after or re-enters."""
+        return self.earlier.step.key if self.resumes and self.earlier and self.earlier.step else None
+
+    @property
+    def run_id(self) -> str | None:
+        """The run the turn continues: the earlier turn's run id, or its external id if it has none."""
+        return (self.earlier.run_id or self.earlier.external_id) if self.resumes and self.earlier else None
+
+    @property
+    def resumed_from(self) -> str | None:
+        """The external id of the turn this one continues."""
+        return self.earlier.external_id if self.resumes and self.earlier else None
+
+
+def decide_resume(latest: LatestActivity | None, workflow: WorkflowPrompt | None) -> Resume:
+    """Decide how a turn continues from `latest` (from `latest_activity`), given `workflow` fetched at its pinned version.
+
+    Fetch the workflow with `get_workflow(*latest.pinned_workflow)` once intake has checked the new input is still
+    about the same thing; pass None otherwise. A fresh decision means the turn runs the newest published version, so
+    fetch it again without `version`.
+    """
+    if latest is None:
+        return Resume("fresh", "no_earlier_turn")
+    if latest.status == ActivityStatus.PENDING:
+        return Resume("fresh", "in_flight")  # another turn is still running: nothing settled to continue
+    step, pinned = latest.step, latest.workflow
+    if step is None:
+        return Resume("fresh", "no_step", latest)
+    if workflow is None or pinned is None:
+        return Resume("fresh", "no_workflow", latest)
+    other_intent = latest.intent is not None and latest.intent.id != workflow.intent.id
+    if other_intent or pinned.key != workflow.workflow.key:
+        return Resume("fresh", "other_workflow", latest)
+    if pinned.version != workflow.workflow.version:
+        return Resume("fresh", "version_mismatch", latest)
+    node = workflow.graph.step(step.key)
+    if node is None:
+        return Resume("fresh", "unknown_step", latest)
+    if not latest.resumable:
+        return Resume("fresh", "not_resumable", latest)
+    if step.completed is True:
+        if _next_steps(workflow, node):
+            return Resume("after", "completed", latest)
+        return Resume("fresh", "flow_finished", latest)
+    if step.completed is False:
+        return Resume("reenter", "incomplete", latest)
+    return Resume("fresh", "not_resumable", latest)  # recorded before the engine set `completed`
+
+
+def _next_steps(workflow: WorkflowPrompt, node: WorkflowStep) -> list[str]:
+    """The steps `node`'s outgoing paths lead to that the workflow has, in graph order."""
+    targets = {e.to for e in node.next}
+    return [s.key for s in workflow.graph.steps if s.key in targets]
+
+
+@dataclass(frozen=True)
+class StartPoint:
+    """Where a turn of the loop starts: see `ExecutionPlan.start`, `at` and `context`."""
+
+    start: tuple[str, ...] = ()
+    at: str | None = None
+    context: str = ""
+
+
+def start_point(resume: Resume | None, workflow: WorkflowPrompt) -> StartPoint:
+    """Where a turn of `workflow` starts under `resume`, and what the model is told; raises `ValueError` for a resume
+    whose workflow isn't the one its run is pinned to."""
+    earlier = resume.earlier if resume else None
+    if resume is None or earlier is None:
+        return StartPoint()
+    if not resume.resumes:
+        return StartPoint(context=_fresh_context(earlier))
+    pinned, node = earlier.workflow, workflow.graph.step(resume.step or "")
+    if pinned is None or (pinned.key, pinned.version) != (workflow.workflow.key, workflow.workflow.version):
+        raise ValueError("a resumed turn runs the workflow version its run is pinned to")
+    if node is None:
+        raise ValueError("the resumed step is not in the workflow")
+    done = f"This turn continues a run. Its last turn {'completed' if resume.start == 'after' else 'stopped partway through'}"
+    done += f" step {_code(node.key)}{_stop(earlier)}."
+    if resume.start == "reenter":
+        text = f"{done} Carry on in that step with the new input."
+        if calls := earlier.step_calls:
+            names = [f"{_code(c.name)} ({'failed' if c.ok is False else 'ok'})" for c in calls[:MAX_DONE_CALLS]]
+            more = f" and {len(calls) - MAX_DONE_CALLS} more" if len(calls) > MAX_DONE_CALLS else ""
+            text += f" These calls already ran in it; don't make them again: {', '.join(names)}{more}."
+        return StartPoint((node.key,), node.key, text)
+    targets = _next_steps(workflow, node)
+    if len(targets) == 1 and len(node.next) == 1 and node.next[0].condition is None:
+        text = f"{done} Carry on at step {_code(targets[0])} with the new input; don't redo the steps before it."
+        return StartPoint((targets[0],), targets[0], text)
+    choices = ", ".join(_code(t) for t in targets)
+    text = f"{done} Carry on at the step its paths lead to, choosing as the workflow says: {choices}. Don't redo it."
+    return StartPoint(tuple(targets), None, text)
+
+
+def _fresh_context(earlier: LatestActivity) -> str:
+    """One sentence on the earlier turn for a run that starts from the top: ids and codes only."""
+    parts = [f"An earlier turn on this request ended with status {_code(earlier.status)}"]
+    if earlier.step is not None:
+        where = f" of workflow {_code(earlier.workflow.key)}" if earlier.workflow else ""
+        completed = earlier.step.completed
+        state = "" if completed is None else ", completed" if completed else ", not completed"
+        parts.append(f" at step {_code(earlier.step.key)}{where}{state}{_stop(earlier)}")
+    if earlier.action:
+        parts.append(f", action {_code(earlier.action)}")
+    return "".join(parts) + ". This turn starts the workflow from the beginning."
+
+
+def _stop(earlier: LatestActivity) -> str:
+    reason = earlier.step.stop_reason if earlier.step else None
+    return f" (stop reason {_code(reason)})" if reason else ""
+
+
+def _code(value: str) -> str:
+    """An id or code from the earlier activity, quoted as code."""
+    return "`" + value.replace("`", "")[:200] + "`"

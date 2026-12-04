@@ -109,6 +109,8 @@ A turn that waits for someone (it asked a question, or handed over) can later be
 
 A server without these fields rejects an activity whose step has `completed` or `stop_reason`, and ignores `run_id` and `resumed_from` with an `unknown_field` warning.
 
+`latest_activity(request, mode=None, exclude_external_id=None)` reads them back: the agent's newest activity on that request (by `occurred_at`, of that mode when given, leaving out `exclude_external_id`, the turn you just claimed), as a `LatestActivity`, or None. Only the request's `source` and `id` are sent. Besides the end step, run and workflow, it has `resumable` (Entrove's verdict on the stop reason, which the SDK trusts) and `step_calls`, that turn's calls in its end step. It needs agent-forge with `POST /activities/latest`; see [Resuming a run](#resuming-a-run) for what the engine does with it.
+
 ### What the turn answered
 
 Set `input_text` to the requester's message (or messages) the turn answered, so a reviewer in the Evaluator can judge the reply against what was asked without opening the ticket. `ask` is a short label for the request; `input_text` is the text itself.
@@ -509,13 +511,54 @@ What the hooks decide beyond the final action (proposals, writes made, skips) is
 4. **After the loop.** `enforce`, then `commit`, then `record`. Once `commit` has returned, the writes are made and nothing makes the turn `failed`: if building its `tools` and `duration_ms` fails, the error is logged by type and the activity recorded without them, and if `record` then raises, its error is logged by type and raised as it is.
 5. **Failure.** Any other exception records the turn as `failed`, with the step it failed at, the usage so far and, in `metadata`, `error_type` and `error_frames` (up to 20 stack frames as `file:line:function`, innermost last: the frames inside pydantic-ai, pydantic, httpx and asyncio are left out except the one that raised, so the agent's own frames stay in; never the message), then raises `TurnFailed` from it, whose `result` is the recorded one.
 
-The engine fills in the activity: `status` and `action` from the final action (`no_action` and no action for a final action the registry doesn't name, which only `enforce` or `fallback_action` can return), `workflow` (`workflow_ref()`), `step` (the workflow step of the most recent stepped call, with whether the turn finished it: see below), `run_id` (the `external_id`: every turn starts a fresh run), `occurred_at` (the turn's start), `tools` (the trace in start order: each call's name, ok, workflow `step`, `offset_ms` from the turn's start and `duration_ms`, never arguments or errors), `model_calls` (one per model request: its offset, duration, tokens and the step the turn had reached), `usage` (one `ModelUsage` per model) and `duration_ms` (from the turn's start up to the step summary, if any). As [Tool calls](#tool-calls) says, these timing fields need a server that accepts them. Its `metadata` gets `vetoes` (the failed checks' codes, without any `:detail`) and `workflow_notes` when there are any. The hooks add the rest, such as `output`, `ask`, `summary`, `mode` and their own `metadata` keys, merged into the engine's. `terminal` holds the model's own text, so the agent decides what of it goes in `output`.
+The engine fills in the activity: `status` and `action` from the final action (`no_action` and no action for a final action the registry doesn't name, which only `enforce` or `fallback_action` can return), `workflow` (`workflow_ref()`), `step` (the workflow step of the most recent stepped call, with whether the turn finished it: see below), `run_id` (the `external_id`, unless the turn resumes a run: see below), `occurred_at` (the turn's start), `tools` (the trace in start order: each call's name, ok, workflow `step`, `offset_ms` from the turn's start and `duration_ms`, never arguments or errors), `model_calls` (one per model request: its offset, duration, tokens and the step the turn had reached), `usage` (one `ModelUsage` per model) and `duration_ms` (from the turn's start up to the step summary, if any). As [Tool calls](#tool-calls) says, these timing fields need a server that accepts them. Its `metadata` gets `vetoes` (the failed checks' codes, without any `:detail`) and `workflow_notes` when there are any. The hooks add the rest, such as `output`, `ask`, `summary`, `mode` and their own `metadata` keys, merged into the engine's. `terminal` holds the model's own text, so the agent decides what of it goes in `output`.
 
 **Where the turn stopped.** On a turn with a step, the engine sets the step's `completed` and `stop_reason`. Once `commit` has returned for the final action the loop chose (it passed its checks), the step is `completed`, with that final action's registered `stop_reason`. If `enforce` put another final action in its place, the step isn't completed, with `stop_reason` `checks_failed`. A turn that ended as `fallback_action` didn't complete it, and its `stop_reason` says why: `step_cap`, `content_filter`, `output_token_limit` and `output_retries` as they are, `refused` for a `Refusal`, and `checks_failed` for failed final-action checks. A turn that raised didn't complete it either, with `stop_reason` `error`. `stop_turn` and a turn with no step send neither. The engine overwrites what `enforce` or `commit` set on the step, so adjust it in `record`, before it posts the activity (for example, when `commit` only drafted the question).
 
 **Step summaries.** Opt in with `summary_model`, and after commit the engine asks that model, once per turn, for one or two plain sentences per workflow step the turn visited: what the agent did there and why (`step_summaries`, one `StepSummary(step, text)` per step in visit order, at most 300 characters each). The model sees, per step, the step's workflow description, its calls (name, ok, duration) and that step's slice of the loop's messages and tool results, plus the request. The prompt is the SDK's: it asks for the agent's actions and reasons and never to quote the customer or copy identifiers. The text is still model-written, so the redacting client redacts it before sending, as it does `output`. It runs on failed turns too, but only when the turn visited a workflow step, and with the shorter `summary_failure_timeout` so recording the failure isn't held up. `duration_ms` is the turn up to the summary; the summary is timed separately, so its bars draw past the end of the turn. It's traced as a step-less `summarize_steps` call (wrap-up) with its requests nested under it, and its tokens count toward `usage`. A failure or timeout leaves `summarize_steps` failed and no `step_summaries`; it never fails the turn.
 
 **Tool docstrings.** A tool's docstring and parameter descriptions are what the model reads and what Entrove maps workflow steps against, so write them for the model, as `get_order` above does: one sentence on what it does, then `Returns:` (the format and every outcome value), `Side effects:` (turn state it records, whether it proposes a write sent at commit or ends the turn, or `none`), `Constraints:` (the rules a call must follow, or `none`) and `Args:` (every parameter is required to have a description; for an enum, describe every value with a `oneOf` of `const` and `description`). Don't say when to use the tool: that is the workflow's job. A tool's code checks its declared rules and refuses with `ModelRetry`, or with `Refusal(code, reason)` when running out of retries should end the turn as `fallback_action(code)` rather than fail it. Anything the model must never choose is a plain function, not a tool: every registered tool is in the manifest.
+
+### Resuming a run
+
+A turn can pick up where the request's previous turn stopped, instead of starting the workflow again. Read that turn with `latest_activity`, fetch the workflow at the version its run is pinned to, and let `decide_resume(latest, workflow)` apply the rule; pass its `Resume` to `run_turn(..., resume=resume)`:
+
+```python
+from entrove import ActivityRequest, AsyncEntrove, AsyncEntroveClient, ToolDefinition, WorkflowPrompt
+from entrove.engine import Resume, decide_resume
+
+
+async def where_to_start(
+    entrove: AsyncEntroveClient, ticket: ActivityRequest, external_id: str, intent_id: str, tools: list[ToolDefinition]
+) -> tuple[WorkflowPrompt, Resume]:
+    """The workflow to run, and where in it, for the turn just claimed as `external_id` (of the same mode)."""
+    latest = await entrove.latest_activity(ticket, mode="live", exclude_external_id=external_id)
+    pinned = latest.pinned_workflow if latest else None
+    workflow = None
+    if pinned and pinned[0] == intent_id:  # intake found the new input is still about the same thing
+        workflow = await entrove.get_workflow(pinned[0], tools=tools, version=pinned[1])
+    resume = decide_resume(latest, workflow)
+    if workflow is None or resume.start == "fresh":  # a fresh run takes the newest published version
+        workflow = await entrove.get_workflow(intent_id, tools=tools)
+    return workflow, resume
+
+
+ticket = ActivityRequest(source="zendesk", id="4822")
+workflow, resume = await where_to_start(AsyncEntrove(), ticket, "zendesk:4822:2", "gift-card-not-received", [])
+assert resume.start == "fresh" and resume.reason == "no_earlier_turn"
+```
+
+The earlier turn's end step, whether the engine completed it and `resumable` decide, never its status: an ask recorded `done` with `completed` and `awaiting_reply` resumes.
+
+| The earlier turn | `Resume.start`, `reason` | What `run_turn` does |
+|---|---|---|
+| Completed its end step, which has outgoing paths | `after`, `completed` | Starts at the next step. With one unconditional path, the turn is at that step from the start; with several or conditional ones, the model is told the step keys to choose from, and a call resolves to the first of them that lists its tool. Earlier steps aren't redone. |
+| Didn't complete its end step | `reenter`, `incomplete` | Carries on in that step, and the model is told the calls that turn made there (`step_calls`, by name, ok or failed) are already done and not to make them again. |
+| Completed its end step, which has no outgoing paths | `fresh`, `flow_finished` | A new run from the entry step. |
+| Not `resumable`; no step; no workflow; another intent or workflow; another version; a step the workflow doesn't have | `fresh`, `not_resumable`, `no_step`, `no_workflow`, `other_workflow`, `version_mismatch`, `unknown_step` | A new run, told the earlier turn's status, end step, workflow key, whether it completed it, its stop reason and action. |
+| None, or still `pending` (another turn in flight) | `fresh`, `no_earlier_turn`, `in_flight` | Exactly a turn without `resume`. |
+
+A resumed turn's activity copies the earlier turn's `run_id` (its `external_id` when it has none) and sets `resumed_from` to the earlier `external_id`; a fresh one starts its own run. A resumed turn must run the version its run is pinned to: any other raises `ValueError` before the turn starts. What the model is told is the SDK's own short text, added to the workflow's instructions, with only ids and codes from the earlier activity (step keys, tool and action names, stop reasons), never stored text. Final-action checks, enforce, commit, fallbacks and the step's `completed` and `stop_reason` work exactly as in any turn. Shadow turns should resume only from shadow ones: pass the new turn's `mode`.
 
 ## Errors and retries
 

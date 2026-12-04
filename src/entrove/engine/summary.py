@@ -74,7 +74,7 @@ def summary_input(plan: ExecutionPlan, trace: list[ToolCall], messages: list[Mod
     lines: dict[str, list[str]] = {s: [] for s in steps}
     # Each call's step as the engine attributed it: from where the turn was at that point in the messages. A result
     # goes with its call, and the agent's text with the step it was at.
-    reached: str | None = None
+    reached: str | None = plan.at
     call_steps: dict[str, str | None] = {}
     for message in messages:
         for part in message.parts:
@@ -83,7 +83,7 @@ def summary_input(plan: ExecutionPlan, trace: list[ToolCall], messages: list[Mod
                 continue
             if isinstance(part, ToolCallPart):
                 reached = call_steps[part.tool_call_id] = plan.step_for(part.tool_name, reached) or reached
-            current = reached or graph.entry_step or steps[0]
+            current = reached or plan.entry or (plan.start or steps)[0]
             if isinstance(part, ToolReturnPart):
                 current = call_steps.get(part.tool_call_id) or current
             if isinstance(part, ToolCallPart):

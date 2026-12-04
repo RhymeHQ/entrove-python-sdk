@@ -13,8 +13,12 @@ against the same store and `clock`:
 - `release_claim` ends the live lease of the token that holds it (`released`); otherwise it is `not_held`, or
   `finished` for a done, handed_over or no_action activity.
 
-A claim that creates an activity keeps its `request`. Nothing else is modelled: no other field is stored or merged
-(so a takeover of a `failed` activity has no per-run fields to reset), `search_intents` returns all of `intents`, and
+A claim that creates an activity keeps its `request`. For `latest_activity`, a post also keeps what that read returns
+(`request`, `action`, `intent`, `workflow`, `tools`, the step with the server's rule: the first key, unless a post with
+`completed` moves it, and `runId` and `resumedFrom` set once), as extra fields of the stored activity. The read takes the
+newest by `occurred_at` on the request, of the same mode when one is given, leaving out `exclude_external_id`; its
+`resumable` comes from `RESUMABLE_STOP_REASONS`, the fake's copy of agent-forge's list. Nothing else is modelled (a
+takeover of a `failed` activity doesn't reset the per-run fields), `search_intents` returns all of `intents`, and
 `get_workflow` returns the `workflows` entry as is (it doesn't map tools).
 """
 
@@ -36,6 +40,7 @@ from ._base_client import (
     activity_payloads,
     claim_request,
     intent_search_body,
+    latest_activity_body,
     only_result,
     release_request,
     workflow_request,
@@ -56,6 +61,7 @@ from .types import (
     Intent,
     IntentSearchResult,
     ItemError,
+    LatestActivity,
     Me,
     MeAgent,
     MeKey,
@@ -69,6 +75,11 @@ from .types import (
 
 _FINAL = {ActivityStatus.DONE, ActivityStatus.HANDED_OVER, ActivityStatus.NO_ACTION}
 _NOT_FINAL = {ActivityStatus.PENDING, ActivityStatus.FAILED}
+# The fake's copy of agent-forge's list of stop reasons a run can resume from. The SDK itself never decides this: it
+# trusts the server's `resumable`.
+RESUMABLE_STOP_REASONS = frozenset({"awaiting_reply", "handed_over", "error", "output_retries", "output_token_limit"})
+# What a post keeps for `latest_activity`, latest value wins; `step`, `runId` and `resumedFrom` have their own rules.
+_KEPT = ("request", "action", "intent", "workflow", "tools")
 
 
 class _Recorder:
@@ -95,6 +106,8 @@ class _Recorder:
         self.workflows = dict(workflows or {})
         # One entry per `claim_activity` call: the external id (`externalId`) and the body as sent, in API names.
         self.claims: list[dict[str, Any]] = []
+        # One entry per `latest_activity` call: the body as sent, in API names.
+        self.latest_reads: list[dict[str, Any]] = []
         # One entry per `release_claim` call: the external id (`externalId`) and the body as sent, in API names.
         self.releases: list[dict[str, Any]] = []
         # Each claimed activity's lease, as the server keeps it (never returned): its claim token and when it ends.
@@ -190,6 +203,8 @@ class _Recorder:
         else:
             stored = stored.model_copy(update={"status": status, "updated_at": now})
             result = "updated"
+        if result != "stale":
+            stored = stored.model_copy(update=_kept(stored, item))
         if stored.status != ActivityStatus.PENDING:
             self._leases.pop(external_id, None)
         self.activities[external_id] = stored
@@ -275,6 +290,50 @@ class _Recorder:
             )
         return stored
 
+    def _latest(
+        self, request: RequestInput, mode: ActivityMode | ActivityModeName | None, exclude_external_id: str | None
+    ) -> LatestActivity | None:
+        self._raise_pending_error()
+        body = latest_activity_body(request, mode, exclude_external_id)
+        self.latest_reads.append(body)
+        key = (body["request"]["source"], body["request"]["id"])
+
+        def on_request(a: StoredActivity) -> bool:
+            asked = (a.model_extra or {}).get("request") or {}
+            return (asked.get("source"), asked.get("id")) == key
+
+        candidates = [
+            a
+            for a in self.activities.values()
+            if on_request(a) and a.external_id != exclude_external_id and (mode is None or a.mode == mode)
+        ]
+        if not candidates:
+            return None
+        newest = max(candidates, key=lambda a: a.occurred_at)
+        extra = newest.model_extra or {}
+        step, intent = extra.get("step"), extra.get("intent")
+        return LatestActivity.model_validate(
+            {
+                "requestId": self._request_id(),
+                "externalId": newest.external_id,
+                "status": newest.status,
+                "mode": newest.mode,
+                "occurredAt": newest.occurred_at,
+                "action": extra.get("action"),
+                "intent": {"id": intent} if intent else None,
+                "workflow": extra.get("workflow"),
+                "step": step,
+                "runId": extra.get("runId"),
+                "resumedFrom": extra.get("resumedFrom"),
+                "resumable": bool(step) and step.get("stopReason") in RESUMABLE_STOP_REASONS,
+                "stepCalls": [
+                    {"name": c.get("name"), "ok": c.get("ok"), "step": c.get("step")}
+                    for c in extra.get("tools") or []
+                    if step and c.get("step") == step.get("key")
+                ],
+            }
+        )
+
     def _search_intents(self, summary: str, limit: int | None) -> IntentSearchResult:
         self._raise_pending_error()
         self.intent_searches.append(intent_search_body(summary, limit))
@@ -308,8 +367,21 @@ class _Recorder:
             raise err
 
 
+def _kept(stored: StoredActivity, item: dict[str, Any]) -> dict[str, Any]:
+    """The fields a post keeps for `latest_activity`, merged with what `stored` already has."""
+    extra = stored.model_extra or {}
+    kept = {k: item[k] for k in _KEPT if k in item}
+    for k in ("runId", "resumedFrom"):  # set once
+        if k in item and extra.get(k) is None:
+            kept[k] = item[k]
+    step = item.get("step")
+    if isinstance(step, dict) and (extra.get("step") is None or "completed" in step):
+        kept["step"] = step
+    return kept
+
+
 class FakeEntrove(_Recorder):
-    """Recording `Entrove`: see `batches`, `posted`, `claims`, `releases`, `me_calls`, `intent_searches` and
+    """Recording `Entrove`: see `batches`, `posted`, `claims`, `releases`, `latest_reads`, `me_calls`, `intent_searches` and
     `workflow_requests`.
 
     Seed `activities`, script responses with `intents` and `workflows`, and the next call with `error`, `result` or
@@ -339,6 +411,15 @@ class FakeEntrove(_Recorder):
 
     def get_activity(self, external_id: str) -> StoredActivity:
         return self._get_activity(external_id)
+
+    def latest_activity(
+        self,
+        request: RequestInput,
+        *,
+        mode: ActivityMode | ActivityModeName | None = None,
+        exclude_external_id: str | None = None,
+    ) -> LatestActivity | None:
+        return self._latest(request, mode, exclude_external_id)
 
     def claim_activity(
         self,
@@ -381,7 +462,7 @@ class FakeEntrove(_Recorder):
 
 
 class AsyncFakeEntrove(_Recorder):
-    """Recording `AsyncEntrove`: see `batches`, `posted`, `claims`, `releases`, `me_calls`, `intent_searches` and
+    """Recording `AsyncEntrove`: see `batches`, `posted`, `claims`, `releases`, `latest_reads`, `me_calls`, `intent_searches` and
     `workflow_requests`.
 
     Seed `activities`, script responses with `intents` and `workflows`, and the next call with `error`, `result` or
@@ -411,6 +492,15 @@ class AsyncFakeEntrove(_Recorder):
 
     async def get_activity(self, external_id: str) -> StoredActivity:
         return self._get_activity(external_id)
+
+    async def latest_activity(
+        self,
+        request: RequestInput,
+        *,
+        mode: ActivityMode | ActivityModeName | None = None,
+        exclude_external_id: str | None = None,
+    ) -> LatestActivity | None:
+        return self._latest(request, mode, exclude_external_id)
 
     async def claim_activity(
         self,
