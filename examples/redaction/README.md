@@ -25,5 +25,5 @@ A spec's passes and known values are model-free and in-process. They run after t
 ## Known limits
 
 - Shapes with a `validate` run before the built-in rules (but never inside an email address, URL, checked card or IBAN, international phone number or known value), so their kind wins: a dashed CPR is `[id]`. They run again after the built-ins, for what the first pass had to leave. Shapes without one run after, so the built-ins name the kind when both match: a sort code or account number after the word "code" comes out `[code]`. Masked either way.
-- A name that is neither a known value nor right after a cue is sent. Cues need the name capitalised.
+- A name that is neither a known value nor right after a cue is sent. Cues need the name capitalised. With a spec or known values, up to three capitalised words next to a `[name]` mask join it ("Kind regards, [name] Thompson" loses "Thompson"), except a word that only starts the sentence ("Yesterday [name] wrote").
 - The built-in code window (not a spec's) still scans to the end of the sentence for each keyword, so text repeating a keyword thousands of times ("#pin #pin …") takes about a second per 40,000 characters. This predates specs.

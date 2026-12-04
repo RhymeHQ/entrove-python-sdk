@@ -65,6 +65,8 @@ _NOT_NAMES = frozenset(
     grüße gruß beste viele liebe lieber hallo guten tag salut bonjour bonsoir madame monsieur mesdames messieurs
     cordialement merci à tous vous kundenservice kundeservice kundendienst client cliente clients kunde kunden
     mr mrs ms miss mx dr prof herr frau hr fr mme mlle
+    can could would should is are was were it this that my our his her their what when where why how do does did have
+    has had also but or if as on at by of from with about yesterday today tomorrow
     """.split()
 )
 
@@ -105,6 +107,63 @@ def _name_cues(cues: list[str], not_names: frozenset[str]) -> Find | None:
                         end -= 2
                 spans.append((start, end))
         return spans
+
+    return find
+
+
+_NAME_MASK = "[name]"
+_AFTER_NAME = re.compile(rf"(?<=\[name\])((?:[ \t]{{1,4}}{_NAME_WORD}){{1,3}})")
+_BEFORE_NAME = re.compile(rf"((?:{_NAME_WORD}[ \t]{{1,4}}){{1,3}})(?=\[name\])")
+_WORD = re.compile(_NAME_WORD)
+
+
+def _name_word(word: str, not_names: frozenset[str]) -> bool:
+    lower = re.sub(r"['’]s$", "", word.casefold())
+    return word[0].isupper() and lower not in _NOT_NAMES and lower not in not_names and lower not in _PARTICLES
+
+
+def name_neighbours(not_names: frozenset[str]) -> Find:
+    """Up to three capitalised name words next to a `[name]` mask, as the rest of that name: with only "Jane" known,
+    "Kind regards, [name] Thompson" and "From: [name] Mensah" lose the surname too.
+
+    After the mask, words are taken up to the first that isn't one; possessive `'s` stays. Before it, words are taken
+    back to the first that isn't one, but the first word of a sentence only when the name ends its line or is followed
+    by a comma ("Ama [name],"), since a capitalised word there may just start the sentence ("Yesterday [name] wrote").
+    """
+
+    def find(text: str) -> list[_Span]:
+        spans: list[_Span] = []
+        for m in _AFTER_NAME.finditer(text):
+            end = -1
+            for w in _WORD.finditer(text, m.start(1), m.end(1)):
+                if not _name_word(w[0], not_names):
+                    break
+                end = w.end()
+            if end > 0:
+                start = m.start(1) + len(text[m.start(1) : end]) - len(text[m.start(1) : end].lstrip(" \t"))
+                if text.endswith(("'s", "’s"), start, end) and end - start > 2:
+                    end -= 2
+                spans.append((start, end))
+        for m in _BEFORE_NAME.finditer(text):
+            words = list(_WORD.finditer(text, m.start(1), m.end(1)))
+            start = -1
+            for w in reversed(words):
+                if not _name_word(w[0], not_names):
+                    break
+                start = w.start()
+            if start < 0:
+                continue
+            before = text[:start].rstrip(" \t")
+            after = text[m.end(1) + len(_NAME_MASK) :]
+            if (not before or before[-1] in ".!?\n") and not re.match(r"[ \t]*(?:[,\n]|$)", after):
+                first = _WORD.search(text, start, m.end(1))
+                next_word = _WORD.search(text, first.end(), m.end(1)) if first else None
+                if next_word is None:
+                    continue
+                start = next_word.start()
+            end = m.end(1) - (len(m[1]) - len(m[1].rstrip(" \t")))
+            spans.append((start, end))
+        return outside_placeholders(text, spans)
 
     return find
 
@@ -244,10 +303,17 @@ def _window(
 class RedactionSpec:
     """A compiled, self-tested redaction spec. Build it with `load` or `from_dict`; pass it as `spec=`."""
 
-    def __init__(self, shapes: list[_Shape], keep: list[tuple[re.Pattern[str], tuple[str, ...]]], cues: Find | None):
+    def __init__(
+        self,
+        shapes: list[_Shape],
+        keep: list[tuple[re.Pattern[str], tuple[str, ...]]],
+        cues: Find | None,
+        not_names: frozenset[str] = frozenset(),
+    ):
         self._shapes = shapes
         self._keep = keep
         self._cues = cues
+        self.not_names = not_names
 
     def __repr__(self) -> str:
         return f"RedactionSpec(shapes={[s.name for s in self._shapes]})"
@@ -308,7 +374,8 @@ class RedactionSpec:
         if any(not any(c.isalpha() for c in cue) or len(cue) > 40 for cue in cues):
             raise RedactionSpecError("name_cues are at most 40 characters, each with a letter")
         not_names = _strings("not_names", "not_names", data.get("not_names"), required=False)
-        spec = cls(shapes, keep, _name_cues(list(cues), frozenset(n.casefold() for n in not_names)))
+        folded = frozenset(n.casefold() for n in not_names)
+        spec = cls(shapes, keep, _name_cues(list(cues), folded), folded)
         spec._self_test()
         return spec
 
@@ -346,6 +413,10 @@ class RedactionSpec:
         """The passes of shapes with a validator, in the order given: they run before the built-in rules, since a
         checksum or a real date makes their kind more certain than a built-in's."""
         return [(s.kind, s.find) for s in self._shapes if s.validated]
+
+    def unvalidated_finds(self) -> list[Find]:
+        """The passes of shapes without a validator, which an early pass must not cut into."""
+        return [s.find for s in self._shapes if not s.validated]
 
     def passes(self) -> list[tuple[str, Find]]:
         """Every shape's pass, in the order given, then the name cues: they run after the built-in rules. Validated

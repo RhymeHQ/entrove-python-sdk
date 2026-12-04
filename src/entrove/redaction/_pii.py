@@ -26,7 +26,7 @@ from typing import Literal
 from ._heuristics import PASSES, national_ids, outside
 from ._known import compile_known
 from ._mask import UUID_TOKEN
-from ._spec import RedactionSpec, resolve
+from ._spec import RedactionSpec, name_neighbours, resolve
 
 type PiiKind = Literal["email", "phone", "card", "iban", "url", "ip", "dob", "id", "address", "code", "name"]
 KINDS: frozenset[str] = frozenset(typing.get_args(PiiKind.__value__))
@@ -233,12 +233,16 @@ def _redact(
     # masked whole: see `_certain`.
     passes: list[_Pass] = []
     if spec is not None:
-        certain = _certain_cache(known or [])
+        certain = _certain_cache(known or [], spec.unvalidated_finds())
         passes = [(kind, lambda t, f=find: outside(t, f(t), certain(t))) for kind, find in spec.early_passes()]
     passes += [(kind, lambda t, p=pattern, s=spans: _matches(t, p, s)) for kind, pattern, spans in _RULES]
     if heuristics:
         passes += PASSES
     passes += (known or []) + (spec.passes() if spec is not None else [])
+    if spec is not None or known:
+        # Last, so a surname next to a known first name, or a cue's name, joins it; only with a spec or known values,
+        # so a `[name]` already in the text changes nothing without them.
+        passes.append(("name", name_neighbours(spec.not_names if spec is not None else frozenset())))
     for kind, find in passes:
         if found := find(working.text):
             kinds.add(kind)
@@ -251,26 +255,28 @@ def _addresses(text: str) -> list[_Span]:
     return [m.span() for pattern in (_EMAIL, _URL) for m in pattern.finditer(text)]
 
 
-def _certain(text: str, known: list[_Pass]) -> list[_Span]:
-    """What an early spec pass must not cut into: emails and URLs, Luhn-checked cards, mod-97-checked IBANs,
-    international phone numbers (`+` or `00`), and known values. National phone numbers aren't: a dashed CPR is
-    shaped like one, and the validated shape is the more certain."""
-    checked = [
-        span
-        for kind, pattern, spans in _RULES
-        if kind in ("card", "iban") or pattern is _INTERNATIONAL_PHONE
-        for span in _matches(text, pattern, spans)
-    ]
-    return _addresses(text) + checked + [span for _, find in known for span in find(text)]
+def _certain(text: str, finds: list[Callable[[str], list[_Span]]]) -> list[_Span]:
+    """What an early spec pass must not cut into: emails and URLs, mod-97-checked IBANs, Luhn-checked cards (looked
+    for with the IBANs blanked out, as the card rule sees the text once they're masked), international phone numbers
+    (`+` or `00`), and what `finds` find (known values, the spec's other shapes). National phone numbers aren't: a
+    dashed CPR is shaped like one, and the validated shape is the more certain."""
+    spans = _addresses(text)
+    ibans = [s for kind, pattern, f in _RULES if kind == "iban" for s in _matches(text, pattern, f)]
+    blanked = list(text)
+    for start, end in ibans:
+        blanked[start:end] = " " * (end - start)
+    cards = [s for kind, pattern, f in _RULES if kind == "card" for s in _matches("".join(blanked), pattern, f)]
+    phones = [m.span() for m in _INTERNATIONAL_PHONE.finditer(text)]
+    return spans + ibans + cards + phones + [span for find in finds for span in find(text)]
 
 
-def _certain_cache(known: list[_Pass]) -> Callable[[str], list[_Span]]:
+def _certain_cache(known: list[_Pass], shapes: list[Callable[[str], list[_Span]]]) -> Callable[[str], list[_Span]]:
     """`_certain`, worked out again only when an early pass has changed the text."""
     last: list[tuple[str, list[_Span]]] = []
 
     def certain(text: str) -> list[_Span]:
         if not last or last[0][0] != text:
-            last[:] = [(text, _certain(text, known))]
+            last[:] = [(text, _certain(text, [find for _, find in known] + shapes))]
         return last[0][1]
 
     return certain
