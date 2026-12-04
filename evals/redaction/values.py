@@ -1,7 +1,7 @@
 """Synthetic values for the generator: names, contact details, ids with valid check digits, codes and hard negatives.
 
 Every value is made up from a seeded `random.Random`. Names are common given names and surnames, mixed across
-countries; none is meant to point at a real person. Domains are `example.*`, `*.test` or webmail hosts with made-up
+countries, plus rare and invented ones the SDK's name lists lack (`UNSEEN_FIRST`, `UNSEEN_LAST`); none is meant to point at a real person. Domains are `example.*`, `*.test` or webmail hosts with made-up
 local parts. Phone numbers use each country's format with random digits (UK mobiles in Ofcom's drama range).
 """
 
@@ -12,6 +12,7 @@ import re
 import string
 import unicodedata
 from dataclasses import dataclass
+from importlib import resources
 
 LANGS = ("en", "da", "de", "fr", "es", "nl", "pl")
 
@@ -43,6 +44,29 @@ LAST = {
     "Park Santos Oliveira Hussain Mbeki Abubakar Yilmaz Mahlangu Fernando Kapoor".split(),
 }
 AGENTS = "Sam Alex Robin Charlie Jamie Kim Nikolaj Maren Ines Teodor".split()
+
+# Names the SDK's name lists don't hold, to measure whether name detection generalises rather than recalls its list:
+# rare real given names and surnames from regions the lists are thin on (Horn of Africa, Madagascar, Mongolia, Central
+# Asia, the Caucasus, the Basque Country, Iceland, Sápmi, Polynesia, the Andes, Mesoamerica, the Philippines, Indonesia,
+# Sri Lanka, Myanmar, the Baltics), then plausible invented ones. `check_unseen` proves the absence at generation time.
+UNSEEN_FIRST = """Tsegaye Mulugeta Yodit Aster Haileab Feven Fanja Hery Voahangy Bolormaa Batbayar Enkhjargal Ganzorig Nodira
+Dilnoza Bakhyt Aigerim Nurlan Zhanar Tamari Levani Nino Ketevan Arpine Hovhannes Siranush Gevorg Iñaki Garazi
+Hrafnhildur Sigurrós Þórdís Ragnheiður Áslaug Inga Máret Ánde Niilas Ailo Kalani Keoni Mele Tavita Sione Losana Wiremu
+Aroha Rawiri Mereana Teuila Malakai Quilla Yupanqui Amaru Killa Tupaq Ixchel Itzel Nayeli Tenoch Citlali Bayani Dalisay
+Ligaya Marilag Wulan Bagus Tharushi Nimesha Kasun Dilrukshi Thiri Nandar Zawmin Khin Phyu Saule Ugne Dovydas Rytis Aistė
+Liene Kristaps Elīna Brigita Ilze Oskars Vaiana Hinemoa Tamatea Koru Ondine Ysolde Brannoch Corvenna Talvi Ilvenna Marlix
+Quorin Severan Tovalyn Brisande Edrimo Calvessa Orrin Pellandra Vesko Zarelle Teodric Myrrin Halvessa Jorvic Ulmira
+Kestrin Davoren""".split()
+UNSEEN_LAST = """Gebremedhin Woldemariam Tesfamariam Haileselassie Andriamanitra Rasoanaivo Randriamampionona Tsedevsuren
+Batsukh Ganbold Tursunov Abdurakhmanova Nurmagambetov Zhaksybekova Beridze Kapanadze Tsiklauri Gelashvili Hovsepyan
+Sargsyan Petrosyan Grigoryan Etxeberria Goikoetxea Arrieta Agirre Sigurðardóttir Kristjánsson Þorvaldsson
+Guðmundsdóttir Sombyrinen Aikio Valkeapää Kalakaua Kahananui Tupou Fifita Leiataua Tuilagi Ngata Tamihana Huaman Quispe
+Mamani Condori Tzul Cuxil Xicay Bautista Dimaculangan Macaraeg Panganiban Sudarsono Wirawan Pratiwi Setiawan
+Wickramasinghe Jayawardena Senanayake Gunasekara Thein Tun Htet Aung Myint Jankauskas Petrauskaitė Kazlauskas Bērziņš
+Kalniņa Ozoliņš Vaikla Tamm Kask Halvorrin Drummalt Vessington Ostrakova Pellwright Corrandale Tavernick Brisklow
+Mardoven Quellen Sarkovian Thornquill Ivelbrook Kestrany""".split()
+# The share of a ticket's people (requester and other person, drawn separately) named from the unseen pools.
+UNSEEN_SHARE = 0.2
 
 # --- small helpers ----------------------------------------------------------------------------------------------------
 
@@ -99,6 +123,43 @@ class Person:
     @property
     def full(self) -> str:
         return f"{self.first} {self.last}"
+
+
+def _name_folds(word: str) -> set[str]:
+    """`word` case- and accent-folded, plainly and with letters NFKD leaves alone (ø, ł, þ, ð, ß) spelled out."""
+    plain = "".join(c for c in unicodedata.normalize("NFKD", word.casefold()) if not unicodedata.combining(c))
+    return {plain, plain.translate(str.maketrans({"ø": "o", "æ": "ae", "ł": "l", "þ": "th", "ð": "d", "ß": "ss"}))}
+
+
+def check_unseen() -> None:
+    """Fail if an unseen name is in the SDK's name lists (any word of any file under its data/names) or in this eval's
+    own seen pools, so the `unseen` rows measure names the redactor can't have been given."""
+    names = resources.files("entrove.redaction") / "data" / "names"
+    listed: set[str] = set()
+    for path in names.iterdir():
+        if path.name.endswith(".txt"):
+            for line in path.read_text(encoding="utf-8").splitlines():
+                if not line.startswith("#"):
+                    for word in re.split(r"[\s'’-]+", line):
+                        listed |= _name_folds(word) if word else set()
+    if not listed:
+        raise RuntimeError(f"no names read from {names}")
+    seen = {
+        f for pool in (*FIRST.values(), *LAST.values(), AGENTS) for n in pool for w in n.split() for f in _name_folds(w)
+    }
+    for name in (*UNSEEN_FIRST, *UNSEEN_LAST):
+        for word in re.split(r"[\s'’-]+", name):
+            if hits := _name_folds(word) & listed:
+                raise ValueError(f"unseen name {name!r} is in the SDK's name lists as {sorted(hits)}")
+            if _name_folds(word) & seen:
+                raise ValueError(f"unseen name {name!r} is also in the eval's seen pools")
+
+
+def unseen_person(rng: random.Random, lang: str, split: str) -> Person:
+    """An unseen name, from dev's half of the pools (even places) or test's (odd), so a rule fitted to dev's unseen
+    names isn't fitted to test's. The pools are grouped by region, so each half spans every region."""
+    half = slice(0, None, 2) if split == "dev" else slice(1, None, 2)
+    return Person(rng.choice(UNSEEN_FIRST[half]), rng.choice(UNSEEN_LAST[half]), lang)
 
 
 def person(rng: random.Random, lang: str) -> Person:

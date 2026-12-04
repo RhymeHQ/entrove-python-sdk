@@ -255,15 +255,15 @@ TEST: Family = {
         "dump": [
             'intake: {"requester_name": "{full}", "requester_email": "{email}", "phone": "{phone}", '
             '"order": "{order_id}", "product": "{n_sku}"}\n',
-            "requester_name={full}; dob={dob}; postcode_line={address}; error={n_error}; ticket={n_ticket}\n",
+            "crm> err {n_error} | case {n_ticket} | addr1 {address} | born {dob} | holder {full}\n",
             "CSV row: {n_date},{full},{email},{shop_ref},{n_amount},{n_error}\n",
             "lookup result: pan={card} pin={pin} url={payout_link} status=ACTIVE balance={n_amount}\n",
         ],
         "terse": [
             "voucher {gift_code} not working on {n_brand}. app {n_version}\n",
-            "pls change payout to sort {sort_code} acct {account} ({full_lc})\n",
+            "{full_lc} here - new bank details are a/c no. {account}, branch {sort_code}, can u switch my payouts\n",
             "its for {other_first} not me. her mail {other_email}\n",
-            "username {username}, pw reset not arriving to {email}\n",
+            "reset mail never gets to {email}?? i log in as {username}\n",
             "no idea why {n_kb} says {n_amount} left. {first_lc}\n",
             "same as {n_ticket} - {first_poss} card again\n",
         ],
@@ -282,7 +282,7 @@ TEST: Family = {
         "quote": ["Den {n_date} kl. {n_clock} skrev {full} <{email}>:\n> mit cpr er {nid}\n> og pinkoden {pin}\n"],
         "dump": [
             "navn={full}; email={email}; tlf={phone}; fødselsdato={dob}; fejl={n_error}\n",
-            "konto: reg {sort_code} kto {account} / {iban}\n",
+            "udbetaling: {iban} eller kontonr {account}, regnr {sort_code}\n",
         ],
         "terse": [
             "gavekort {gift_code} virker ikke i {n_brand}\n",
@@ -383,7 +383,7 @@ TEST: Family = {
     },
     "shared": {
         "header": [
-            "Ticket {n_ticket} | via web widget | {n_time}\n",
+            "{n_time} - chat started from help centre - case no. {n_ticket}\n",
             "Requester: {last_first} | Channel: chat | Brand: {n_brand}\n",
             "Subject: FW: {n_kb} question from {full_lc}\n",
         ],

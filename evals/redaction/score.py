@@ -141,6 +141,11 @@ def _survival(pair: list[int]) -> float | None:
     return round(survived / n, 4) if n else None
 
 
+def _name_source(span: Span) -> str:
+    """Agents' names are never known fields and never unseen, so they get their own row rather than weigh on `seen`."""
+    return "agent names" if span.detail == "agent" else "unseen names" if span.unseen else "seen names"
+
+
 def _counted(text: str, span: Span) -> list[int]:
     return [i for i in range(span.start, span.end) if not text[i].isspace()]
 
@@ -167,7 +172,10 @@ def score(samples: Iterable[Sample], outputs: Iterable[str]) -> Report:
                 report.by_detail[f"{span.kind}/{span.detail}" if span.detail else span.kind],
                 *([report.by_name_form[span.form]] if span.form else []),
                 *(
-                    [report.by_name_source["in known fields" if span.in_known else "not in known fields"]]
+                    [
+                        report.by_name_source["in known fields" if span.in_known else "not in known fields"],
+                        report.by_name_source[_name_source(span)],
+                    ]
                     if span.kind == "name"
                     else []
                 ),
