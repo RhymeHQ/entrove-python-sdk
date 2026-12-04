@@ -138,7 +138,7 @@ def _phone(value: str, rng: random.Random) -> str:
 # Month names in the languages the eval and the SDK's date rules know, folded; a word matches a name it is, or a
 # prefix of three letters or more that only one month's names share ("sept", "juil").
 _MONTH_NAMES = [
-    "january januar janvier enero gennaio januari styczen jan",
+    "january januar janner janvier enero gennaio januari styczen jan",
     "february februar fevrier febrero febbraio februari luty feb",
     "march marz mars marzo maart marts marzec mar",
     "april avril abril aprile kwiecien apr",
@@ -200,6 +200,13 @@ def _dob(value: str, rng: random.Random) -> str:
         candidate = _with_digits(value, "".join(rng.choice("0123456789") for _ in digits))
         for m in re.finditer(r"\d{4}", value):  # a four-digit year keeps its century
             candidate = candidate[: m.start()] + value[m.start() : m.start() + 2] + candidate[m.start() + 2 :]
+        # Groups written the same in the real date ("05-05-1985", "11/11/11") are the same in the dummy, else it
+        # rarely reads in as few dates.
+        groups = [m.span() for m in re.finditer(r"\d+", value)]
+        for i, (start, end) in enumerate(groups):
+            same = next((g for g in groups[:i] if value[g[0] : g[1]] == value[start:end]), None)
+            if same is not None:
+                candidate = candidate[:start] + candidate[same[0] : same[1]] + candidate[end:]
         if shape(_readings(candidate)) == wanted:
             return candidate
     return _shaped(value, rng)
