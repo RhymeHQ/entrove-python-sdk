@@ -135,73 +135,72 @@ def _phone(value: str, rng: random.Random) -> str:
     return _with_digits(value, prefix + new)
 
 
-def _real_date(value: str) -> bool:
-    """Whether the date's digit groups read as a real date, day-month-year, year-month-day or month-day-year."""
-    groups = [int(g) for g in re.findall(r"\d+", value)]
-    if len(groups) == 2:  # a month written as a word
-        return 1 <= min(groups) <= 28
-    if len(groups) != 3:
-        return True
-    a, b, c = groups
-    for year, month, day in ((c, b, a), (a, b, c), (c, a, b)):
-        try:
-            date(year if year > 99 else 1900 + year, month, day)
-            return True
-        except ValueError:
-            continue
-    return False
+# Month names in the languages the eval and the SDK's date rules know, folded; a word matches a name it is, or a
+# prefix of three letters or more that only one month's names share ("sept", "juil").
+_MONTH_NAMES = [
+    "january januar janvier enero gennaio januari styczen jan",
+    "february februar fevrier febrero febbraio februari luty feb",
+    "march marz mars marzo maart marts marzec mar",
+    "april avril abril aprile kwiecien apr",
+    "may mai mayo maggio mei maj",
+    "june juni juin junio giugno czerwiec jun",
+    "july juli juillet julio luglio lipiec jul",
+    "august aout agosto augustus sierpien aug",
+    "september septembre septiembre setiembre settembre wrzesien sep sept",
+    "october oktober octobre octubre ottobre pazdziernik oct okt",
+    "november novembre noviembre listopad nov",
+    "december dezember decembre diciembre dicembre grudzien dec dez",
+]
 
 
-_MONTH_WORDS = {
-    word: n
-    for n, words in enumerate(
-        [
-            "jan janv ene gen",
-            "feb fev fév",
-            "mar mär mär maa",
-            "apr avr abr",
-            "may mai mei mag",
-            "jun juin",
-            "jul juil lug",
-            "aug aoû ago",
-            "sep set",
-            "oct okt ott",
-            "nov",
-            "dec dez déc dic",
-        ],
-        1,
-    )
-    for word in words.split()
-}
+def _month(word: str) -> int | None:
+    exact = {n for n, names in enumerate(_MONTH_NAMES, 1) if word in names.split()}
+    prefix = {n for n, names in enumerate(_MONTH_NAMES, 1) if any(name.startswith(word) for name in names.split())}
+    found = exact or (prefix if len(word) >= 3 else set())
+    return found.pop() if len(found) == 1 else None
+
+
+def _year(year: int) -> int:
+    """A two-digit year in the last hundred years, as a person reading it would take it."""
+    if year > 99:
+        return year
+    this = date.today().year
+    century = this - this % 100
+    return century + year if year <= this % 100 else century - 100 + year
 
 
 def _readings(value: str) -> list[date | None]:
     """The date `value` reads as, day-month-year, year-month-day and month-day-year in turn (None where it doesn't)."""
     groups = [int(g) for g in re.findall(r"\d+", value)]
     if len(groups) == 2:  # a month written as a word
-        word = next((w for w in re.findall(r"[^\W\d_]{3,}", fold(value)[0]) if w[:3] in _MONTH_WORDS), "")
-        groups = [min(groups), _MONTH_WORDS.get(word[:3], 0), max(groups)] if word else []
+        month = next((m for w in re.findall(r"[^\W\d_]{3,}", fold(value)[0]) if (m := _month(w))), None)
+        groups = [min(groups), month, max(groups)] if month else []
     if len(groups) != 3:
         return []
     a, b, c = groups
     out: list[date | None] = []
     for year, month, day in ((c, b, a), (a, b, c), (c, a, b)):
         try:
-            out.append(date(year if year > 99 else 1900 + year, month, day))
+            out.append(date(_year(year), month, day))
         except ValueError:
             out.append(None)
     return out
 
 
 def _dob(value: str, rng: random.Random) -> str:
-    """Random digits, the century kept, until the date is a real one."""
+    """Random digits, the century kept, until the date reads in exactly the orders the real one does, so a date the
+    model parses from it decodes in the order it chose."""
     digits = [c for c in value if c.isdigit()]
-    for _ in range(200):
-        new = [rng.choice("0123456789") for _ in digits]
-        candidate = _with_digits(value, "".join(new))
+
+    def shape(readings: list[date | None]) -> tuple[list[bool], int]:  # the orders it reads in, and how many dates
+        return [r is not None for r in readings], len({r for r in readings if r})
+
+    wanted = shape(_readings(value))
+    for _ in range(500):
+        candidate = _with_digits(value, "".join(rng.choice("0123456789") for _ in digits))
         for m in re.finditer(r"\d{4}", value):  # a four-digit year keeps its century
             candidate = candidate[: m.start()] + value[m.start() : m.start() + 2] + candidate[m.start() + 2 :]
-        if _real_date(candidate):
+        if shape(_readings(candidate)) == wanted:
             return candidate
     return _shaped(value, rng)
 
@@ -356,16 +355,17 @@ class Vault:
         return self._replace(text, lambda real, kind, written: _as_written(real, kind, written))
 
     def decode_date(self, value: date) -> date | None:
-        """The real date of birth a dummy one stands for, matched by the date it reads as, however it was written; None
-        when `value` is no dummy's date."""
+        """The real date of birth a dummy one stands for, matched by the date it reads as in the same order, however
+        it was written; None when `value` is no dummy's date. Raises `VaultError` when it is one but can't be told
+        back for certain (two dummies, or an order the real date doesn't read in)."""
+        reals: set[date | None] = set()
         for dummy, kind in self._reals.values():
-            if kind != "dob":
-                continue
-            real = self._dummies[_key(dummy)][0]
-            for read, real_read in zip(_readings(dummy), _readings(real), strict=False):
-                if read == value and real_read is not None:
-                    return real_read
-        return None
+            if kind == "dob":
+                real = self._dummies[_key(dummy)][0]
+                reals |= {r for d, r in zip(_readings(dummy), _readings(real), strict=False) if d == value}
+        if len(reals) > 1 or None in reals:
+            raise VaultError("a date of birth that can't be swapped back for certain")
+        return reals.pop() if reals else None
 
     def placeholders(self, text: str) -> str:
         """`text` with each dummy, and any PII left, as its `[kind]`: for what is sent to Entrove."""

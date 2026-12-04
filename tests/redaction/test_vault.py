@@ -1,11 +1,12 @@
 import pickle
+from datetime import date
 from pathlib import Path
 
 import pytest
 
 from entrove.redaction import Vault, VaultError
 from entrove.redaction._mask import VALIDATORS
-from entrove.redaction._vault import _NAMES
+from entrove.redaction._vault import _NAMES, _year
 
 SPEC = Path(__file__).parents[2] / "examples/redaction/agentic_cs.json"
 KNOWN = {"name": ["Jane Doe"]}
@@ -57,6 +58,10 @@ def test_decode_tolerates_how_the_model_writes_a_dummy_and_refuses_values_it_nev
     # A dummy right after an escaped newline, as in a JSON tool result, and a genitive without an apostrophe.
     escaped = vault.encode('{"note": "Janes kort.\\nRegards,\\nJane Doe"}')
     assert "Jane" not in escaped and vault.decode(escaped) == '{"note": "Janes kort.\\nRegards,\\nJane Doe"}'
+    # A date of birth the model parsed from its dummy, in the order the dummy was written: day first, two-digit year.
+    born = vault.encode("Date of birth: 05/03/95.").split(": ")[1].rstrip(".")
+    day, month, year = (int(g) for g in born.split("/"))
+    assert vault.decode_date(date(_year(year), month, day)) == date(1995, 3, 5)
     with pytest.raises(VaultError) as refused:
         vault.decode("Write to someone.else@gmail.com")
     assert "someone" not in str(refused.value)
