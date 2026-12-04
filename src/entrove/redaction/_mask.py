@@ -72,7 +72,7 @@ def _class(spec: str) -> tuple[str, frozenset[str], bool]:
     if spec in _CLASSES or (spec.startswith("[") and spec.endswith("]")):
         regex, chars = _set_chars(_CLASSES.get(spec) or spec[1:-1])
         return regex, chars, False
-    raise MaskError(f"unknown class {spec!r}: use 9, A, a, X, x, U or a [set]")
+    raise MaskError("unknown class: use 9, A, a, X, x, U or a [set]")
 
 
 def _elements(mask: str) -> list[_Element]:
@@ -130,13 +130,23 @@ def _literal(c: str) -> _Element:
 
 
 def _splits(elements: list[_Element], ignore_case: bool) -> int:
-    """The most ways any run of neighbouring elements that share a character can split what they match."""
-    worst, run, previous = 1, 1, frozenset[str]()
+    """An upper bound on the ways the whole mask can split one match, which is what a failing match retries.
+
+    A run is a stretch of neighbouring elements that can trade characters: each shares one with the run's characters
+    before it, and an element that may match nothing passes the run's characters on, as its neighbours then touch. A
+    run with one variable-length element splits a given stretch one way only; a run with more splits it as many ways
+    as the product of their ranges. Runs retry independently of each other, so their counts multiply.
+    """
+    total, run, variable, reach = 1, 1, 0, frozenset[str]()
     for element in elements:
         chars = frozenset(c.lower() for c in element.chars) if ignore_case else element.chars
-        run = run * (element.high - element.low + 1) if chars & previous else element.high - element.low + 1
-        worst, previous = max(worst, run), chars
-    return worst
+        width = element.high - element.low + 1
+        if not chars & reach and element.low > 0:  # one that may match nothing joins: its neighbours may touch
+            total *= run if variable > 1 else 1
+            run, variable, reach = 1, 0, frozenset[str]()
+        run, variable = run * width, variable + (width > 1)
+        reach = reach | chars if element.low == 0 else chars | (reach if width > 1 and chars & reach else frozenset())
+    return total * (run if variable > 1 else 1)
 
 
 @dataclass(frozen=True)
@@ -244,7 +254,7 @@ def pl_pesel(value: str) -> bool:
     d = _digits(value)
     if len(d) != 11:
         return False
-    if (10 - sum(x * w for x, w in zip(d, [1, 3, 7, 9] * 3, strict=False)) % 10) % 10 != d[10]:
+    if (10 - sum(x * w for x, w in zip(d[:10], [1, 3, 7, 9, 1, 3, 7, 9, 1, 3], strict=True)) % 10) % 10 != d[10]:
         return False
     month = d[2] * 10 + d[3]
     century = {0: 1900, 1: 2000, 2: 2100, 3: 2200, 4: 1800}[month // 20]

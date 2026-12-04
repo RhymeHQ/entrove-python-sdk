@@ -300,10 +300,14 @@ def redact_activity(
     def redact(text: str) -> Redacted:
         return _redact(text, heuristics=True, spec=spec, known=passes)
 
+    def redact_key(text: str) -> Redacted:
+        # Without known values: a short name part ("Do") would otherwise refuse keys such as `do_not_contact`.
+        return _redact(text, heuristics=True, spec=spec)
+
     # By field name and unset fields left out, so validation sets exactly the fields the activity set.
     data = activity.model_dump(by_alias=False, exclude_unset=True)
     # Before anything is logged, since the external id itself may be what holds the PII.
-    if (refused := _refused_field(data, redact, spec)) is not None:
+    if (refused := _refused_field(data, redact_key, spec)) is not None:
         raise RedactionRefused(refused)
     _metadata_keys_redacted(data, redact)
     for slot in text_slots(data):

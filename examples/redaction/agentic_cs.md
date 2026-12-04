@@ -1,9 +1,9 @@
 # Redaction spec: agentic CS agent (synthetic)
 
 The same spec as `agentic_cs.json`, in Markdown. Every example is synthetic. Each `## <shape name>` section below holds
-one json block with that shape. The block before the first section holds `keep` (error codes and names that must
-never be masked) and `name_cues` (greetings, sign-offs and headers that a name follows, in English, Danish, German
-and French).
+one json block with that shape. The block before the first section holds `keep` (error codes that must never be
+masked), `name_cues` (greetings, sign-offs and headers that a name follows, in English, Danish, German and French)
+and `not_names` (words that are a name only next to another name word: the company, after "Thanks").
 
 ```json
 {
@@ -21,10 +21,10 @@ and French).
     {
       "mask": "{A:2-12}_{[A-Z_]:2-40}",
       "examples": ["CARD_DECLINED", "INSUFFICIENT_FUNDS"]
-    },
-    {"mask": "Runa", "examples": ["Runa"], "note": "the company, after a greeting cue"}
+    }
   ],
-  "name_cues": ["hi", "hello", "hey", "dear", "good morning", "good afternoon", "regards", "kind regards", "best regards", "warm regards", "thanks", "thank you", "many thanks", "cheers", "sincerely", "yours sincerely", "my name is", "this is", "name is", "from:", "cardholder name:", "cardholder:", "name:", "full name:", "customer name:", "recipient:", "hej", "kære", "venlig hilsen", "med venlig hilsen", "mvh", "hilsen", "vh", "jeg hedder", "mit navn er", "fra:", "navn:", "kortholder:", "hallo", "liebe", "lieber", "sehr geehrte", "sehr geehrter", "mit freundlichen grüßen", "freundliche grüße", "viele grüße", "beste grüße", "liebe grüße", "ich heiße", "mein name ist", "von:", "karteninhaber:", "bonjour", "bonsoir", "cher", "chère", "salut", "cordialement", "bien à vous", "je m'appelle", "titulaire:", "nom:"]
+  "name_cues": ["hi", "hello", "hey", "dear", "good morning", "good afternoon", "regards", "kind regards", "best regards", "warm regards", "thanks", "thank you", "many thanks", "cheers", "sincerely", "yours sincerely", "my name is", "this is", "name is", "from:", "cardholder name:", "cardholder:", "name:", "full name:", "customer name:", "recipient:", "hej", "kære", "venlig hilsen", "med venlig hilsen", "mvh", "hilsen", "vh", "jeg hedder", "mit navn er", "fra:", "navn:", "kortholder:", "hallo", "liebe", "lieber", "sehr geehrte", "sehr geehrter", "mit freundlichen grüßen", "freundliche grüße", "viele grüße", "beste grüße", "liebe grüße", "ich heiße", "mein name ist", "von:", "karteninhaber:", "bonjour", "bonsoir", "cher", "chère", "salut", "cordialement", "bien à vous", "je m'appelle", "titulaire:", "nom:"],
+  "not_names": ["runa"]
 }
 ```
 
@@ -121,9 +121,9 @@ Closed-loop gift card PANs often fail Luhn, so the built-in card rule misses the
 {
   "kind": "code",
   "after": ["pin", "pin code", "pinkode", "pin-kode", "kode", "code pin", "cvv", "cvc", "security code", "sicherheitscode"],
-  "within_words": 4,
+  "within_words": 6,
   "value": "{9:3-8}",
-  "examples": ["The PIN is 482", "pinkode: 9031", "CVV 123"],
+  "examples": ["The PIN is 482", "pinkode: 9031", "CVV 123", "My PIN for the return is 4821"],
   "not": ["error code 500"]
 }
 ```
@@ -189,8 +189,8 @@ The built-in phone rule masks most NNNNNN-NNNN numbers first, as [phone]; this s
   "kind": "id",
   "mask": "{9:11}",
   "validate": "pl_pesel",
-  "examples": ["90010110004"],
-  "not": ["90010110005"]
+  "examples": ["90010110002"],
+  "not": ["90010110003"]
 }
 ```
 
@@ -214,9 +214,9 @@ The built-in phone rule masks most NNNNNN-NNNN numbers first, as [phone]; this s
 {
   "kind": "id",
   "after": ["account number", "account no", "acct", "kontonummer", "kontonr", "konto", "reg.nr", "reg. nr", "numéro de compte", "rekeningnummer"],
-  "within_words": 4,
+  "within_words": 6,
   "value": "{9:4-12}",
-  "examples": ["account number 12345678", "Reg.nr 1234 kontonr 0001234567"]
+  "examples": ["account number 12345678", "Reg.nr 1234 kontonr 0001234567", "account number for the refund is 12345678"]
 }
 ```
 

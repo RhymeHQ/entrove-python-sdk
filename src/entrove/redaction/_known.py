@@ -2,7 +2,8 @@
 
 Matching folds case and accents after the NFKC normalisation `_pii` does, so "José" matches "JOSE" and "jose". A name
 also matches each of its parts ("Jane", "Doe", and "Mary" and "Jane" of "Mary-Jane"), with a genitive `s` ("Janes")
-or `'s` after it. A part that is also a common word ("Will", "Rose") is only matched capitalised. Values are never
+or `'s` after it. A name or part shorter than four letters ("An", "Do") or that is also a common word ("Will", "Rose")
+is only matched capitalised. Values are never
 logged and never appear in an error.
 """
 
@@ -64,7 +65,13 @@ def _name_parts(value: str) -> set[str]:
 
 def _alternation(values: Iterable[str]) -> str:
     # Longest first, so "jane doe" is taken before "jane"; a space in a value matches any run of whitespace.
-    return "|".join(r"\s+".join(map(re.escape, v.split(" "))) for v in sorted(values, key=lambda v: (-len(v), v)))
+    return "|".join(r"\s{1,8}".join(map(re.escape, v.split(" "))) for v in sorted(values, key=lambda v: (-len(v), v)))
+
+
+def _needs_capital(folded: str) -> bool:
+    """A short name ("An", "Do", "Tô") or one that is also a common word is only taken when written capitalised."""
+    bare = folded[:-1] if folded.endswith("s") and folded[:-1] in _COMMON else folded
+    return len(bare) < 4 or bare in _COMMON
 
 
 def _finder(kind: str, values: list[str]) -> Find | None:
@@ -81,8 +88,9 @@ def _finder(kind: str, values: list[str]) -> Find | None:
         spans: list[_Span] = []
         for m in pattern.finditer(folded_text):
             start, end = origin[m.start()], origin[m.end() - 1] + 1
-            common = m[0] in _COMMON or (m[0].endswith("s") and m[0][:-1] in _COMMON)
-            if common and not text[start].isupper():
+            while end < len(text) and unicodedata.combining(text[end]):  # "José" written with a combining accent
+                end += 1
+            if kind == "name" and _needs_capital(m[0]) and not text[start].isupper():
                 continue
             spans.append((start, end))
         return outside_placeholders(text, spans)
@@ -96,8 +104,9 @@ def compile_known(known: Mapping[str, Iterable[str]], kinds: frozenset[str]) -> 
         raise TypeError("known maps a kind to a list of strings")
     passes: list[tuple[str, Find]] = []
     for kind, values in known.items():
-        if kind not in kinds:
-            raise ValueError(f"unknown kind in known: {kind!r}")
+        if not isinstance(kind, str) or kind not in kinds:
+            # Never the key itself: a mapping written the wrong way round has a value there.
+            raise ValueError(f"known has a key that isn't a kind; use one of {sorted(kinds)}")
         if isinstance(values, str) or not isinstance(values, Iterable):
             raise TypeError(f"known[{kind!r}] is a list of strings")
         values = list(values)

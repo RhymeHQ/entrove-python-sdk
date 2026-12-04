@@ -5,7 +5,7 @@ against its own examples, and raises `RedactionSpecError` on any problem. Its pa
 on the same normalised text, so they get the same span mapping, UUID protection and idempotence. Errors name a shape
 and the index of an example, never the example itself.
 
-JSON: `{"version": 1, "shapes": [...], "keep": [...], "name_cues": [...]}`. A shape is either a format mask
+JSON: `{"version": 1, "shapes": [...], "keep": [...], "name_cues": [...], "not_names": [...]}`. A shape is either a format mask
 (`{"name", "kind", "mask", "examples", ...}`) or a keyword window (`{"name", "kind", "after", "within_words",
 "value", "examples", ...}`); see `_mask` for the mask language. Markdown: optional prose, then an optional ```json
 block with `version`, `keep` and `name_cues` before the first `## ` heading, then one `## <shape name>` section per
@@ -17,13 +17,14 @@ from __future__ import annotations
 import json
 import os
 import re
+from bisect import bisect_left
 from collections.abc import Callable
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
 from ._heuristics import _PLACEHOLDER as PLACEHOLDER
-from ._heuristics import outside_placeholders, window_values
+from ._heuristics import _SENTENCE_END, _words, outside_placeholders
 from ._mask import VALIDATORS, MaskError, compile_mask
 
 type _Span = tuple[int, int]
@@ -38,20 +39,21 @@ class RedactionSpecError(ValueError):
 
 
 _NAME = re.compile(r"[a-z][a-z0-9_]{0,63}")
-_TOP_KEYS = {"version", "shapes", "keep", "name_cues"}
+_TOP_KEYS = {"version", "shapes", "keep", "name_cues", "not_names"}
 _SHAPE_KEYS = {"name", "kind", "mask", "after", "within_words", "value", "validate", "examples", "not"}
 _SHAPE_KEYS |= {"refuse_in_ids", "ignore_case", "note"}
 _KEEP_KEYS = {"mask", "examples", "ignore_case", "note"}
-_LIMITS = {"shapes": 200, "keep": 100, "name_cues": 200, "examples": 50, "after": 50}
+_LIMITS = {"shapes": 200, "keep": 100, "name_cues": 200, "not_names": 200, "examples": 50, "after": 50}
 _MAX_TEXT = 500  # characters in an example, a cue or a note
 _MAX_WINDOW = 12
 
 # --- name cues ----------------------------------------------------------------------------------------------------
 
 _NAME_WORD = r"[^\W\d_](?:[^\W\d_]|['’-](?=[^\W\d_])){0,39}"
-_TITLE = r"(?:(?i:mr|mrs|ms|miss|mx|dr|prof|herr|frau|hr|fr|madame|monsieur|mme|mlle|m)\.?[ \t]+)?"
-# After the cue: spaces, one of , : ! and up to two line breaks, as in "Regards,\n\nJane".
-_CUE_GAP = r"[ \t]*[,:!]?[ \t]*(?:\r?\n[ \t]*){0,2}"
+_TITLE = r"(?:(?i:mr|mrs|ms|miss|mx|dr|prof|herr|frau|hr|fr|madame|monsieur|mme|mlle|m)\.?[ \t]{1,8})?"
+# After the cue: spaces, one of , : ! and up to two line breaks, as in "Regards,\n\nJane". Every run is bounded, so a
+# long run of spaces after a cue costs little.
+_CUE_GAP = r"[ \t]{0,8}(?:[,:!][ \t]{0,8})?(?:\r?\n[ \t]{0,8}){0,2}"
 _PARTICLES = frozenset("van von der den de del della di da du la le ter ten bin al el".split())
 # Words that follow a greeting or a sign-off but aren't a name: "Hi there", "Dear Customer Service", "Thanks again".
 _NOT_NAMES = frozenset(
@@ -62,33 +64,41 @@ _NOT_NAMES = frozenset(
     zusammen alle allerseits damen herren tak hej kære venlig venlige hilsen hilsner mvh med mit freundlichen grüßen
     grüße gruß beste viele liebe lieber hallo guten tag salut bonjour bonsoir madame monsieur mesdames messieurs
     cordialement merci à tous vous kundenservice kundeservice kundendienst client cliente clients kunde kunden
+    mr mrs ms miss mx dr prof herr frau hr fr mme mlle
     """.split()
 )
 
 
 def _cue_regex(cue: str) -> str:
-    regex = r"\s+".join(map(re.escape, cue.split()))
+    regex = r"\s{1,8}".join(map(re.escape, cue.split()))
     return regex + (r"(?![^\W_])" if cue[-1].isalnum() else "")
 
 
-def _name_cues(cues: list[str]) -> Find | None:
+def _name_cues(cues: list[str], not_names: frozenset[str]) -> Find | None:
+    """The capitalised name right after a cue. A lowercase particle ("van der Berg") and a word of `not_names`
+    (the client's own company, say) are part of a name only when a capitalised name word follows them."""
     if not cues:
         return None
     alternation = "|".join(_cue_regex(c) for c in sorted(cues, key=lambda c: (-len(c), c)))
-    pattern = re.compile(rf"(?<![^\W_])(?i:{alternation}){_CUE_GAP}{_TITLE}({_NAME_WORD}(?:[ \t]+{_NAME_WORD}){{0,3}})")
+    pattern = re.compile(
+        rf"(?<![^\W_])(?i:{alternation}){_CUE_GAP}{_TITLE}({_NAME_WORD}(?:[ \t]{{1,4}}{_NAME_WORD}){{0,4}})"
+    )
     word = re.compile(_NAME_WORD)
 
     def find(text: str) -> list[_Span]:
         spans: list[_Span] = []
         for m in pattern.finditer(text):
-            start = end = -1  # a particle ("van") is part of the name only if a capitalised word follows it
+            start = end = pending = -1  # pending: where held words (particles, not_names) begin
             for w in word.finditer(text, m.start(1), m.end(1)):
-                lower = w[0].casefold()
-                if start >= 0 and lower in _PARTICLES:
+                lower = re.sub(r"['’]s$", "", w[0].casefold())
+                if (lower in _PARTICLES and not w[0][0].isupper()) or lower in not_names:
+                    pending = w.start() if pending < 0 else pending
                     continue
-                if not w[0][0].isupper() or re.sub(r"['’]s$", "", lower) in _NOT_NAMES:
+                if not w[0][0].isupper() or lower in _NOT_NAMES:
                     break
-                start, end = start if start >= 0 else w.start(), w.end()
+                if start < 0:
+                    start = pending if pending >= 0 else w.start()
+                end, pending = w.end(), -1
             if start >= 0:
                 for possessive in ("'s", "’s"):
                     if text.endswith(possessive, start, end) and end - start > 2:
@@ -155,10 +165,10 @@ def _shape(index: int, data: Any, kinds: frozenset[str]) -> _Shape:
     if unknown := sorted(set(data) - _SHAPE_KEYS):
         raise _fail(where, f"unknown keys {unknown}")
     kind = data.get("kind")
-    if kind not in kinds:
+    if not isinstance(kind, str) or kind not in kinds:
         raise _fail(where, f"kind is one of {sorted(kinds)}")
     validate = data.get("validate")
-    if validate is not None and validate not in VALIDATORS:
+    if validate is not None and (not isinstance(validate, str) or validate not in VALIDATORS):
         raise _fail(where, f"unknown validator; use one of {sorted(VALIDATORS)}")
     check = VALIDATORS[validate] if validate else None
     ignore_case = _flag(where, data, "ignore_case")
@@ -188,9 +198,36 @@ def _shape(index: int, data: Any, kinds: frozenset[str]) -> _Shape:
     keyword = re.compile(rf"(?<![\w\[])(?i:{'|'.join(_cue_regex(c) for c in cues)})(?!\w)")
 
     def find_window(text: str) -> list[_Span]:
-        return window_values(text, keyword, value, within, lambda m: check is None or check(m[0]))
+        return _window(text, keyword, value, within, check)
 
     return _Shape(name, kind, find_window, None, value, examples, not_, _flag(where, data, "refuse_in_ids"))
+
+
+# Characters a keyword window reads past its keyword: room for `within_words` words and a value, so each keyword costs
+# bounded work however many keywords the text repeats.
+_WORD_ROOM = 40
+_VALUE_ROOM = 160
+
+
+def _window(
+    text: str, keyword: re.Pattern[str], value: re.Pattern[str], within: int, check: Callable[[str], bool] | None
+) -> list[_Span]:
+    """Values within `within` words after a keyword, in its sentence. Unlike the built-in code window, nothing (error,
+    order, an amount) ends or skips it: a spec's own validators and `not` examples say what isn't a value."""
+    spans: set[_Span] = set()
+    ends = [m.start() for m in _SENTENCE_END.finditer(text)] + [len(text)]
+    for cue in keyword.finditer(text):
+        stop = min(ends[bisect_left(ends, cue.end())], cue.end() + within * _WORD_ROOM + _VALUE_ROOM)
+        count, at = 0, cue.end()
+        for found in value.finditer(text, cue.end(), stop):
+            count += len(_words(text[at : found.start()]))
+            if count >= within:
+                break
+            at = found.start()
+            if check is None or check(found[0]):
+                spans.add(found.span())
+                at = found.end()
+    return sorted(spans)
 
 
 # --- the spec -----------------------------------------------------------------------------------------------------
@@ -236,7 +273,7 @@ class RedactionSpec:
             raise RedactionSpecError("a spec is an object")
         if unknown := sorted(set(data) - _TOP_KEYS):
             raise RedactionSpecError(f"unknown keys {unknown}")
-        if data.get("version") != 1:
+        if type(data.get("version")) is not int or data["version"] != 1:
             raise RedactionSpecError("version must be 1")
         shapes_data, keep_data = data.get("shapes", []), data.get("keep", [])
         for field, value in (("shapes", shapes_data), ("keep", keep_data)):
@@ -252,6 +289,8 @@ class RedactionSpec:
                 raise _fail(where, f"an object with keys {sorted(_KEEP_KEYS)}")
             ignore_case = _flag(where, entry, "ignore_case")
             regex, pattern = _compile(where, entry.get("mask"), ignore_case=ignore_case)
+            if not re.sub(r"\{[^}]*\}|\[[^\]]*\]|\?", "", entry["mask"]).strip():
+                raise _fail(where, "a keep mask needs a literal character, so it can't keep every number or word")
             examples = _strings(where, "examples", entry.get("examples"), required=True)
             for j, example in enumerate(examples):
                 if not re.fullmatch(regex, example, re.IGNORECASE if ignore_case else 0):
@@ -260,7 +299,8 @@ class RedactionSpec:
         cues = _strings("name_cues", "name_cues", data.get("name_cues"), required=False)
         if any(not any(c.isalpha() for c in cue) or len(cue) > 40 for cue in cues):
             raise RedactionSpecError("name_cues are at most 40 characters, each with a letter")
-        spec = cls(shapes, keep, _name_cues(list(cues)))
+        not_names = _strings("not_names", "not_names", data.get("not_names"), required=False)
+        spec = cls(shapes, keep, _name_cues(list(cues), frozenset(n.casefold() for n in not_names)))
         spec._self_test()
         return spec
 
@@ -348,8 +388,8 @@ def _from_markdown(text: str) -> dict[str, Any]:
         raise RedactionSpecError("the top section holds at most one ```json block")
     if blocks:
         head = parsed("top section", blocks[0])
-        if not isinstance(head, dict) or set(head) - {"version", "keep", "name_cues"}:
-            raise RedactionSpecError("the top section's block holds only version, keep and name_cues")
+        if not isinstance(head, dict) or set(head) - {"version", "keep", "name_cues", "not_names"}:
+            raise RedactionSpecError("the top section's block holds only version, keep, name_cues and not_names")
         top |= head
     shapes = []
     for heading, blocks in sections[1:]:

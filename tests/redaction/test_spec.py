@@ -32,6 +32,9 @@ SPEC = RedactionSpec.load(EXAMPLES / "agentic_cs.json")
         ("{a:1}{x:2-4}:{9:2}", "ab1:12 xyz:99 1ab:12 abcdef:12", ["ab1:12", "xyz:99"]),
         ("AB\\{{X:2}", "AB{C3 AB{c3", ["AB{C3"]),
         ("{x:1-32}{x:1-32}{x:1-32}", "", "too many ways to split"),
+        # An optional element between two classes joins them; separate runs multiply.
+        ("a?".join(["{9:0-8}"] * 10) + "{9:2}Z", "", "too many ways to split"),
+        ("-".join(["{9:1-4}{9:1-4}"] * 4) + "Z", "", "too many ways to split"),
         ("{9:65}", "", "bad count"),
         ("{9:64}{9:64}{9:1}", "", "at most 128"),
         ("{Z:2}", "", "unknown class"),
@@ -59,7 +62,7 @@ def test_mask_compiler(mask, text, found):
         ("mod11", "12345674", "12345675"),
         ("dk_cpr", "290200-4000", "290201-4000"),  # 29 Feb in a leap year only
         ("se_personnummer", "900161-0006", "900101-0001"),  # day + 60: a samordningsnummer
-        ("pl_pesel", "90010110004", "90131010004"),
+        ("pl_pesel", "44051401359", "44051401358"),
         ("nl_bsn", "111000002", "000000000"),
     ],
 )
@@ -87,7 +90,7 @@ def _spec(**fields: object) -> dict[str, object]:
         (_spec(kind="secret"), "kind is one of"),
         (_spec(mask="{9:9999}"), "bad mask"),
         (_spec(regex="AB-\\d+"), "unknown keys ['regex']"),
-        ({"version": 1, "shapes": [], "keep": [{"mask": "{9:4}", "examples": ["jane@example.com"]}]}, "keep 1"),
+        ({"version": 1, "shapes": [], "keep": [{"mask": "{9:4}", "examples": ["4111"]}]}, "needs a literal"),
         ({"version": 1, "shapes": [], "keep": [{"mask": "RE{9:4}", "examples": ["RE4111111111111111"]}]}, "keep 1"),
         ({"version": 2, "shapes": []}, "version must be 1"),
     ],
@@ -106,7 +109,7 @@ def test_a_bad_spec_fails_at_load_without_quoting_examples(data, message):
         # Case, accents and parts, a hyphenated part, and a possessive.
         (
             {"name": ["José Doe-Smith"]},
-            "JOSE DOE-SMITH wrote; ask doe about jose's card, or Smiths",
+            "JOSE DOE-SMITH wrote; ask Doe about jose's card, or Smiths",
             "[name] wrote; ask [name] about [name]'s card, or [name]",
         ),
         # A part that is a common word is masked only capitalised; placeholders are never matched.
@@ -117,6 +120,8 @@ def test_a_bad_spec_fails_at_load_without_quoting_examples(data, message):
             "e-01ky4f1wqnj1 to jane@example.COM",
             "[id] to [email]",
         ),
+        # A part shorter than four letters only capitalised: "do" and "an" stay words.
+        ({"name": ["Đỗ Văn An"]}, "do you have an update, An? Do", "do you have an update, [name]? [name]"),
     ],
 )
 def test_known_values(known, text, expected):
@@ -128,7 +133,12 @@ def test_known_values(known, text, expected):
 
 @pytest.mark.parametrize(
     ("known", "error"),
-    [({"secret": ["x"]}, ValueError), ({"name": "Jane Doe"}, TypeError), ({"name": ["Jane", 7]}, TypeError)],
+    [
+        ({"secret": ["x"]}, ValueError),
+        ({"Jane Doe": "name"}, ValueError),  # written the wrong way round: the key is never echoed
+        ({"name": "Jane Doe"}, TypeError),
+        ({"name": ["Jane", 7]}, TypeError),
+    ],
 )
 def test_bad_known_values_raise_without_the_values(known, error):
     with pytest.raises(error) as caught:
@@ -137,16 +147,16 @@ def test_bad_known_values_raise_without_the_values(known, error):
     assert "Jane" not in str(caught.value)
 
 
-TICKET = """Hi Mette Jørgensen,
+TICKET = """Dear Mr van Dijk,
 Order E-01KY4F1WQNJ1WAAZMJFSS56NJ6 (fakeshop:123456) failed with RE4012 / CARD_DECLINED.
-Card 6036123456789012, serial 12345678901234567890, PIN 482. Link: spend.example.com/-/Xk2pQ9wLm4
-CPR-nr 1505851111, BSN 111000002, PESEL 90010110004. Sort code 12-34-56, account number 12345678.
+Card 6036123456789012, serial 12345678901234567890, PIN for the return: 482. Link: spend.example.com/-/Xk2pQ9wLm4
+CPR-nr 1505851111, BSN 111000002, PESEL 44051401359. Sort code 12-34-56, account number 12345678.
 Venlig hilsen
-Lars van der Berg
+Runa van der Berg
 Thanks Runa, ticket 4412, 25.00 EUR, v1.2.3."""
-CLEAN = """Hi [name],
+CLEAN = """Dear Mr [name],
 Order [id] ([id]) failed with RE4012 / CARD_DECLINED.
-Card [card], serial [code], PIN [code]. Link: [url]
+Card [card], serial [code], PIN for the return: [code]. Link: [url]
 CPR-nr [id], BSN [id], PESEL [id]. Sort code [code], account number [code].
 Venlig hilsen
 [name]
@@ -166,10 +176,11 @@ def test_the_example_spec_redacts_a_synthetic_ticket():
 
 
 def test_redact_activity_takes_the_spec_and_known_values():
-    known = {"name": ["Mette Jørgensen"]}
+    known = {"name": ["Mette Jørgensen", "Tô Đỗ"]}
     activity = Activity(
         external_id="zd:1:2",
         status="done",
+        intent="do_not_contact",  # keys are checked without known values: "do" is no reason to refuse
         ask="mette asks about E-01KY4F1WQNJ1WAAZMJFSS56NJ6",
         request=ActivityRequest(source="zendesk", id="1", url="https://x.example/t?who=Mette+J%C3%B8rgensen"),
         metadata={"Hi Lars": "fakeshop:123456"},
@@ -180,6 +191,7 @@ def test_redact_activity_takes_the_spec_and_known_values():
     assert clean["ask"] == "[name] asks about [id]"
     assert clean["request"]["url"] == "https://x.example/t?who=%5Bname%5D"
     assert clean["metadata"] == {"Hi [name]": "[id]"}
+    assert clean["intent"] == "do_not_contact"
     # A shape marked refuse_in_ids refuses an id that holds it, digits alone included.
     with pytest.raises(RedactionRefused) as caught:
         redact_activity(Activity(external_id="198112180008", status="done"), spec=SPEC)

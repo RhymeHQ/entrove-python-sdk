@@ -269,43 +269,31 @@ def _words(gap: str) -> list[str]:
     return [w for w in words if any(c.isalnum() for c in w) and not _PLACEHOLDER.fullmatch(w)]
 
 
-def window_values(
-    text: str,
-    keyword: re.Pattern[str],
-    value: re.Pattern[str],
-    max_words: int,
-    accept: Callable[[re.Match[str]], bool],
-) -> list[tuple[int, int]]:
-    """The spans of values `accept`ed within the window after each `keyword`: the same sentence, and fewer than
-    `max_words` words between the keyword and the value.
+def _window_values(text: str) -> list[tuple[int, int]]:
+    """The spans of code-like values within the window after each code or password keyword.
 
     A value masked here, like a placeholder, isn't counted among the window's words, so the window reaches as far
     when the text is redacted again.
     """
     spans: list[tuple[int, int]] = []
     sentence_ends = [m.start() for m in _SENTENCE_END.finditer(text)] + [len(text)]
-    for cue in keyword.finditer(text):
-        if _word_before(text, cue.start()) in _NOT_SECRET or _NOT_A_CODE_AFTER.match(text, cue.end()):
+    for keyword in _KEYWORD.finditer(text):
+        if _word_before(text, keyword.start()) in _NOT_SECRET or _NOT_A_CODE_AFTER.match(text, keyword.end()):
             continue
-        end = sentence_ends[bisect_left(sentence_ends, cue.end())]
-        count, last, at = 0, "", cue.end()
-        for found in value.finditer(text, cue.end(), end):
-            words = _words(text[at : found.start()])
-            count, last, at = count + len(words), words[-1] if words else last, found.start()
+        end = sentence_ends[bisect_left(sentence_ends, keyword.end())]
+        count, last, at = 0, "", keyword.end()
+        for value in _WINDOW_VALUE.finditer(text, keyword.end(), end):
+            words = _words(text[at : value.start()])
+            count, last, at = count + len(words), words[-1] if words else last, value.start()
             # "gift card, error code 5003": a code that isn't secret ends the window.
-            if count >= max_words or any(w in _NOT_SECRET for w in words):
+            if count >= _WINDOW_WORDS or any(w in _NOT_SECRET for w in words):
                 break
             if last in _REFERENCE_WORDS:
                 continue
-            if accept(found) and not _AMOUNT_AFTER.match(text, found.end()):
-                spans.append(found.span())
-                last, at = "", found.end()
+            if _looks_like_code(value[0]) and not _AMOUNT_AFTER.match(text, value.end()):
+                spans.append(value.span())
+                last, at = "", value.end()
     return sorted(set(spans))
-
-
-def _window_values(text: str) -> list[tuple[int, int]]:
-    """The spans of code-like values within the window after each code or password keyword."""
-    return window_values(text, _KEYWORD, _WINDOW_VALUE, _WINDOW_WORDS, lambda m: _looks_like_code(m[0]))
 
 
 def _looks_like_code(token: str) -> bool:

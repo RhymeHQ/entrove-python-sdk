@@ -226,7 +226,7 @@ type Known = Mapping[str, Iterable[str]]
 def _redact(
     text: str, *, heuristics: bool, spec: RedactionSpec | None = None, known: list[_Pass] | None = None
 ) -> Redacted:
-    working = _Working(text, spec.keep_spans if spec is not None else None)
+    working = _Working(text, _keep(spec, known or []) if spec is not None else None)
     kinds: set[str] = set()
     passes: list[_Pass] = [(kind, lambda t, p=pattern, s=spans: _matches(t, p, s)) for kind, pattern, spans in _RULES]
     if heuristics:
@@ -237,6 +237,11 @@ def _redact(
             kinds.add(kind)
             working.replace(f"[{kind}]", _non_overlapping(found))
     return Redacted(working.result(), frozenset(typing.cast(set[PiiKind], kinds)))
+
+
+def _keep(spec: RedactionSpec, known: list[_Pass]) -> Callable[[str], list[_Span]]:
+    """The spec's keep spans, but none that overlaps a known value: those are certain ("Runa" in a known "Runa Hansen")."""
+    return lambda t: outside(t, spec.keep_spans(t), [span for _, find in known for span in find(t)])
 
 
 def _non_overlapping(spans: list[_Span]) -> list[_Span]:

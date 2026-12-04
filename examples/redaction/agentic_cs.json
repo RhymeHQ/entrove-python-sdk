@@ -58,9 +58,9 @@
       "name": "card_pin",
       "kind": "code",
       "after": ["pin", "pin code", "pinkode", "pin-kode", "kode", "code pin", "cvv", "cvc", "security code", "sicherheitscode"],
-      "within_words": 4,
+      "within_words": 6,
       "value": "{9:3-8}",
-      "examples": ["The PIN is 482", "pinkode: 9031", "CVV 123"],
+      "examples": ["The PIN is 482", "pinkode: 9031", "CVV 123", "My PIN for the return is 4821"],
       "not": ["error code 500"]
     },
     {
@@ -104,8 +104,8 @@
       "kind": "id",
       "mask": "{9:11}",
       "validate": "pl_pesel",
-      "examples": ["90010110004"],
-      "not": ["90010110005"]
+      "examples": ["90010110002"],
+      "not": ["90010110003"]
     },
     {
       "name": "nl_bsn",
@@ -121,9 +121,9 @@
       "name": "bank_account",
       "kind": "id",
       "after": ["account number", "account no", "acct", "kontonummer", "kontonr", "konto", "reg.nr", "reg. nr", "numéro de compte", "rekeningnummer"],
-      "within_words": 4,
+      "within_words": 6,
       "value": "{9:4-12}",
-      "examples": ["account number 12345678", "Reg.nr 1234 kontonr 0001234567"]
+      "examples": ["account number 12345678", "Reg.nr 1234 kontonr 0001234567", "account number for the refund is 12345678"]
     },
     {
       "name": "sort_code",
@@ -137,9 +137,9 @@
   "keep": [
     {"mask": "RE{9:3-6}", "examples": ["RE4012"], "note": "Runa error codes"},
     {"mask": "EC{9:3-6}", "examples": ["EC1001"]},
-    {"mask": "{A:2-12}_{[A-Z_]:2-40}", "examples": ["CARD_DECLINED", "INSUFFICIENT_FUNDS"]},
-    {"mask": "Runa", "examples": ["Runa"], "note": "the company, after a greeting cue"}
+    {"mask": "{A:2-12}_{[A-Z_]:2-40}", "examples": ["CARD_DECLINED", "INSUFFICIENT_FUNDS"]}
   ],
+  "not_names": ["runa"],
   "name_cues": [
     "hi", "hello", "hey", "dear", "good morning", "good afternoon",
     "regards", "kind regards", "best regards", "warm regards", "thanks", "thank you", "many thanks", "cheers", "sincerely", "yours sincerely",
