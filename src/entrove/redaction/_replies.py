@@ -2,8 +2,8 @@
 
 A text is cut into turns: a chat line's speaker ("Agent:", "14:02 [name]:") starts one, as does a change of quote depth
 (`>`) and a line that starts another message ("On … wrote:", "-----Original Message-----", "From: …"). A turn asks
-for a cue when a sentence in it holds the cue and is a question put to someone ("What is the PIN?", "Kan du oplyse
-koden?"), or a request word comes shortly before the cue ("send us the PIN code"). Then the first value of the cue's
+for a cue when a sentence in it holds the cue and ends in "?", unless it asks about the asker's own value ("Can I
+change my PIN?"), or a request word comes shortly before the cue ("send us the PIN code"). Then the first value of the cue's
 shape in the next turn by someone else at the same or a shallower quote depth, within its first few words, is the
 answer, and so is one in the turn above a quoted question (a reply written on top); a number that says what it is
 ("page 404", "error 5003", "250 points", "€250", a date) is passed over. Bounded work per character: each line is
@@ -32,14 +32,12 @@ _REQUEST = re.compile(
     r"stuur|geef|bevestig|doorgeven|"
     r"podaj|prześlij|wyślij|potwierdź|napisz)(?![^\W_])"
 )
-# A question asks for the value when it is put to someone, or asks which: "What is the PIN?", "Kan du oplyse koden?";
-# not "Can I change my PIN?".
-_ASKING = re.compile(
-    r"(?<![^\W_])(?i:you|your|what|which|how|wie|hoe|jak|cómo|comment|hvordan|du|din|dit|dine|hvad|hvilken|hvilket|"
-    r"sie|ihre|ihren|was|welche[nrs]?|vous|votre|"
-    r"quel|quelle|quels|quelles|usted|su|cuál|qué|tu|u|uw|je|jij|wat|welke|pan|pani|twój|twoja|jaki|jaka|jakie)"
-    r"(?![^\W_])"
+# A question about the asker's own value ("Can I change my PIN?", "Hvordan ændrer jeg min pinkode?") asks for nothing:
+# a first-person possessive right before the cue.
+_OWN = re.compile(
+    r"(?<![^\W_])(?i:my|min|mit|mine|mein|meine|meinen|meiner|mon|ma|mes|mi|mis|mijn|mój|moja|moje|mojego)[ \t]+$"
 )
+_LETTER_BEFORE = re.compile(r"(?<![^\W_])[A-Z][ \t]?$")  # "E 5003": an error code's letter
 _REQUEST_ROOM = 40  # characters from a request word to its cue: "send us the PIN code"
 _SENTENCE_END = re.compile(r"[.!?\n]")
 _LOOK_AHEAD = 20  # turns after a question searched for the reply
@@ -162,7 +160,6 @@ def reply_finder(
         # Sentence ends and request words are found once per turn, so a turn repeating the cue costs linear time.
         ends = [m.start() for m in _SENTENCE_END.finditer(text, start, end)]
         requests = [m.start() for m in _REQUEST.finditer(text, start, end)]
-        asking = [m.start() for m in _ASKING.finditer(text, start, end)]
         for m in cue.finditer(text, start, end):
             before = _words(text[max(start, m.start() - 24) : m.start()])
             if before and before[-1].casefold() in not_after:
@@ -170,7 +167,7 @@ def reply_finder(
             i = bisect_left(ends, m.end())
             stop = ends[i] if i < len(ends) else end
             begin = ends[i - 1] + 1 if i > 0 else start
-            question = stop < end and text[stop] == "?" and _between(asking, begin, stop)
+            question = stop < end and text[stop] == "?" and not _OWN.search(text, max(begin, m.start() - 12), m.start())
             # A request word shortly before the cue: "send us the PIN code", not "I need a new PIN".
             if question or _between(requests, max(begin, m.start() - _REQUEST_ROOM), m.start()):
                 return True
@@ -187,11 +184,9 @@ def reply_finder(
                     break
                 # "I get error 404", "ticket 4839201", "page 404", "E 5003", "250 points", "€250": the reply names
                 # something else.
-                if (
-                    before
-                    and (before[-1].casefold() in not_after or before[-1] in _NOT_VALUE_AFTER or len(before[-1]) == 1)
-                ) or (
-                    after_ticket_word(text, found)
+                if (before and (before[-1].casefold() in not_after or before[-1] in _NOT_VALUE_AFTER)) or (
+                    _LETTER_BEFORE.search(text, max(turn.start, found.start() - 3), found.start())
+                    or after_ticket_word(text, found)
                     or _UNIT.match(text, found.end())
                     or _date_or_amount(text, *found.span())
                 ):

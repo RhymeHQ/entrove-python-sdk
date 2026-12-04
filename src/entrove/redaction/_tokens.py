@@ -62,14 +62,15 @@ def handle_finder(names: Iterable[str], common: frozenset[str]) -> Find:
             return False
         # The part is a whole letter run ("pixel_jane3", "jan.kowalski") or one with an initial or two ("janed84"):
         # not inside a word ("balance_due" for Alan, "christmas2026" for Chris).
-        runs = _LETTERS.findall(folded)
-        return folded not in strong and any(
-            run == part
-            or (len(run) - len(part) <= 2 and run.startswith(part) and run not in common)
-            or (len(run) - len(part) <= 2 and run.endswith(part) and run not in common)
-            for run in runs
-            for part in strong
-        )
+        # Set lookups, so the work per run doesn't grow with the names held.
+        if folded in strong:
+            return False
+        for run in _LETTERS.findall(folded):
+            if run in strong:
+                return True
+            if run not in common and any(run[:-k] in strong or run[k:] in strong for k in (1, 2) if len(run) > k):
+                return True
+        return False
 
     def find(text: str) -> list[Span]:
         spans: list[Span] = []
