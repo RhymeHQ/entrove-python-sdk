@@ -502,3 +502,52 @@ def test_fakes_work_as_context_managers_like_the_clients():
             assert (await afake.me()).key.scopes
 
     asyncio.run(run())
+
+
+def test_fake_latest_activity_serves_the_newest_turn_on_the_request_like_the_api():
+    fake = FakeEntrove()
+    ticket = {"source": "zendesk", "id": "1"}
+    # Each turn claims with its request, then posts its end; a later post keeps the first step unless it completes one
+    # or says why it stopped.
+    turns = [
+        ("zd:1:a", "live", 1, {"key": "ask", "completed": True, "stopReason": "awaiting_reply"}, ticket),
+        ("zd:1:b", "shadow", 2, {"key": "ask", "completed": True, "stopReason": "awaiting_reply"}, ticket),
+        ("zd:1:c", "live", 3, {"key": "act", "completed": False, "stopReason": "step_cap"}, ticket),
+        ("zd:2:a", "live", 4, {"key": "act"}, {"source": "zendesk", "id": "2"}),
+    ]
+    for external_id, mode, minute, step, request in turns:
+        occurred = datetime(2026, 12, 4, 10, minute, tzinfo=UTC)
+        fake.claim_activity(
+            external_id, lease_seconds=60, mode=mode, occurred_at=occurred, claim_token="t", request=request
+        )
+        tools = [{"name": "get_order", "ok": True, "step": step["key"]}, {"name": "triage", "ok": True}]
+        fake.post_activity(
+            {
+                "externalId": external_id,
+                "status": "done",
+                "step": step,
+                "runId": external_id,
+                "tools": tools,
+                "claimToken": "t",
+            }
+        )
+    fake.post_activity({"externalId": "zd:1:c", "status": "done", "step": {"key": "other"}, "runId": "zd:1:x"})
+    fake.post_activity({"externalId": "zd:2:a", "status": "done", "step": {"key": "ask", "stopReason": "error"}})
+    # A newer turn the agent chose not to act on doesn't hide the paused run.
+    later = datetime(2026, 12, 4, 11, tzinfo=UTC)
+    fake.claim_activity("zd:1:d", lease_seconds=60, occurred_at=later, claim_token="t", request=ticket)
+    fake.post_activity({"externalId": "zd:1:d", "status": "no_action", "claimToken": "t"})
+
+    latest = fake.latest_activity(ticket)
+    assert latest is not None and latest.step is not None
+    assert (latest.external_id, latest.step.key, latest.run_id, latest.resumable) == ("zd:1:c", "act", "zd:1:c", False)
+    assert [c.name for c in latest.step_calls] == ["get_order"]  # only the end step's calls
+    shadow = fake.latest_activity(ticket, mode="shadow")
+    assert shadow is not None and (shadow.external_id, shadow.resumable) == ("zd:1:b", True)
+    older = fake.latest_activity(ticket, mode="live", exclude_external_id="zd:1:c")
+    assert older is not None and older.external_id == "zd:1:a"
+    other = fake.latest_activity({"source": "zendesk", "id": "2"})
+    assert other is not None and other.step is not None and (other.step.key, other.resumable) == ("ask", True)
+    assert fake.latest_activity({"source": "zendesk", "id": "9"}) is None
+    assert fake.latest_reads[1] == {"request": ticket, "mode": "shadow"}
+    assert asyncio.run(AsyncFakeEntrove().latest_activity(ticket)) is None

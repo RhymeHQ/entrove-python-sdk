@@ -18,6 +18,7 @@ def _report(client: EntroveClient) -> str:
     with client.claim("t1", lease_seconds=60) as claim:
         if claim.ok:
             claim.finish({"status": "done", "action": "reply"})
+    assert client.latest_activity({"source": "zendesk", "id": "1"}) is None
     return client.get_activity("t1").status
 
 
@@ -25,6 +26,7 @@ async def _async_report(client: AsyncEntroveClient) -> str:
     async with client.claim("t1", lease_seconds=60) as claim:
         if claim.ok:
             await claim.finish({"status": "done", "action": "reply"})
+    assert await client.latest_activity({"source": "zendesk", "id": "1"}) is None
     return (await client.get_activity("t1")).status
 
 

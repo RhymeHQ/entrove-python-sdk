@@ -11,8 +11,17 @@ from pydantic_ai.exceptions import ContentFilterError
 from pydantic_ai.models import ModelRequestParameters
 from pydantic_ai.models.function import FunctionModel
 
-from entrove import ModelUsage, StepRef, ToolCall
-from entrove.engine import TurnFailed, harness, run_turn, stop_turn, traced_model, traced_step, turn_model_calls
+from entrove import LatestActivity, ModelUsage, StepRef, ToolCall, WorkflowEdge
+from entrove.engine import (
+    TurnFailed,
+    decide_resume,
+    harness,
+    run_turn,
+    stop_turn,
+    traced_model,
+    traced_step,
+    turn_model_calls,
+)
 from entrove.engine.registry import call_step
 from entrove.testing import AsyncFakeEntrove
 
@@ -176,6 +185,8 @@ def test_the_final_action_check_retries_and_the_fallbacks(
     assert (result.activity.action, result.activity.status) == (name, profile.registry.statuses[name])
     step = result.activity.step
     assert step is not None and (step.completed, step.stop_reason) == stop
+    if not any(c.step for c in result.activity.tools or []):  # stopped before any stepped call: at the entry step
+        assert step.key == "find"
     assert len(offered) == requests
     # Vetoes are the failed checks' codes, without their detail.
     assert (result.activity.metadata or {}).get("vetoes", []) == ["refund"] * vetoes
@@ -359,3 +370,190 @@ def test_error_frames_keep_the_agents_own_frames_over_library_internals():
     assert not [f for f in frames if f.startswith("thread.py")]
     assert "my_agent/tools.py:2:run_tool" in frames  # the agent's own frame survives
     assert frames[-1] == "pydantic_ai/models.py:2:lib40"  # and the raise site
+
+
+def _earlier(step=None, *, status="done", resumable=True, version=3, calls=(), **extra):
+    """The request's latest earlier activity, as `latest_activity` returns it; `step` is (key, completed, stop_reason)."""
+    key, completed, stop = step or (None, None, None)
+    return LatestActivity.model_validate(
+        {
+            "externalId": "t:0",
+            "status": status,
+            "occurredAt": "2026-12-04T10:00:00Z",
+            "action": "reply",
+            "intent": {"id": "intent-1"},
+            "workflow": {"key": "wf", "version": version},
+            "step": {"key": key, "completed": completed, "stopReason": stop} if key else None,
+            "resumable": resumable,
+            "stepCalls": [{"name": n, "ok": ok, "step": key} for n, ok in calls],
+            **extra,
+        }
+    )
+
+
+def _paths(flow, **edges):
+    """`flow` with outgoing paths: step key -> [(to, condition)]."""
+    steps = [
+        s.model_copy(update={"next": [WorkflowEdge(to=t, kind="next", condition=c) for t, c in edges.get(s.key, [])]})
+        for s in flow.graph.steps
+    ]
+    return flow.model_copy(update={"graph": flow.graph.model_copy(update={"steps": steps})})
+
+
+ASK = ("find", True, "awaiting_reply")
+
+
+@pytest.mark.parametrize(
+    ("earlier", "workflow", "decision"),
+    [
+        (_earlier(ASK), {"find": [("act", None)]}, ("after", "completed")),
+        # A handover with outgoing paths is a pause; the status doesn't decide.
+        (
+            _earlier(("act", True, "handed_over"), status="handed_over"),
+            {"act": [("review", None)]},
+            ("after", "completed"),
+        ),
+        (_earlier(("act", False, "error"), status="failed"), {}, ("reenter", "incomplete")),
+        (None, {}, ("fresh", "no_earlier_turn")),
+        (_earlier(ASK, status="pending"), {"find": [("act", None)]}, ("fresh", "in_flight")),
+        (_earlier(), {}, ("fresh", "no_step")),
+        (_earlier(ASK), None, ("fresh", "no_workflow")),
+        (_earlier(ASK, intent={"id": "intent-2"}), {"find": [("act", None)]}, ("fresh", "other_workflow")),
+        (_earlier(ASK, version=2), {"find": [("act", None)]}, ("fresh", "version_mismatch")),
+        (_earlier(("gone", False, "error")), {}, ("fresh", "unknown_step")),
+        (_earlier(("act", False, "step_cap"), resumable=False), {}, ("fresh", "not_resumable")),
+        (_earlier(ASK), {}, ("fresh", "flow_finished")),  # completed, and no outgoing path
+        (_earlier(ASK, mode="shadow"), {"find": [("act", None)]}, ("fresh", "other_mode")),
+    ],
+)
+def test_decide_resume_applies_the_design_table(flow, earlier, workflow, decision):
+    resume = decide_resume(earlier, None if workflow is None else _paths(flow, **workflow), mode="live")
+
+    assert (resume.start, resume.reason) == decision
+    # A fresh run keeps the earlier turn as context, unless there is none, it is in flight or of the other mode.
+    assert (resume.earlier is None) == (decision[1] in ("no_earlier_turn", "in_flight", "other_mode"))
+
+
+# What the model is told, the step its first request and calls are at, and the activity's step, run and resume.
+@pytest.mark.parametrize(
+    ("earlier", "edges", "calls", "told", "first_step", "trace", "step"),
+    [
+        # After a completed step with one path: at the next step from the start; the earlier steps aren't redone.
+        (
+            _earlier(ASK, runId="t:-1"),
+            {"find": [("act", None)]},
+            (("send", {"to": "ok"}), OK),
+            ("`find`", "`awaiting_reply`", "`act`"),
+            "act",
+            [("send", "act"), ("validate", "act")],
+            StepRef(key="act", completed=True, stop_reason="awaiting_reply"),
+        ),
+        # Several conditional paths: the model chooses; a final action resolves to the path that lists it.
+        (
+            _earlier(ASK),
+            {"find": [("act", "has an order"), ("review", "no order")]},
+            (("hand_off", {"reason": "vip"}),),
+            ("`find`", "`act`, `review`"),
+            None,
+            [("validate", "review")],
+            StepRef(key="review", completed=True, stop_reason="handed_over"),
+        ),
+        # Still choosing when it stopped: the earlier, completed step is kept, so the next turn chooses again, with this
+        # turn's own stop reason, which decides whether it can.
+        (
+            _earlier(ASK),
+            {"find": [("act", "has an order"), ("review", "no order")]},
+            ("I can help.",),
+            ("`act`, `review`",),
+            None,
+            [],
+            StepRef(key="find", completed=True, stop_reason="output_retries"),
+        ),
+        # Choosing, it ended on a final action no step lists and that has no stop reason: the earlier one is dropped.
+        (
+            _earlier(ASK),
+            {"find": [("act", "has an order"), ("review", "no order")], "_unlisted_without_reason": ["reply"]},
+            (OK,),
+            ("`act`, `review`",),
+            None,
+            [("validate", None)],
+            StepRef(key="find", completed=True),
+        ),
+        # Re-entering: told which of its model tool calls succeeded (once each) and which only failed; at that step even
+        # when the turn ends without a stepped call.
+        (
+            _earlier(
+                ("review", False, "error"),
+                status="failed",
+                calls=[("lookup", True), ("validate", False), ("send", False), ("lookup", True)],
+            ),
+            {},
+            ("I can help.",),
+            ("`review`", "`error`", "succeeded in it; don't make them again: `lookup`.", "may be retried", "`send`."),
+            "review",
+            [],
+            StepRef(key="review", completed=False, stop_reason="output_retries"),
+        ),
+        # Fresh with the earlier turn as context: from the entry step, ids and codes only, a run of its own.
+        (
+            _earlier(("act", False, "step_cap"), status="handed_over", resumable=False, action="hand_off"),
+            {},
+            (("lookup", {"ref": "a"}), OK),
+            ("`handed_over`", "`act`", "`wf`", "not completed", "`step_cap`", "`hand_off`"),
+            "find",
+            [("lookup", "find"), ("validate", "act")],
+            StepRef(key="act", completed=True, stop_reason="awaiting_reply"),
+        ),
+    ],
+    ids=[
+        "after_one_path",
+        "after_branching",
+        "after_branching_unsettled",
+        "after_branching_unlisted_action",
+        "reenter_with_done_calls",
+        "fresh_with_context",
+    ],
+)
+def test_a_turn_resumes_where_the_earlier_one_stopped(
+    flow, deps, profile, scripted, monkeypatch, earlier, edges, calls, told, first_step, trace, step
+):
+    edges = dict(edges)
+    unlisted = edges.pop("_unlisted_without_reason", [])  # final actions no step lists, without a stop reason
+    for name in unlisted:
+        monkeypatch.delitem(profile.registry.stop_reasons, name)
+    workflow = _paths(flow, **edges).model_copy(update={"tools": [t for t in flow.tools if t not in unlisted]})
+    resume = decide_resume(earlier, workflow)
+    instructions = []
+    model, _ = scripted(*calls)
+    respond = model.function
+
+    def capture(messages, info):
+        instructions.append(messages[-1].instructions)
+        return respond(messages, info)
+
+    summaries = []
+
+    def summarise(messages, info):
+        summaries.append(messages[0].parts[-1].content)
+        return ModelResponse(parts=[ToolCallPart(info.output_tools[0].name, {"steps": []})])
+
+    profile = dataclasses.replace(profile, summary_model=FunctionModel(summarise))
+    activity = asyncio.run(
+        run_turn(workflow, deps, external_id="t:1", profile=profile, model=FunctionModel(capture), resume=resume)
+    ).activity
+
+    assert instructions[0].startswith(flow.prompt) and all(t in instructions[0] for t in told)
+    assert "`validate`" not in instructions[0]  # the engine's own spans are not the model's calls
+    assert (activity.model_calls or [])[0].step == first_step
+    traced = [(c.name, c.step) for c in activity.tools or [] if c.name not in ("no_refund", "commit")]
+    assert traced[: len(trace)] == trace
+    assert activity.step == step
+    resumed = (earlier.run_id or "t:0", "t:0") if resume.resumes else ("t:1", None)
+    assert (activity.run_id, activity.resumed_from) == resumed
+    # The step summary reads each call under the step it ran in.
+    for name, key in trace[:-1]:
+        assert re.search(f"Step \\d: {key}\n(.|\n)*called {name}", summaries[0])
+    if resume.resumes:  # a resumed turn runs only the version its run is pinned to
+        newer = workflow.model_copy(update={"workflow": workflow.workflow.model_copy(update={"version": 4})})
+        with pytest.raises(ValueError, match="pinned"):
+            asyncio.run(run_turn(newer, type(deps)(), external_id="t:1", profile=profile, model=model, resume=resume))

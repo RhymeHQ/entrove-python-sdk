@@ -5,6 +5,7 @@ from .harness import run_turn, stop_turn
 from .plan import ExecutionPlan, interpret
 from .profile import AgentProfile, Check, TurnFailed, TurnResult
 from .registry import HarnessContext, Refusal, ToolRegistry, traced_step, turn_model_calls
+from .resume import Resume, decide_resume
 
 __all__ = [
     "AgentProfile",
@@ -12,9 +13,11 @@ __all__ = [
     "ExecutionPlan",
     "HarnessContext",
     "Refusal",
+    "Resume",
     "ToolRegistry",
     "TurnFailed",
     "TurnResult",
+    "decide_resume",
     "interpret",
     "run_turn",
     "stop_turn",

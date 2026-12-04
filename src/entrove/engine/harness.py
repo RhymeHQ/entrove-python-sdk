@@ -5,6 +5,7 @@ interpretation included, is recorded as a failed turn and raised as TurnFailed.
 """
 
 import asyncio
+import dataclasses
 import logging
 from collections.abc import Sequence
 
@@ -24,6 +25,7 @@ from .registry import (
     turn_trace,
     without_orphans,
 )
+from .resume import Resume, start_point
 from .summary import summarize, summary_input, visited_steps
 
 logger = logging.getLogger(__name__)
@@ -32,18 +34,28 @@ MAX_TOOL_CALLS = 500  # the most an activity's `tools` takes
 
 
 async def run_turn[DepsT: EngineDeps](
-    workflow: WorkflowPrompt, deps: DepsT, *, external_id: str, profile: AgentProfile[DepsT], model: Model
+    workflow: WorkflowPrompt,
+    deps: DepsT,
+    *,
+    external_id: str,
+    profile: AgentProfile[DepsT],
+    model: Model,
+    resume: Resume | None = None,
 ) -> TurnResult:
     """Run one unit of work through the workflow the caller fetched, with the profile's tools, final-action checks and hooks.
 
-    `external_id` is the activity's, and its `run_id`: every turn starts a fresh run. An invalid one raises
-    `ValueError` before the turn starts. The activity's
+    `external_id` is the activity's. Without `resume`, or with a fresh one, it is also the `run_id`: the turn starts a
+    new run from the entry step, told about `resume.earlier` if set. A resume that continues a run (`decide_resume`)
+    starts after the earlier turn's end step or re-enters it, takes its `run_id` and sets `resumed_from`; `workflow`
+    must then be the version the run is pinned to. An invalid id or such a mismatch raises `ValueError` before the
+    turn starts. The activity's
     `occurred_at` is the turn's start: `deps.now` if the deps have it, else the first `traced_step` or this call,
     whichever came first. Every call's `offset_ms`, the `model_calls` and `duration_ms` count from it.
     """
-    result = _start(external_id, workflow, deps)
+    start = start_point(resume, workflow, profile.registry.model_tools)
+    result = _start(external_id, workflow, deps, resume)
     try:
-        plan = interpret(workflow, profile.registry)
+        plan = dataclasses.replace(interpret(workflow, profile.registry), **dataclasses.asdict(start))
         _note(result.activity, "workflow_notes", plan.notes)
     except Exception as e:
         raise await _failed(e, deps, result, profile) from e
@@ -58,8 +70,12 @@ async def stop_turn[DepsT: EngineDeps](
     return await _run(plan, deps, _start(external_id, None, deps), profile=profile, model=None)
 
 
-def _start(external_id: str, workflow: WorkflowPrompt | None, deps: EngineDeps) -> TurnResult:
+def _start(
+    external_id: str, workflow: WorkflowPrompt | None, deps: EngineDeps, resume: Resume | None = None
+) -> TurnResult:
     activity = Activity(external_id=external_id, status=ActivityStatus.PENDING, run_id=external_id)
+    if resume is not None and resume.resumes:
+        activity.run_id, activity.resumed_from = resume.run_id, resume.resumed_from
     turn_trace(deps)  # the turn's clock starts here unless the deps' `now` or a traced_step started it
     if workflow is not None:
         activity.workflow = workflow.workflow_ref()
@@ -93,10 +109,11 @@ async def _run[DepsT: EngineDeps](
             result.terminal, stopped = await run_plan(plan, deps, vetoes, usage, profile=profile, model=model)
             if usage:
                 activity.usage = usage
-            # Where the loop was when it ended: a fallback's mapped step may be one it never reached.
+            # Where the loop was when it ended. A fallback's mapped step may be one it never reached, so a turn that
+            # stopped before any stepped call is at its start (the entry step, or where it resumed).
             name = final_action_name(profile, result.terminal)
             chosen = None if stopped else name
-            if step := step_reached(deps) or plan.step_for(name or "", None):
+            if step := step_reached(deps) or (plan.entry if stopped else plan.step_for(name or "", None)):
                 activity.step = StepRef(key=step)
         else:
             result.terminal = profile.fallback_action(plan.stop_reason)
@@ -112,7 +129,17 @@ async def _run[DepsT: EngineDeps](
         # The step's (completed, stop_reason), or None to set neither (stop_turn). Worked out before commit, so that
         # setting it after can't fail the turn. By name, not identity: enforce may rebuild the same action.
         end: tuple[bool, str | None] | None = None
-        if stopped:
+        if activity.step is None and plan.carried is not None:
+            # Still after the earlier turn's completed step, so the next turn chooses again, but with why THIS turn
+            # stopped (the fallback's reason, checks_failed for enforce's swap, or the chosen action's own, none when
+            # it registers none), so Entrove's resumable list applies to this turn, never to the earlier one's reason.
+            if stopped or (chosen and name != chosen):
+                own = stopped or "checks_failed"
+            else:
+                own = profile.registry.stop_reasons.get(chosen or "")
+            reason = {"stop_reason": own} if own else {}
+            activity.step = StepRef(key=plan.carried.key, completed=True, **reason)
+        elif stopped:
             end = (False, stopped)
         elif chosen:
             end = (True, profile.registry.stop_reasons.get(chosen)) if name == chosen else (False, "checks_failed")
@@ -152,7 +179,9 @@ async def _failed[DepsT: EngineDeps](
         activity.usage = usage
     if step := step_reached(deps):
         activity.step = StepRef(key=step)
-    _end_step(activity, False, "error")
+        _end_step(activity, False, "error")
+    elif deps.plan is not None and deps.plan.carried is not None:
+        activity.step = deps.plan.carried.model_copy()  # failed before settling a path: the run is where it was
     _note(activity, "error_type", type(error).__name__)
     _note(activity, "error_frames", error_frames(error))
     duration_ms = turn_trace(deps).elapsed_ms()

@@ -183,9 +183,10 @@ def call_step(call: sdk.ToolCall) -> str | None:
 def step_reached(deps: EngineDeps) -> str | None:
     """Return the step of the turn's most recent stepped call (a tool, or a check on the final action), if any.
 
-    The most recent, not the furthest: a turn that loops back to an earlier step is at that step again.
+    The most recent, not the furthest: a turn that loops back to an earlier step is at that step again. Before any, a
+    resumed turn is at the step its plan settled (`ExecutionPlan.at`).
     """
-    return next((c.step for c in reversed(deps.trace) if c.step), None)
+    return next((c.step for c in reversed(deps.trace) if c.step), deps.plan.at if deps.plan else None)
 
 
 @dataclass

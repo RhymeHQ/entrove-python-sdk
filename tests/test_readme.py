@@ -62,7 +62,9 @@ def reader_names(client: FakeEntrove) -> dict[str, Any]:
 def test_readme_example(source: str, line: int, monkeypatch: pytest.MonkeyPatch):
     client = FakeEntrove(intents=[intent()], workflows={intent().id: workflow_prompt()})
     monkeypatch.setattr(entrove, "Entrove", lambda **_: client)
-    monkeypatch.setattr(entrove, "AsyncEntrove", lambda **_: AsyncFakeEntrove())
+    monkeypatch.setattr(
+        entrove, "AsyncEntrove", lambda **_: AsyncFakeEntrove(workflows={intent().id: workflow_prompt()})
+    )
     # Leading newlines make tracebacks point at the README's own line numbers.
     code = compile("\n" * (line - 1) + source, README, "exec", flags=ast.PyCF_ALLOW_TOP_LEVEL_AWAIT)
     pending = eval(code, reader_names(client))  # a coroutine if the block awaits, else None

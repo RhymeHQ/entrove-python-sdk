@@ -10,7 +10,7 @@ from __future__ import annotations
 from dataclasses import dataclass
 from typing import TYPE_CHECKING, Any
 
-from ..types import WorkflowPrompt
+from ..types import StepRef, WorkflowPrompt
 
 if TYPE_CHECKING:
     from .registry import ToolRegistry
@@ -32,6 +32,23 @@ class ExecutionPlan:
     notes: tuple[str, ...] = ()
     # A snake_case reason code that ends the turn before the loop (stop_turn; the profile's fallback_action), or None.
     stop_reason: str | None = None
+    # A resumed turn's start (see `entrove.engine.Resume`): the steps it may start at, in graph order, and `at`, the
+    # step it is at before any stepped call when that is settled (None while the model chooses among several). Empty
+    # for a fresh turn, which starts at the entry step.
+    start: tuple[str, ...] = ()
+    at: str | None = None
+    # While a resumed turn chooses among several next steps: the earlier turn's completed end step. A turn that settles
+    # on none records its key again, completed, with the turn's own stop reason; one that raised, as it was.
+    carried: StepRef | None = None
+    # The SDK's own text on the earlier turn, added to the workflow's instructions; ids and codes only.
+    context: str = ""
+
+    @property
+    def entry(self) -> str | None:
+        """The step a turn is at before any stepped call: the entry step, or a resumed turn's `at`."""
+        if self.start:
+            return self.at
+        return self.workflow.graph.entry_step if self.workflow else None
 
     def step_for(self, tool: str, reached: str | None) -> str | None:
         """Return the step a call to `tool` serves, given `reached`, the step of the turn's most recent stepped call.
@@ -39,11 +56,17 @@ class ExecutionPlan:
         Of the steps listing `tool`, the first at or after `reached`; else the last before it; with nothing
         reached, the first. So a tool listed by the current step and an earlier one stays in the current step
         rather than jumping back, repeated calls stay where they are, and after a loop back to an earlier step
-        the turn's calls resolve from there. None when no step lists `tool`.
+        the turn's calls resolve from there. None when no step lists `tool`. A resumed turn with nothing reached
+        takes the first of its `start` steps that lists `tool`, else resolves from its first `start` step.
         """
         listing = [i for i, (_, tools) in enumerate(self.steps) if tool in tools]
         if not listing:
             return None
+        if reached is None and self.start:
+            first = next((i for i in listing if self.steps[i][0] in self.start), None)
+            if first is not None:
+                return self.steps[first][0]
+            reached = self.start[0]
         at = next((i for i, (key, _) in enumerate(self.steps) if key == reached), 0)
         i = next((i for i in listing if i >= at), listing[-1])
         return self.steps[i][0]

@@ -98,7 +98,7 @@ async def run_plan[DepsT: EngineDeps](
         name=profile.name,
         deps_type=type(deps),
         output_type=[ToolOutput(final_actions[n], name=n) for n in plan.terminal],
-        instructions=plan.workflow.prompt,
+        instructions="\n\n".join(p for p in (plan.workflow.prompt, plan.context) if p),
         toolsets=[profile.registry.toolset()],
         retries={"output": OUTPUT_RETRIES},
         # Once a final action passes, nothing else the model asked for in that response runs.
@@ -141,7 +141,7 @@ async def run_plan[DepsT: EngineDeps](
                     if not Agent.is_model_request_node(node):
                         node = await run.next(node)
                         continue
-                    step = step_reached(deps) or plan.workflow.graph.entry_step
+                    step = step_reached(deps) or plan.entry
                     with clock.model_call(_model_name(model.model_name), step=step) as span:
                         try:
                             node = await run.next(node)

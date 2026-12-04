@@ -40,7 +40,10 @@ from .types import (
     ActivityResult,
     ClaimRequest,
     ItemError,
+    LatestActivity,
+    LatestActivityRequest,
     ReleaseRequest,
+    RequestKey,
     StoredActivity,
     ToolDefinition,
     check_external_id,
@@ -184,6 +187,32 @@ def parse_activity_claim(data: Any, path: str) -> ActivityClaim:
 def release_request(external_id: str, claim_token: str) -> tuple[str, dict[str, Any]]:
     """The path and JSON body for `POST /activities/{externalId}/release`, checking the arguments."""
     return f"{activity_path(external_id)}/release", ReleaseRequest(claim_token=claim_token).to_api()
+
+
+LATEST_ACTIVITY_PATH = "/activities/latest"
+
+
+def latest_activity_body(
+    request: RequestInput, mode: ActivityMode | ActivityModeName | None, exclude_external_id: str | None
+) -> dict[str, Any]:
+    """The JSON body for `POST /activities/latest`, checking the arguments: the request's source and id only."""
+    key = request if isinstance(request, ActivityRequest) else ActivityRequest.model_validate(request)
+    fields: dict[str, Any] = {"request": RequestKey(source=key.source, id=key.id)}
+    if mode is not None:
+        fields["mode"] = mode
+    if exclude_external_id is not None:
+        fields["exclude_external_id"] = check_external_id(exclude_external_id)
+    return LatestActivityRequest(**fields).to_api()
+
+
+def parse_latest_activity(data: Any) -> LatestActivity | None:
+    """Parse a `POST /activities/latest` body: its `activity`, given the response's `requestId`, or None."""
+    if isinstance(data, dict) and "activity" in data:
+        if data["activity"] is None:
+            return None
+        if isinstance(data["activity"], dict):
+            data = {**data["activity"], "requestId": data.get("requestId")}
+    return parse_body(LatestActivity, data, "POST", LATEST_ACTIVITY_PATH)
 
 
 def _is_local(host: str | None) -> bool:
