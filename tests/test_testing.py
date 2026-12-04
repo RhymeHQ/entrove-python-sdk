@@ -507,7 +507,8 @@ def test_fakes_work_as_context_managers_like_the_clients():
 def test_fake_latest_activity_serves_the_newest_turn_on_the_request_like_the_api():
     fake = FakeEntrove()
     ticket = {"source": "zendesk", "id": "1"}
-    # Each turn claims with its request, then posts its end; a later post keeps the first step unless it completes one.
+    # Each turn claims with its request, then posts its end; a later post keeps the first step unless it completes one
+    # or says why it stopped.
     turns = [
         ("zd:1:a", "live", 1, {"key": "ask", "completed": True, "stopReason": "awaiting_reply"}, ticket),
         ("zd:1:b", "shadow", 2, {"key": "ask", "completed": True, "stopReason": "awaiting_reply"}, ticket),
@@ -531,6 +532,7 @@ def test_fake_latest_activity_serves_the_newest_turn_on_the_request_like_the_api
             }
         )
     fake.post_activity({"externalId": "zd:1:c", "status": "done", "step": {"key": "other"}, "runId": "zd:1:x"})
+    fake.post_activity({"externalId": "zd:2:a", "status": "done", "step": {"key": "ask", "stopReason": "error"}})
     # A newer turn the agent chose not to act on doesn't hide the paused run.
     later = datetime(2026, 12, 4, 11, tzinfo=UTC)
     fake.claim_activity("zd:1:d", lease_seconds=60, occurred_at=later, claim_token="t", request=ticket)
@@ -544,6 +546,8 @@ def test_fake_latest_activity_serves_the_newest_turn_on_the_request_like_the_api
     assert shadow is not None and (shadow.external_id, shadow.resumable) == ("zd:1:b", True)
     older = fake.latest_activity(ticket, mode="live", exclude_external_id="zd:1:c")
     assert older is not None and older.external_id == "zd:1:a"
+    other = fake.latest_activity({"source": "zendesk", "id": "2"})
+    assert other is not None and other.step is not None and (other.step.key, other.resumable) == ("ask", True)
     assert fake.latest_activity({"source": "zendesk", "id": "9"}) is None
     assert fake.latest_reads[1] == {"request": ticket, "mode": "shadow"}
     assert asyncio.run(AsyncFakeEntrove().latest_activity(ticket)) is None

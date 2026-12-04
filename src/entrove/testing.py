@@ -15,12 +15,12 @@ against the same store and `clock`:
 
 A claim that creates an activity keeps its `request`. For `latest_activity`, a post also keeps what that read returns
 (`request`, `action`, `intent`, `workflow`, `tools`, the step with the server's rule: the first key, unless a post with
-`completed` moves it, and `runId` and `resumedFrom` set once), as extra fields of the stored activity. The read takes the
-newest by `occurred_at` on the request, of the same mode when one is given, leaving out `exclude_external_id` and
-`no_action` turns; its
-`resumable` comes from `RESUMABLE_STOP_REASONS`, the fake's copy of agent-forge's list. Nothing else is modelled (a
-takeover of a `failed` activity doesn't reset the per-run fields), `search_intents` returns all of `intents`, and
-`get_workflow` returns the `workflows` entry as is (it doesn't map tools).
+`completed` or `stopReason` moves it, and `runId` and `resumedFrom` set once), as extra fields of the stored activity.
+The read takes the newest by `occurred_at` on the request, of the same mode when one is given, leaving out
+`exclude_external_id` and `no_action` turns; its `resumable` comes from `RESUMABLE_STOP_REASONS`, the fake's copy of
+agent-forge's list. Nothing else is modelled (a takeover of a `failed` activity doesn't reset the per-run fields),
+`search_intents` returns all of `intents`, and `get_workflow` returns the `workflows` entry as is (it doesn't map
+tools).
 """
 
 from __future__ import annotations
@@ -380,7 +380,7 @@ def _kept(stored: StoredActivity, item: dict[str, Any]) -> dict[str, Any]:
         if k in item and extra.get(k) is None:
             kept[k] = item[k]
     step = item.get("step")
-    if isinstance(step, dict) and (extra.get("step") is None or "completed" in step):
+    if isinstance(step, dict) and (extra.get("step") is None or "completed" in step or "stopReason" in step):
         kept["step"] = step
     return kept
 
