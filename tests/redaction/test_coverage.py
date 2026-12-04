@@ -1,6 +1,6 @@
-"""Generated coverage: values drawn from every shape of the example spec, as written and with masks inferred from its
-examples alone, are masked whole in many contexts; known values in their variants are too; mask inference itself; and
-how a built-in rule and a spec shape that overlap combine."""
+"""Generated coverage: values drawn from every shape of the example spec and the generic layer, as written and with
+masks inferred from its examples alone, are masked whole in many contexts; known values in their variants are too; mask
+inference itself; and how a built-in rule and a spec shape that overlap combine."""
 
 from __future__ import annotations
 
@@ -81,7 +81,8 @@ def _leaks(spec: RedactionSpec, secret: str, context: str, inserted: str) -> lis
 
 @pytest.mark.parametrize(
     ("spec", "shape"),
-    [(SPEC, s) for s in SPEC.describe()] + [(INFERRED, s) for s in INFERRED.describe() if s["inferred"]],
+    # The spec's own shapes and the generic layer's (`_defaults`), which `describe()` leaves out.
+    [(SPEC, dict(s.described)) for s in SPEC._shapes] + [(INFERRED, s) for s in INFERRED.describe() if s["inferred"]],
     ids=lambda p: p["name"] + ("-inferred" if p["inferred"] else "") if isinstance(p, dict) else "",
 )
 def test_every_shape_masks_generated_values_in_every_context(spec, shape):

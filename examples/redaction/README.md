@@ -2,7 +2,9 @@
 
 Example client redaction specs for `entrove.redaction`. Every example value in them is synthetic.
 
-- `agentic_cs.json`: a spec for the agentic CS agent (Runa gift card and payout support): order ids, shop references, payout links, gift card serials and PANs, PINs, Danish CPR and other national ids, bank details, error codes to keep, and name cues in English, Danish, German and French.
+- `agentic_cs.json`: a spec for the agentic CS agent (Runa gift card and payout support). The generic layer runs with every spec (name cues, PIN, serial, bank account and sort-code windows, checked national ids, a brand list), so the spec drops its own copies of the name cues and the PIN window and adds what is Runa's own: order ids, shop references, payout links, gift card serials and PANs, more PIN words, gift and voucher code windows, handles after a username word, error codes to keep, "runa" in `not_names`, and the brands it sells.
+  - Its copies of the other generic shapes stay on purpose: a client shape of the same name replaces the generic one and isn't narrowed the way it is. The keyword windows (`bank_account`, `sort_code`, `nl_bsn`, `dk_cpr_after_keyword`): a generic window skips a value next to a currency, and a refund line often has one ("account no 87654321 £20 refund"). The checked ids (`dk_cpr`, `se_personnummer`, `pl_pesel`, `de_steuer_id`): a generic one right after an order, case or reference word is taken for that number ("Reference: 90010110002"). `se_personnummer_long`: a generic `refuse_in_ids` shape doesn't refuse an id of digits alone, taking it for a ticket or order number, but a client's does, so `redact_activity` refuses an external id that is a bare personnummer (`198112180008`).
+  - The vocabulary lists every brand, also those on the generic brand list: keys (`intent`, workflow and step keys) are checked against the client's spec alone, so a brand missing from it ("Calvin Klein refund") would refuse the activity.
 - `agentic_cs.md`: the same spec in Markdown, the authoring form.
 
 ## Using a spec

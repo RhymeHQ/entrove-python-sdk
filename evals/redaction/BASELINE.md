@@ -1,5 +1,117 @@
 # Redaction eval: baseline
 
+## Example spec tidied over the generic layer (2026-12-04)
+
+The example spec (`examples/redaction/agentic_cs.json`) drops what the generic layer does as well: its name cues and
+its `card_pin` shape, so the generic PIN window runs with its amount filter. It keeps
+Runa's order ids, shop refs, payout links, gift serials and PANs, error codes in `keep`, "runa" in `not_names` and its
+brand vocabulary (all of it: keys such as `intent` are checked against the client's spec without the generic layer, so
+a brand only in `brands.txt` would refuse "Calvin Klein refund"). Its copies of the other generic shapes stay on
+purpose, because the generic ones are narrower: as client shapes, the keyword windows (`bank_account`, `sort_code`,
+`nl_bsn`, `dk_cpr_after_keyword`) don't skip a value next to a currency ("account no 87654321 £20 refund"), the
+checked ids (`dk_cpr`, `se_personnummer`, `pl_pesel`, `de_steuer_id`) don't skip one after an order or reference word
+("Reference: 90010110002"), and `se_personnummer_long`'s `refuse_in_ids` also refuses an id of digits alone. New client windows,
+tuned on dev only: `pin_keywords` (pin-code, code secret, Geheimzahl, numer pin, NIP, pinkoden, verification code),
+`gift_code` (gift code, voucher code, Gutscheincode, gavekortkode, code cadeau, código, cadeaucode, kod podarunkowy,
+kod; a value of capitals and digits, 8–30 long), and `username_dotted` / `username_digits` (username words but "login"
+and "handle", a noun and a verb that the built-in username rule already covers; a value with a dot or underscore, or
+letters then digits). `--n 1000 --seed 0 --known`; "old spec" is the example spec at `cb5ab04`. The Markdown form
+scores the same.
+
+| split | mode | span recall | char recall | precision | neg. survival |
+|---|---|---|---|---|---|
+| dev | no spec + known | 0.953 | 0.944 | 0.996 | 0.993 |
+| dev | old spec + known | 0.996 | 0.997 | 1.000 | 0.999 |
+| dev | **spec + known** | 0.996 | 0.997 | 1.000 | 0.999 |
+| test | no spec + known | 0.925 | 0.922 | 0.998 | 0.998 |
+| test | old spec + known | 0.965 | 0.983 | 0.998 | 0.995 |
+| test | **spec + known** | 0.973 | 0.986 | 0.998 | 1.000 |
+
+What the spec adds over the generic layer on test (no spec + known → spec + known): `order_id` 0.73 → 1.00 and
+`shop_ref` 0.00 → 0.77 (Runa's formats), `card` 0.88 → 1.00 and `card_serial` 0.86 → 1.00 (closed-loop gift PANs
+and bare serials), `pin` 0.75 → 0.88 and `gift_code` 0.89 → 0.92 (the new windows), and brand survival 0.98 → 1.00
+(its vocabulary). On dev it adds the same formats, brand survival 0.94 → 1.00 and capitalised-word survival 0.987 →
+1.000 (mostly "Runa", via `not_names`). Against the old spec, test `pin` 0.735 → 0.879, `gift_code` 0.888 → 0.923
+and `amount` survival 0.885 → 1.000 (the generic PIN window's amount filter is no longer replaced by name), with
+precision unchanged; dev is unchanged but for `pin` 0.994 → 1.000. Every other kind and negative is the same with the old
+and the new spec.
+
+Still missed: `username` on test (0.00: "i log in as …" has no username word, and the new windows weren't tuned to
+it), gift codes in lowercase letters only (indistinguishable from a word), and one dev code whose last group is taken
+for an `[address]` postcode, leaving the rest. A known false positive of `gift_code`: a capitalised word of eight or
+more letters, or a date, within four words of a code word ("gift code is URGENTLY needed", "kod 2026-12-04"); and
+`pin_keywords` takes an amount ("code secret pour la carte de 250 €"), since a client window has no amount filter.
+A PIN with a currency code next to it ("my pin is 4821 EUR") is left by the generic PIN window's amount filter, which
+the old spec's copy didn't have; keeping that filter is what lifts `amount` survival.
+
+Per kind (span recall) and negatives (survival):
+
+**dev**
+
+| | n | no spec + known | old spec + known | spec + known |
+|---|---|---|---|---|
+| address | 332 | 1.000 | 1.000 | 1.000 |
+| bank_account | 147 | 1.000 | 1.000 | 1.000 |
+| card | 496 | 0.897 | 1.000 | 1.000 |
+| card_serial | 217 | 1.000 | 1.000 | 1.000 |
+| dob | 407 | 1.000 | 1.000 | 1.000 |
+| email | 992 | 1.000 | 1.000 | 1.000 |
+| gift_code | 316 | 0.987 | 0.987 | 0.987 |
+| iban | 357 | 1.000 | 1.000 | 1.000 |
+| name | 3292 | 0.990 | 0.990 | 0.990 |
+| national_id | 252 | 1.000 | 1.000 | 1.000 |
+| order_id | 383 | 0.700 | 1.000 | 1.000 |
+| payout_link | 301 | 1.000 | 1.000 | 1.000 |
+| phone | 671 | 1.000 | 1.000 | 1.000 |
+| pin | 349 | 1.000 | 0.994 | 1.000 |
+| shop_ref | 216 | 0.000 | 1.000 | 1.000 |
+| sort_code | 120 | 1.000 | 1.000 | 1.000 |
+| username | 69 | 1.000 | 1.000 | 1.000 |
+| OVERALL | 8917 | 0.953 | 0.996 | 0.996 |
+| negative: amount | 479 | 1.000 | 1.000 | 1.000 |
+| negative: brand | 310 | 0.942 | 0.997 | 0.997 |
+| negative: capitalised_word | 7402 | 0.987 | 1.000 | 1.000 |
+| negative: date | 461 | 1.000 | 1.000 | 1.000 |
+| negative: error_code | 554 | 1.000 | 1.000 | 1.000 |
+| negative: kb_term | 208 | 1.000 | 1.000 | 1.000 |
+| negative: sku | 107 | 1.000 | 1.000 | 1.000 |
+| negative: ticket_id | 168 | 1.000 | 1.000 | 1.000 |
+| negative: timestamp | 152 | 0.993 | 0.993 | 0.993 |
+| negative: version | 81 | 1.000 | 1.000 | 1.000 |
+
+**test**
+
+| | n | no spec + known | old spec + known | spec + known |
+|---|---|---|---|---|
+| address | 337 | 0.991 | 0.991 | 0.991 |
+| bank_account | 100 | 1.000 | 1.000 | 1.000 |
+| card | 461 | 0.883 | 1.000 | 1.000 |
+| card_serial | 173 | 0.856 | 1.000 | 1.000 |
+| dob | 448 | 0.998 | 0.998 | 0.998 |
+| email | 1069 | 1.000 | 1.000 | 1.000 |
+| gift_code | 169 | 0.888 | 0.888 | 0.923 |
+| iban | 402 | 1.000 | 1.000 | 1.000 |
+| name | 4906 | 0.977 | 0.977 | 0.977 |
+| national_id | 354 | 1.000 | 1.000 | 1.000 |
+| order_id | 777 | 0.732 | 1.000 | 1.000 |
+| payout_link | 260 | 1.000 | 1.000 | 1.000 |
+| phone | 502 | 1.000 | 1.000 | 1.000 |
+| pin | 593 | 0.754 | 0.735 | 0.879 |
+| shop_ref | 208 | 0.000 | 0.774 | 0.774 |
+| sort_code | 81 | 1.000 | 1.000 | 1.000 |
+| username | 40 | 0.000 | 0.000 | 0.000 |
+| OVERALL | 10880 | 0.925 | 0.965 | 0.973 |
+| negative: amount | 235 | 1.000 | 0.885 | 1.000 |
+| negative: brand | 477 | 0.979 | 1.000 | 1.000 |
+| negative: capitalised_word | 2774 | 0.990 | 0.990 | 0.990 |
+| negative: date | 616 | 1.000 | 1.000 | 1.000 |
+| negative: error_code | 729 | 1.000 | 1.000 | 1.000 |
+| negative: kb_term | 394 | 1.000 | 1.000 | 1.000 |
+| negative: sku | 95 | 1.000 | 1.000 | 1.000 |
+| negative: ticket_id | 458 | 1.000 | 0.998 | 0.998 |
+| negative: timestamp | 2255 | 1.000 | 1.000 | 1.000 |
+| negative: version | 68 | 1.000 | 1.000 | 1.000 |
+
 ## Generic layer on by default (2026-12-04)
 
 `redact_text` now runs the generic layer with no spec (`_defaults`: name cues and the name passes, every region's
