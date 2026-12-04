@@ -10,12 +10,13 @@ match is masked at its span in the text as given, so text outside a mask is retu
 set aside before any rule runs, so nothing inside one is ever masked, unless it is part of an email address.
 Every pattern does bounded work per position, so redaction time grows linearly with the text.
 
+`redact_text` always runs with a spec: without one, `_spec.default_spec()`, the generic layer of `_defaults`.
 A `RedactionSpec` adds the client's own shapes, keyword windows and name cues after the built-in rules; shapes with a
 validator run before them instead, outside emails and URLs, so their kind wins. The values its `keep` entries match are
 set aside with the UUIDs. `known` values are masked after the built-in rules too. Where a spec shape's match overlaps
 another pass's, both are masked as one placeholder over their union, and what a shape matched in the text as given but
-no pass masked is masked last; see `_union`. With a spec, each name found (and each name in an email address) is then
-masked wherever else it appears; see `_names`. With neither, redaction is exactly as without them.
+no pass masked is masked last; see `_Claims`. With a spec, each name found (and each name in an email address) is then
+masked wherever else it appears; see `_names`.
 """
 
 import os

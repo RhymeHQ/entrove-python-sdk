@@ -200,7 +200,9 @@ def find_addresses(text: str) -> list[tuple[int, int]]:
         start, end, _, posted = _extend(text, *m.span())
         if posted and not _MONTH_DAY.search(text, m.start(), m.end()) and not _NOT_HOUSE_AFTER.match(text, m.end()):
             spans.append((start, end))
-    for (_, cue_end), residence in cued:
+    for (cue_start, cue_end), residence in cued:
+        if text[cue_start : cue_start + 6].casefold() == "street" and not re.search(r"[:=]", text[cue_start:cue_end]):
+            continue  # "street" names one only as a label: "Street: Bøgevej 12", not "Street Fighter 2"
         at = cue_end
         if unit := _UNIT_START.match(text, at):
             at = unit.end()

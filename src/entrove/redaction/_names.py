@@ -5,7 +5,8 @@ Everything here is rules and small word lists in `data/names`: a list of given n
 written capitalised but aren't names (function words, greetings, labels, everyday support nouns, in the languages the
 SDK sees), and names that are also everyday words ("Grace", "Will", "Brown"). A given name counts on its own; one that
 is also a word counts only with a surname after it. A spec's `vocabulary` (brands, products, help-centre terms) and
-`not_names` are never taken as a name. These passes run only with a spec.
+`not_names` are never taken as a name, nor are the well-known brands of `data/names/brands.txt` or a brand field. These passes run in the
+generic layer, spec or none.
 """
 
 from __future__ import annotations
@@ -143,11 +144,12 @@ class NameRules:
         return [("name", self.protect(f)) for f in finds if f is not None]
 
     def protect(self, find: Find) -> Find:
-        """`find`, without what touches a placeholder or lies within a vocabulary phrase: "Ted Baker" alone is a
-        brand, but "Zara Ahmed" and "Maria Costa" are names that hold one."""
+        """`find`, without what touches a placeholder, fills a brand field ("Brand: John Lewis") or lies within a
+        vocabulary phrase: "Ted Baker" alone is a brand, but "Zara Ahmed" and "Maria
+        Costa" are names that hold one."""
 
         def protected(text: str) -> list[_Span]:
-            found = outside_placeholders(text, find(text))
+            found = [s for s in outside_placeholders(text, find(text)) if not _brand(text, *s)]
             if not found or not (vocabulary := self._vocabulary_spans(text)):
                 return found
             starts = [s for s, _ in vocabulary]
@@ -337,6 +339,22 @@ class NameRules:
         words = [w[0] for w in _WORD.finditer(name)]
         kept = [w for w in words if len(w) > 1 and _bare(w) not in self.stop and w.casefold() not in _PARTICLES]
         return _folded(" ".join(kept))
+
+
+# A field that holds a brand: "Brand: Ted Baker", "merchant=John Lewis".
+_BRAND_KEY = re.compile(r"(?<![^\W_])(?i:brand|merchant|retailer|marke|marque|marca|merk|marka)[ \t]*[:=][ \t]*$")
+
+
+def _brand(text: str, start: int, end: int) -> bool:
+    """Whether text[start:end] fills a brand field. Brands elsewhere are known only from a vocabulary (`brands`)."""
+    return bool(_BRAND_KEY.search(text, max(0, start - 40), start))
+
+
+@cache
+def brands() -> tuple[str, ...]:
+    """The generic layer's vocabulary: well-known brands written like a name ("Ted Baker", "Tim Hortons")."""
+    text = files(__package__).joinpath("data", "names", "brands.txt").read_text(encoding="utf-8")
+    return tuple(line.strip() for line in text.splitlines() if line.strip() and not line.startswith("#"))
 
 
 def _local_parts(local: str) -> list[str]:

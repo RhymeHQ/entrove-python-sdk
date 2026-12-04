@@ -6,10 +6,12 @@ on the same normalised text, so they get the same span mapping, UUID protection 
 and the index of an example, never the example itself.
 
 JSON: `{"version": 1, "shapes": [...], "keep": [...], "name_cues": [...], "not_names": [...], "vocabulary": [...],
-"regions": [...], "leftover_ids": false}`; `regions` turns on `_structured`'s detectors. A shape is either a format mask
-(`{"name", "kind", "mask", "examples", ...}`) or a keyword window (`{"name", "kind", "after", "within_words",
-"value", "examples", ...}`), or examples alone, from which `_infer` infers a mask (and a validator, if none is
-given); see `_mask` for the mask language and `RedactionSpec.describe` to review an inferred mask. `vocabulary` lists the client's brands, products and
+"regions": [...], "leftover_ids": false}`; `regions` names which of `_structured`'s detectors and `_defaults`' regional
+shapes run (all, if left out). Every spec includes `_defaults`, the generic layer, after its own shapes and cues.
+A shape is either a format mask (`{"name", "kind", "mask", "examples", ...}`) or a keyword window (`{"name", "kind",
+"after", "within_words", "value", "examples", ...}`), or examples alone, from which `_infer` infers a mask (and a
+validator, if none is given); see `_mask` for the mask language and `RedactionSpec.describe` to review an inferred
+mask. `vocabulary` lists the client's brands, products and
 help-centre terms, never taken for a name; see `_names`. Markdown: optional prose, then an optional ```json
 block with every top-level key but `shapes` before the first `## ` heading, then one `## <shape name>` section per
 shape holding one ```json block.
@@ -17,21 +19,25 @@ shape holding one ```json block.
 
 from __future__ import annotations
 
+import dataclasses
 import json
 import os
 import re
 from bisect import bisect_left
 from collections.abc import Callable
 from dataclasses import dataclass
+from functools import cache
 from pathlib import Path
 from typing import Any
 
+from . import _defaults as defaults
 from ._heuristics import _PLACEHOLDER as PLACEHOLDER
 from ._heuristics import _SENTENCE_END, _words, outside_placeholders
+from ._ids import not_after_ticket_words, not_dates_or_amounts
 from ._infer import InferError, infer
 from ._known import fold
 from ._mask import VALIDATORS, MaskError, compile_mask
-from ._names import NameRules, given_names, stop_words
+from ._names import NameRules, brands, given_names, stop_words
 from ._phones import PLANS
 
 type _Span = tuple[int, int]
@@ -251,6 +257,7 @@ class _Shape:
     refuse_in_ids: bool
     validated: bool  # runs before the built-in rules, so its kind wins: a dashed CPR is [id], not [phone]
     described: dict[str, Any]  # its format, for `RedactionSpec.describe`
+    default: bool = False  # from `_defaults`, so not self-tested against the client's spec
 
 
 def _fail(where: str, problem: str) -> RedactionSpecError:
@@ -337,7 +344,9 @@ def _shape(index: int, data: Any, kinds: frozenset[str]) -> _Shape:
         raise _fail(where, f"within_words is a whole number from 1 to {_MAX_WINDOW}")
     _, value = _compile(where, data["value"], ignore_case=ignore_case, value=True)
     # Not a placeholder such as "[code]", but a keyword in brackets ("[PIN 4821]") is one.
-    keyword = re.compile(rf"(?<!\w)(?i:{'|'.join(_cue_regex(c) for c in cues)})(?![\w\]])")
+    # Longest first, so "serial number" is one keyword, not "serial" and a word of the window.
+    alternation = "|".join(_cue_regex(c) for c in sorted(cues, key=lambda c: (-len(c), c)))
+    keyword = re.compile(rf"(?<!\w)(?i:{alternation})(?![\w\]])")
 
     def find_window(text: str) -> list[_Span]:
         return _window(text, keyword, value, within, check)
@@ -403,6 +412,7 @@ class RedactionSpec:
         # Turn on `_structured`'s detectors: phone plans, addresses and the rest; see there.
         self.regions = regions
         self.leftover_ids = leftover_ids
+        self.own = self  # without `_defaults`; see `from_dict`
 
     def __repr__(self) -> str:
         return f"RedactionSpec(shapes={[s.name for s in self._shapes]})"
@@ -415,7 +425,7 @@ class RedactionSpec:
         """Each shape's name, kind, format (its mask, or its keyword window) and validator, and whether the mask was
         inferred from its examples: to review an inferred mask, and pin it by writing it into the spec. Never holds
         an example."""
-        return [dict(s.described) for s in self._shapes]
+        return [dict(s.described) for s in self._shapes if not s.default]  # the client's own, not `_defaults`'
 
     @classmethod
     def load(cls, path: str | os.PathLike[str]) -> RedactionSpec:
@@ -473,25 +483,42 @@ class RedactionSpec:
         if any(len(v) > 100 or sum(c.isalnum() for c in v) < 2 for v in vocabulary):
             raise RedactionSpecError("vocabulary entries are at most 100 characters, each with two letters or digits")
         folded = frozenset(n.casefold() for n in not_names)
-        names = NameRules(folded, vocabulary, _NOT_NEIGHBOURS)
-        regions = _strings("regions", "regions", data.get("regions"), required=False)
+        names = NameRules(folded, (*vocabulary, *brands()), _NOT_NEIGHBOURS)
+        # No `regions` means every region; a spec narrows them by naming some.
+        regions = tuple(PLANS)
+        if data.get("regions") is not None:
+            regions = _strings("regions", "regions", data["regions"], required=False)
         if unknown := set(regions) - set(PLANS):
             raise RedactionSpecError(f"{len(unknown)} unknown regions; use ISO codes from {sorted(PLANS)}")
         leftover_ids = _flag("spec", data, "leftover_ids")
         if leftover_ids and not regions:
             raise RedactionSpecError("leftover_ids needs regions")
+        # The client's own spec alone, as base ran it: for activity keys, which the generic name cues would refuse.
+        own = cls(
+            list(shapes),
+            keep,
+            _name_cues(list(cues), folded),
+            folded,
+            NameRules(folded, vocabulary, _NOT_NEIGHBOURS),
+            regions,
+            leftover_ids,
+        )
+        shapes += _default_shapes(regions, {s.name for s in shapes})
+        cues += tuple(c for c in defaults.NAME_CUES if c not in cues)
         spec = cls(shapes, keep, _name_cues(list(cues), folded), folded, names, regions, leftover_ids)
+        spec.own = own
         spec._self_test()
         return spec
 
-    def _self_test(self) -> None:
-        """Every example is masked, and every `not` and keep example is sent as written."""
+    def _self_test(self, defaults: bool = False) -> None:
+        """Every example is masked, and every `not` and keep example is sent as written; `defaults`, `_defaults`'
+        shapes' too."""
         from ._pii import _redact, _Working
 
         def redacted(text: str) -> str:
             return _redact(text, heuristics=True, spec=self, known=[]).text
 
-        for shape in self._shapes:
+        for shape in (s for s in self._shapes if defaults or not s.default):
             where = f"shape {shape.name!r}" + (" (inferred mask)" if shape.described["inferred"] else "")
             for i, example in enumerate(shape.examples, 1):
                 result = redacted(example)
@@ -551,8 +578,30 @@ class RedactionSpec:
         return chosen
 
     def refused_in_ids(self, text: str) -> bool:
-        """Whether a shape marked `refuse_in_ids` is found in `text`, normalised as `_pii` does."""
-        return any(s.refuse_in_ids and s.find(text) for s in self._shapes)
+        """Whether a shape marked `refuse_in_ids` is found in `text`, normalised as `_pii` does. A `_defaults` shape's
+        match of digits alone doesn't count: like the built-in rules, it is taken for a numeric ticket or order id."""
+        return any(
+            s.refuse_in_ids and any(not (s.default and text[a:b].isdigit()) for a, b in s.find(text))
+            for s in self._shapes
+        )
+
+
+def _default_shapes(regions: tuple[str, ...], taken: set[str]) -> list[_Shape]:
+    """`_defaults`' shapes for `regions`, but none whose name a spec's own shape takes."""
+    from ._pii import KINDS
+
+    shapes = [_shape(i, data, KINDS) for i, (_, data) in enumerate(defaults.SHAPES)]
+    return [
+        # A keyword window's value with a currency next to it is an amount ("PIN for the €250 card"); a checked
+        # number right after an order or ticket word is that order's ("order 90010110002").
+        dataclasses.replace(
+            shape,
+            default=True,
+            find=not_dates_or_amounts(shape.find) if "after" in shape.described else not_after_ticket_words(shape.find),
+        )
+        for shape, (only, data) in zip(shapes, defaults.SHAPES, strict=True)
+        if data["name"] not in taken and (only is None or set(only) & set(regions))
+    ]
 
 
 def _from_markdown(text: str) -> dict[str, Any]:
@@ -607,9 +656,19 @@ def _from_markdown(text: str) -> dict[str, Any]:
 _LOADED: dict[tuple[str, int, int], RedactionSpec] = {}
 
 
-def resolve(spec: RedactionSpec | str | os.PathLike[str] | None) -> RedactionSpec | None:
-    """`spec` itself, or the spec at that path, loaded once for each version of the file."""
-    if spec is None or isinstance(spec, RedactionSpec):
+@cache
+def default_spec() -> RedactionSpec:
+    """The generic layer alone: `_defaults` for every region, as `redact_text` runs without a spec."""
+    spec = RedactionSpec.from_dict({"version": 1})
+    spec._self_test(defaults=True)
+    return spec
+
+
+def resolve(spec: RedactionSpec | str | os.PathLike[str] | None) -> RedactionSpec:
+    """`spec` itself, the spec at that path (loaded once for each version of the file), or without one the default."""
+    if spec is None:
+        return default_spec()
+    if isinstance(spec, RedactionSpec):
         return spec
     if not isinstance(spec, str | os.PathLike):
         raise TypeError("spec is a RedactionSpec or the path of a spec file")

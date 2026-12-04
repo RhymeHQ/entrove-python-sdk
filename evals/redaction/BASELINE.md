@@ -1,5 +1,148 @@
 # Redaction eval: baseline
 
+## Generic layer on by default (2026-12-04)
+
+`redact_text` now runs the generic layer with no spec (`_defaults`: name cues and the name passes, every region's
+phone and address detectors, checksummed national ids, PIN, serial, bank account and sort-code windows). The headline
+is **no spec, with known fields**: what every client gets. **With the example spec** shows what a client's spec adds
+on top (Runa's order ids and shop refs, closed-loop gift PANs, its brands and its own name in `not_names`, its error
+codes in `keep`). `--n 1000 --seed 0`, branch `research/pii-generic` rebased on `b21339d` (the examples' overlap merge); "before"
+is `317bc43`. Tuned on dev only.
+
+| split | mode | span recall before → after | char recall after | precision after | neg. survival before → after |
+|---|---|---|---|---|---|
+| dev | **no spec, `--known`** | 0.696 → **0.953** | 0.944 | 0.996 | 0.970 → **0.993** |
+| dev | `--spec --known` | 0.989 → 0.996 | 0.997 | 1.000 | 0.999 → 0.999 |
+| dev | no spec | 0.406 → 0.922 | 0.891 | 0.996 | 0.970 → 0.993 |
+| test | **no spec, `--known`** | 0.683 → **0.925** | 0.922 | 0.998 | 0.975 → **0.998** |
+| test | `--spec --known` | 0.960 → 0.965 | 0.983 | 0.998 | 0.995 → 0.995 |
+| test | no spec | 0.305 → 0.868 | 0.819 | 0.997 | 0.975 → 0.998 |
+
+What the spec still adds on test (no spec + known → spec + known): `order_id` 0.73 → 1.00 and `shop_ref` 0.00 →
+0.77 (Runa's own formats), `card` 0.88 → 1.00 and `card_serial` 0.86 → 1.00 (closed-loop gift PANs and bare serials,
+no Luhn), brands 0.98 → 1.00 survival (dev 0.94 → 1.00; its vocabulary), and "Runa" as a capitalised word (`not_names`). Everything
+else is the same with or without it.
+
+What the generic layer gained beyond the spec's old generic shapes, all rules safe for any client:
+
+- PIN keywords `pincode`, `pin number`, `pinnummer`, `cvv2`, `cvc2`, `kod pin`, `código pin`; a PIN, account or
+  sort-code window skips a value next to a currency (test `amount` survival is 1.000 without the spec, 0.885 with the
+  spec's own `card_pin`, which has no such filter).
+- A card serial window: 16–30 digits after "serial" / "serienummer" / "Seriennummer" / "numéro de série" / ...
+- Code words `kode`/`koden`/`kod`/`kodu` in the code window, a quoted value after a code word (`koden «KBQGHLCDD»`),
+  and "kod pocztowy" isn't a code.
+- A default vocabulary, `data/names/brands.txt`: about 60 well-known brands written like a name ("Tim Hortons",
+  "Calvin Klein", "Marks & Spencer") that are rarely a customer's own name; "John Lewis", "Ted Baker" and "Paul Smith"
+  are left to a client's vocabulary, since an unmasked person costs more than a masked brand. Several of the eval's
+  brands are on it, so brand survival (dev 0.942, test 0.979) partly reflects that overlap. A rule that took any name
+  next to a gift-card word for a brand was tried and dropped: it unmasked people ("the Jane Doe gift card"). A brand
+  key ("Brand: John Lewis") also keeps its value.
+- A checksummed national id right after an order or ticket word is that order's number ("order 90010110002").
+- An upper-snake status (`PAYOUT_ALREADY_REDEEMED`) isn't a bank word unless the number follows it, so "reissued
+  under 80898209" survives; `account_number=` and `PAYOUT_ACCOUNT` still are.
+- A keyword window tries its longest keyword first ("serial number", "pin number").
+
+Not chased, by the person's call (client keywords and formats belong in the spec): `username` on test stays 0.00 (its
+one test line is "i log in as {username}", a lowercase handle with no username key); `pin` on test 0.75; `gift_code`
+0.89. Known false positives of the generic layer: brands named after people that aren't on the list (test brand
+survival 0.979, dev 0.942), a client's own name after a greeting ("Dear Runa team", 1.3% of dev capitalised words), words
+after a greeting or sign-off cue ("Thanks Zendesk", "cc: Finance"), and invalid SSNs after "SSN" read as
+phones in IT, ES, LU or PL formats. With the example spec, its `card_pin` shape replaces the generic one by name
+and lacks the amount filter (test `amount` 0.885); dropping the spec's copies of generic shapes would fix that.
+
+Per kind (span recall), name form and source, and negatives (survival):
+
+**dev**
+
+| | n | no spec + known: before → after | spec + known: before → after |
+|---|---|---|---|
+| address | 332 | 0.169 → 1.000 | 1.000 → 1.000 |
+| bank_account | 147 | 0.599 → 1.000 | 1.000 → 1.000 |
+| card | 496 | 0.702 → 0.897 | 1.000 → 1.000 |
+| card_serial | 217 | 0.000 → 1.000 | 1.000 → 1.000 |
+| dob | 407 | 0.796 → 1.000 | 1.000 → 1.000 |
+| email | 992 | 1.000 → 1.000 | 1.000 → 1.000 |
+| gift_code | 316 | 0.883 → 0.987 | 0.883 → 0.987 |
+| iban | 357 | 1.000 → 1.000 | 1.000 → 1.000 |
+| name | 3292 | 0.703 → 0.990 | 0.990 → 0.990 |
+| national_id | 252 | 0.532 → 1.000 | 1.000 → 1.000 |
+| order_id | 383 | 0.700 → 0.700 | 1.000 → 1.000 |
+| payout_link | 301 | 0.791 → 1.000 | 1.000 → 1.000 |
+| phone | 671 | 0.727 → 1.000 | 1.000 → 1.000 |
+| pin | 349 | 0.673 → 1.000 | 0.923 → 0.994 |
+| shop_ref | 216 | 0.000 → 0.000 | 1.000 → 1.000 |
+| sort_code | 120 | 0.683 → 1.000 | 1.000 → 1.000 |
+| username | 69 | 0.000 → 1.000 | 1.000 → 1.000 |
+| OVERALL | 8917 | 0.696 → 0.953 | 0.989 → 0.996 |
+| name form: greeting | 215 | 0.000 → 1.000 | 1.000 → 1.000 |
+| name form: header | 399 | 0.794 → 1.000 | 1.000 → 1.000 |
+| name form: lowercase | 202 | 0.777 → 1.000 | 1.000 → 1.000 |
+| name form: mid_sentence | 1322 | 0.663 → 0.977 | 0.977 → 0.977 |
+| name form: possessive | 276 | 0.920 → 0.996 | 0.996 → 0.996 |
+| name form: sign_off | 878 | 0.809 → 0.999 | 0.999 → 0.999 |
+| name source: agent names | 461 | 0.004 → 1.000 | 1.000 → 1.000 |
+| name source: in known fields | 2145 | 0.987 → 1.000 | 1.000 → 1.000 |
+| name source: not in known fields | 1147 | 0.173 → 0.972 | 0.972 → 0.972 |
+| name source: seen names | 2220 | 0.821 → 0.998 | 0.998 → 0.998 |
+| name source: unseen names | 611 | 0.802 → 0.954 | 0.954 → 0.954 |
+| negative: amount | 479 | 0.990 → 1.000 | 1.000 → 1.000 |
+| negative: brand | 310 | 0.997 → 0.942 | 0.997 → 0.997 |
+| negative: capitalised_word | 7402 | 1.000 → 0.987 | 1.000 → 1.000 |
+| negative: date | 461 | 0.850 → 1.000 | 1.000 → 1.000 |
+| negative: error_code | 554 | 1.000 → 1.000 | 1.000 → 1.000 |
+| negative: kb_term | 208 | 1.000 → 1.000 | 1.000 → 1.000 |
+| negative: sku | 107 | 1.000 → 1.000 | 1.000 → 1.000 |
+| negative: ticket_id | 168 | 1.000 → 1.000 | 1.000 → 1.000 |
+| negative: timestamp | 152 | 0.993 → 0.993 | 0.993 → 0.993 |
+| negative: version | 81 | 1.000 → 1.000 | 1.000 → 1.000 |
+| precision | | 0.993 → 0.996 | 1.000 → 1.000 |
+| negative survival | | 0.970 → 0.993 | 0.999 → 0.999 |
+
+**test**
+
+| | n | no spec + known: before → after | spec + known: before → after |
+|---|---|---|---|
+| address | 337 | 0.258 → 0.991 | 0.991 → 0.991 |
+| bank_account | 100 | 0.030 → 1.000 | 1.000 → 1.000 |
+| card | 461 | 0.603 → 0.883 | 1.000 → 1.000 |
+| card_serial | 173 | 0.006 → 0.856 | 1.000 → 1.000 |
+| dob | 448 | 0.685 → 0.998 | 0.998 → 0.998 |
+| email | 1069 | 1.000 → 1.000 | 1.000 → 1.000 |
+| gift_code | 169 | 0.864 → 0.888 | 0.864 → 0.888 |
+| iban | 402 | 1.000 → 1.000 | 1.000 → 1.000 |
+| name | 4906 | 0.722 → 0.977 | 0.977 → 0.977 |
+| national_id | 354 | 0.548 → 1.000 | 1.000 → 1.000 |
+| order_id | 777 | 0.732 → 0.732 | 1.000 → 1.000 |
+| payout_link | 260 | 0.827 → 1.000 | 1.000 → 1.000 |
+| phone | 502 | 0.715 → 1.000 | 1.000 → 1.000 |
+| pin | 593 | 0.440 → 0.754 | 0.656 → 0.735 |
+| shop_ref | 208 | 0.000 → 0.000 | 0.774 → 0.774 |
+| sort_code | 81 | 0.000 → 1.000 | 1.000 → 1.000 |
+| username | 40 | 0.000 → 0.000 | 0.000 → 0.000 |
+| OVERALL | 10880 | 0.683 → 0.925 | 0.960 → 0.965 |
+| name form: chat | 973 | 0.405 → 0.999 | 0.999 → 0.999 |
+| name form: header | 1930 | 0.854 → 0.992 | 0.992 → 0.992 |
+| name form: lowercase | 874 | 0.778 → 0.911 | 0.911 → 0.911 |
+| name form: mid_sentence | 1026 | 0.713 → 0.982 | 0.982 → 0.982 |
+| name form: possessive | 103 | 0.883 → 0.990 | 0.990 → 0.990 |
+| name source: agent names | 651 | 0.002 → 0.994 | 0.994 → 0.994 |
+| name source: in known fields | 3364 | 0.980 → 0.993 | 0.993 → 0.993 |
+| name source: not in known fields | 1542 | 0.162 → 0.940 | 0.940 → 0.940 |
+| name source: seen names | 3450 | 0.827 → 0.975 | 0.975 → 0.975 |
+| name source: unseen names | 805 | 0.858 → 0.968 | 0.968 → 0.968 |
+| negative: amount | 235 | 0.975 → 1.000 | 0.885 → 0.885 |
+| negative: brand | 477 | 1.000 → 0.979 | 1.000 → 1.000 |
+| negative: capitalised_word | 2774 | 0.993 → 0.990 | 0.990 → 0.990 |
+| negative: date | 616 | 1.000 → 1.000 | 1.000 → 1.000 |
+| negative: error_code | 729 | 1.000 → 1.000 | 1.000 → 1.000 |
+| negative: kb_term | 394 | 1.000 → 1.000 | 1.000 → 1.000 |
+| negative: sku | 95 | 1.000 → 1.000 | 1.000 → 1.000 |
+| negative: ticket_id | 458 | 0.998 → 1.000 | 0.998 → 0.998 |
+| negative: timestamp | 2255 | 0.944 → 1.000 | 1.000 → 1.000 |
+| negative: version | 68 | 1.000 → 1.000 | 1.000 → 1.000 |
+| precision | | 0.995 → 0.998 | 0.998 → 0.998 |
+| negative survival | | 0.975 → 0.998 | 0.995 → 0.995 |
+
 ## Data v2: unseen names and fresh test wording (2026-12-04)
 
 The generator changed so the eval measures generalisation, not memorisation:

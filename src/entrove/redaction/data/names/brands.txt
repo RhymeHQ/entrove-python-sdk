@@ -1,0 +1,64 @@
+# Well-known brands and shops written like a person's name, never taken for one: the generic layer's vocabulary.
+# One per line; a client's spec adds its own in `vocabulary`. Only brands a name rule would take ("Tim Hortons") and
+# that are rarely a customer's own name: "John Lewis", "Ted Baker" and "Paul Smith" are left to a client's vocabulary,
+# since leaving a real person's name unmasked costs more than masking a brand.
+Abercrombie & Fitch
+Albert Heijn
+Ann Summers
+Arby's
+Bang & Olufsen
+Barnes & Noble
+Ben & Jerry's
+Best Buy
+Calvin Klein
+Carolina Herrera
+Charlotte Tilbury
+Christian Dior
+Christian Louboutin
+Dolce & Gabbana
+Domino's
+Dr. Martens
+Elizabeth Arden
+Estée Lauder
+Fortnum & Mason
+Georg Jensen
+Giorgio Armani
+Emporio Armani
+Hugo Boss
+Jack & Jones
+Jack Daniel's
+Jean Paul Gaultier
+Jimmy Choo
+Johnnie Walker
+Karl Lagerfeld
+Kohl's
+Lands' End
+Levi's
+Louis Vuitton
+Lowe's
+Macy's
+Marc Jacobs
+Marc O'Polo
+Marks & Spencer
+Massimo Dutti
+Max Factor
+McDonald's
+Nando's
+Nina Ricci
+Oscar de la Renta
+Pandora
+Papa John's
+Pierre Cardin
+Ralph Lauren
+Sainsbury's
+Stella McCartney
+Søstrene Grene
+Tim Hortons
+Tommy Bahama
+Tommy Hilfiger
+Trader Joe's
+Victoria's Secret
+Vivienne Westwood
+Wendy's
+Yves Rocher
+Yves Saint Laurent

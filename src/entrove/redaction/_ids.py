@@ -126,6 +126,24 @@ _BANK_NUMBER = re.compile(
 _BANK_ROOM = 40  # characters before a number, on its line, where a bank word counts
 
 
+# An upper-snake constant ("PAYOUT_ALREADY_REDEEMED") is a status, not a field name, unless the number follows it.
+_CONSTANT = re.compile(r"[A-Z0-9]+(?:_[A-Z0-9]+)+")
+_RIGHT_AFTER = re.compile(r"[ \t]*[:=#]?[ \t]*$")
+
+
+def _bank_word(text: str, word: re.Match[str], number: int) -> bool:
+    """Whether `word` counts for the number at `number`: a snake_case key does ("account_number=", "PAYOUT_ACCOUNT:"),
+    a constant only right before it."""
+    start, end = word.start(), word.end()
+    while start > 0 and (text[start - 1].isalnum() or text[start - 1] == "_"):
+        start -= 1
+    while end < len(text) and (text[end].isalnum() or text[end] == "_"):
+        end += 1
+    if not _CONSTANT.fullmatch(text, start, end):
+        return True
+    return _RIGHT_AFTER.match(text[end:number]) is not None
+
+
 def bank_numbers(text: str) -> list[Span]:
     """Sort codes ("12-34-56", "123456") and account numbers of 6–12 digits shortly after a bank word on their line,
     except a ticket number ("refund for ticket 12345678") and an amount."""
@@ -133,7 +151,7 @@ def bank_numbers(text: str) -> list[Span]:
     for m in _BANK_NUMBER.finditer(text):
         line_start = max(text.rfind("\n", max(0, m.start() - _BANK_ROOM), m.start()) + 1, m.start() - _BANK_ROOM)
         if (
-            _BANK_WORD.search(text, line_start, m.start())
+            any(_bank_word(text, w, m.start()) for w in _BANK_WORD.finditer(text, line_start, m.start()))
             and not amount(text, *m.span())
             and not after_ticket_word(text, m)
         ):
@@ -279,6 +297,12 @@ _TICKET_WORDS = re.compile(
 def after_ticket_word(text: str, m: re.Match[str]) -> bool:
     """Whether a ticket, case or build word comes right before `m`."""
     return _TICKET_WORDS.search(text, max(0, m.start() - 24), m.start()) is not None
+
+
+def not_after_ticket_words(find: Find) -> Find:
+    """`find`, without the spans right after a ticket, order or case word: "order 90010110002" is an order number,
+    though it passes a PESEL check."""
+    return lambda text: [(s, e) for s, e in find(text) if not _TICKET_WORDS.search(text, max(0, s - 24), s)]
 
 
 def leftover_numbers(text: str) -> list[Span]:
