@@ -150,14 +150,14 @@ def test_bad_known_values_raise_without_the_values(known, error):
 TICKET = """Dear Mr van Dijk,
 Order E-01KY4F1WQNJ1WAAZMJFSS56NJ6 (fakeshop:123456) failed with RE4012 / CARD_DECLINED.
 Card 6036123456789012, serial 12345678901234567890, PIN for the return: 482. Link: spend.example.com/-/Xk2pQ9wLm4
-CPR 010190-1234 (not 010190-1234@example.com or 5261-081238-4637), BSN 111000002, PESEL 44051401359. Sort code 12-34-56, account number 12345678.
+CPR 010190-1234 (not 010190-1234@example.com or 5261-081238-4637), BSN 111000002, PESEL 44051401359, NL90 250524442116.45322346382. Sort code 12-34-56, account number 12345678.
 Venlig hilsen
 Runa van der Berg
 Thanks Runa, ticket 4412, 25.00 EUR, v1.2.3."""
 CLEAN = """Dear Mr [name],
 Order [id] ([id]) failed with RE4012 / CARD_DECLINED.
 Card [card], serial [code], PIN for the return: [code]. Link: [url]
-CPR [id] (not [email] or [card]), BSN [id], PESEL [id]. Sort code [code], account number [code].
+CPR [id] (not [email] or [card]), BSN [id], PESEL [id], [iban].[id]. Sort code [code], account number [code].
 Venlig hilsen
 [name]
 Thanks Runa, ticket 4412, 25.00 EUR, v1.2.3."""
@@ -172,8 +172,8 @@ def test_the_example_spec_redacts_a_synthetic_ticket():
 
     assert result.text == CLEAN
     # A shape with a validator runs before the built-in phone rule, so the dashed CPR is [id]; never inside an email
-    # or a checked card number.
-    assert result.kinds == {"name", "id", "card", "code", "url", "email"}
+    # or a checked card number; it runs again after them, for a PESEL the IBAN beside it hid from the early pass.
+    assert result.kinds == {"name", "id", "card", "code", "url", "email", "iban"}
     assert redact_text(CLEAN, spec=SPEC) == Redacted(CLEAN, frozenset())
 
 

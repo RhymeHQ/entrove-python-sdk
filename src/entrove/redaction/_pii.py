@@ -233,7 +233,8 @@ def _redact(
     # masked whole: see `_certain`.
     passes: list[_Pass] = []
     if spec is not None:
-        passes = [(kind, _outside_certain(find, known or [])) for kind, find in spec.early_passes()]
+        certain = _certain_cache(known or [])
+        passes = [(kind, lambda t, f=find: outside(t, f(t), certain(t))) for kind, find in spec.early_passes()]
     passes += [(kind, lambda t, p=pattern, s=spans: _matches(t, p, s)) for kind, pattern, spans in _RULES]
     if heuristics:
         passes += PASSES
@@ -263,8 +264,16 @@ def _certain(text: str, known: list[_Pass]) -> list[_Span]:
     return _addresses(text) + checked + [span for _, find in known for span in find(text)]
 
 
-def _outside_certain(find: Callable[[str], list[_Span]], known: list[_Pass]) -> Callable[[str], list[_Span]]:
-    return lambda t: outside(t, find(t), _certain(t, known))
+def _certain_cache(known: list[_Pass]) -> Callable[[str], list[_Span]]:
+    """`_certain`, worked out again only when an early pass has changed the text."""
+    last: list[tuple[str, list[_Span]]] = []
+
+    def certain(text: str) -> list[_Span]:
+        if not last or last[0][0] != text:
+            last[:] = [(text, _certain(text, known))]
+        return last[0][1]
+
+    return certain
 
 
 def _keep(spec: RedactionSpec, known: list[_Pass]) -> Callable[[str], list[_Span]]:

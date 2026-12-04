@@ -348,8 +348,9 @@ class RedactionSpec:
         return [(s.kind, s.find) for s in self._shapes if s.validated]
 
     def passes(self) -> list[tuple[str, Find]]:
-        """The other shapes' passes, in the order given, then the name cues: they run after the built-in rules."""
-        passes = [(s.kind, s.find) for s in self._shapes if not s.validated]
+        """Every shape's pass, in the order given, then the name cues: they run after the built-in rules. Validated
+        shapes run here again, for what the early pass couldn't take (a value next to a card or IBAN not yet masked)."""
+        passes = [(s.kind, s.find) for s in self._shapes]
         return passes + ([("name", self._cues)] if self._cues else [])
 
     def keep_spans(self, text: str) -> list[_Span]:
