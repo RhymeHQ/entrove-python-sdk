@@ -43,6 +43,8 @@ class Span:
     end: int
     kind: str
     detail: str = ""
+    form: str = ""  # names only: where or how the name is written, see `_name_form`
+    in_known: bool = False  # names only: every word of it is in the ticket's known name fields
 
 
 @dataclass
@@ -53,6 +55,9 @@ class Sample:
     text: str
     spans: list[Span] = field(default_factory=list)
     negatives: list[Span] = field(default_factory=list)
+    # The structured fields the agentic CS agent holds for this ticket, keyed by placeholder kind: passed to
+    # `redact_text(known=...)` under `--known`.
+    known: dict[str, list[str]] = field(default_factory=dict)
 
 
 # A piece of filled text: (text, gold kind or None, negative kind or None, detail).
@@ -179,6 +184,64 @@ def _render(template: str, t: _Ticket, out: Sample) -> None:
     literal(template[at:])
 
 
+def _known_fields(t: _Ticket, sample: Sample) -> dict[str, list[str]]:
+    """What a real ticket carries as fields, not text: the requester's name and email, sometimes a cardholder name
+    (often someone else, the gift's recipient), and the order id when the intake form asked for it. Names in the
+    thread, other people's signatures and the agent's own name are not fields, so they stay unknown.
+
+    It draws from its own RNG, so the tickets are the same with or without known values.
+    """
+    rng = random.Random(f"known:{sample.id}")
+    email = t.cache["email"][0][0] if "email" in t.cache else v.email(rng, t.person)
+    known = {"name": [t.person.full], "email": [email]}
+    if rng.random() < 0.3:
+        known["name"].append(t.other.full if rng.random() < 0.5 else t.person.full)
+    if "order_id" in t.cache and rng.random() < 0.7:
+        known["id"] = [t.cache["order_id"][0][0]]
+    return known
+
+
+def _in_known(name: str, known_names: list[str]) -> bool:
+    """Whether every word of `name` is a word of a known name; an initial ("A.") counts if a known word starts so."""
+    words = {w.casefold() for known in known_names for w in known.split()}
+    for word in name.replace(",", " ").split():
+        word = word.casefold()
+        if word not in words and not (word.endswith(".") and any(w.startswith(word[:-1]) for w in words)):
+            return False
+    return True
+
+
+_LABEL = re.compile(r"(?:^|[|;,{]\s*)\"?[\w ._-]{1,30}\"?\s*[:=]\s*\"?\s*$")
+_GREETING = re.compile(
+    r"(?i:\b(?:hi|hello|hey|dear|thanks|hej|kære|hallo|guten tag|bonjour|salut|hola|beste|hoi|cześć|witam)"
+    r"(?: there)?,?\s*)$"
+)
+_SIGN_OFF = re.compile(
+    r"(?i:\b(?:thanks|regards|cheers|wishes|hilsen|vh|mvh\.?|grüßen|grüße|lg|cordialement|d'avance|à vous|journée"
+    r"|saludo|gracias|atentamente|saludos|groet|groetjes|mvg|gr|pozdrawiam|poważaniem|dzięki)[,!.]?\s*)$"
+)
+_CHAT_SPEAKER = re.compile(r"^(?:\S+ )?(?:Visitor \()?$")
+
+
+def _name_form(text: str, span: Span) -> str:
+    """lowercase or possessive when written so; otherwise where the name sits: greeting, sign-off, header (a field,
+    label or email header), chat (a chat line's speaker) or mid-sentence."""
+    if span.detail in ("lowercase", "possessive"):
+        return span.detail
+    line_start = text.rfind("\n", 0, span.start) + 1
+    before = text[line_start : span.start]
+    prev_line = text[text.rfind("\n", 0, max(line_start - 1, 0)) + 1 : max(line_start - 1, 0)]
+    if _SIGN_OFF.search(before) or (not before.strip() and _SIGN_OFF.search(prev_line)):
+        return "sign_off"
+    if _GREETING.search(before):
+        return "greeting"
+    if span.detail == "header" or _LABEL.search(before) or re.search(r"\b(?:From|To|Fra|Von|De|Van|Od):?\s*$", before):
+        return "header"
+    if _CHAT_SPEAKER.match(before) and text.startswith((":", " ("), span.end):
+        return "chat"
+    return "mid_sentence"
+
+
 def check_templates() -> None:
     """Fail fast on a template hole with no slot, or a bracket a placeholder could be confused with."""
     for split, family in (("dev", templates.DEV), ("test", templates.TEST)):
@@ -206,5 +269,12 @@ def generate(split: str, n: int, seed: int) -> list[Sample]:
         sample = Sample(f"{split}-{seed}-{i:04}", split, lang, "")
         for part in compose(rng, family, lang):
             _render(part, t, sample)
+        for span in sample.spans:
+            if span.kind == "name":
+                span.form = _name_form(sample.text, span)
+        sample.known = _known_fields(t, sample)
+        for span in sample.spans:
+            if span.kind == "name":
+                span.in_known = _in_known(sample.text[span.start : span.end], sample.known["name"])
         samples.append(sample)
     return samples
