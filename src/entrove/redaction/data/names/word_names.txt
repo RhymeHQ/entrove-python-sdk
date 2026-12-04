@@ -1,0 +1,12 @@
+# Given names and surnames that are also everyday words ("Grace", "Will", "Brown"): a name on their own only with more
+# evidence, such as a surname after them, but fine as a surname after a given name. Matched case- and accent-folded.
+al amigo ami art bill bob bud case chase chip chuck clay cliff dawn dean del drew duke earl ed fay frank gale gene
+gil gill glen grace grant guy hal hank herb holly hon hope hunter hy ima ira jack jade jan joy june king lane lee
+lily long mark max may mai ned pat penny per ram ray rich rob rod rose ruby sage said skye sue sunny ted will line
+nana ike ade tal ari can jin lan hoa vy bao jun min ming li lin yang yu yi yan ying wen yun duc butler barrio
+baker cook smith miller fisher taylor young white black brown green little park hill wood field banks summer winter
+eve april august faith love page angel rosa marina alba blanca vera signe else ida bo sky river storm star joy
+autumn brook carol crystal daisy destiny ebony faith heather iris ivy jasmine jewel melody olive pearl poppy
+robin sandy scarlett violet willow amber april sterling hunter mason miles sonny rocky dusty buck colt jay
+chelsea florence victoria georgia alexa mercedes levi paris sydney jordan austin dallas lincoln kingston madison
+savannah india sierra siena vienna brooklyn phoenix aurora dakota carolina virginia adelaide regina valencia

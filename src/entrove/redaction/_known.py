@@ -2,9 +2,8 @@
 
 Matching folds case and accents after the NFKC normalisation `_pii` does, so "José" matches "JOSE" and "jose". A name
 also matches each of its parts ("Jane", "Doe", and "Mary" and "Jane" of "Mary-Jane"), with a genitive `s` ("Janes")
-or `'s` after it. A name or part shorter than four letters ("An", "Do") or that is also a common word ("Will", "Rose")
-is only matched capitalised. Values are never
-logged and never appear in an error.
+or `'s` after it, which stays outside the mask. A name or part shorter than four letters ("An", "Do") or that is also a
+common word ("Will", "Rose") is only matched capitalised. Values are never logged and never appear in an error.
 """
 
 from __future__ import annotations
@@ -12,6 +11,7 @@ from __future__ import annotations
 import re
 import unicodedata
 from collections.abc import Callable, Iterable, Mapping
+from functools import cache
 
 from ._heuristics import outside_placeholders
 
@@ -40,14 +40,21 @@ _LETTERS = str.maketrans({"ø": "o", "æ": "ae", "œ": "oe", "ł": "l", "đ": "d
 
 def fold(text: str) -> tuple[str, list[int]]:
     """`text` case- and accent-folded, and for each folded character the index in `text` it came from."""
+    if text.isascii():
+        return text.lower(), list(range(len(text)))
     out: list[str] = []
     origin: list[int] = []
     for i, c in enumerate(text):
-        bare = "".join(ch for ch in unicodedata.normalize("NFD", c) if not unicodedata.combining(ch))
-        folded = bare.casefold().translate(_LETTERS)
+        folded = c.lower() if c.isascii() else _fold_char(c)
         out.append(folded)
         origin += [i] * len(folded)
     return "".join(out), origin
+
+
+@cache
+def _fold_char(c: str) -> str:
+    bare = "".join(ch for ch in unicodedata.normalize("NFD", c) if not unicodedata.combining(ch))
+    return bare.casefold().translate(_LETTERS)
 
 
 def _folded_value(value: str) -> str:
@@ -68,30 +75,59 @@ def _alternation(values: Iterable[str]) -> str:
     return "|".join(r"\s{1,8}".join(map(re.escape, v.split(" "))) for v in sorted(values, key=lambda v: (-len(v), v)))
 
 
-def _needs_capital(folded: str) -> bool:
+def _needs_capital(folded: str, common: frozenset[str] = frozenset()) -> bool:
     """A short name ("An", "Do", "Tô") or one that is also a common word is only taken when written capitalised."""
-    bare = folded[:-1] if folded.endswith("s") and folded[:-1] in _COMMON else folded
-    return len(bare) < 4 or bare in _COMMON
+    bare = folded[:-1] if folded.endswith("s") and folded[:-1] in _COMMON | common else folded
+    return len(bare) < 4 or bare in _COMMON or bare in common
+
+
+def _pattern(values: set[str], suffix: str) -> re.Pattern[str]:
+    return re.compile(rf"(?<![^\W_])(?:{_alternation(values)}){suffix}(?![^\W_])")
+
+
+def name_finder(values: set[str], *, parts: bool = True, capital_only: frozenset[str] = frozenset()) -> Find:
+    """Finds folded `values` (and, with `parts`, each of their parts) as names: with a genitive `s` after them, which
+    stays outside the span ("[name]s"), and only capitalised when short, common or in `capital_only`."""
+    values = {v for v in values if sum(c.isalnum() for c in v) >= 2}
+    if parts:
+        values |= {p for v in values for p in _name_parts(v)}
+    pattern = _pattern(values, r"s?") if values else None
+
+    def find(text: str) -> list[_Span]:
+        if pattern is None:
+            return []
+        folded_text, origin = fold(text)
+        spans: list[_Span] = []
+        for m in pattern.finditer(folded_text):
+            matched = m[0]
+            if matched not in values and matched[:-1] in values:  # "Janes": the genitive s stays
+                matched = matched[:-1]
+            start, end = origin[m.start()], origin[m.start() + len(matched) - 1] + 1
+            while end < len(text) and unicodedata.combining(text[end]):  # "José" written with a combining accent
+                end += 1
+            if _needs_capital(matched, capital_only) and not text[start].isupper():
+                continue
+            spans.append((start, end))
+        return outside_placeholders(text, spans)
+
+    return find
 
 
 def _finder(kind: str, values: list[str]) -> Find | None:
     folded = {v for v in (_folded_value(v) for v in values) if sum(c.isalnum() for c in v) >= 2}
-    if kind == "name":
-        folded |= {p for v in folded for p in _name_parts(v)}
     if not folded:
         return None
-    suffix = r"s?" if kind == "name" else ""
-    pattern = re.compile(rf"(?<![^\W_])(?:{_alternation(folded)}){suffix}(?![^\W_])")
+    if kind == "name":
+        return name_finder(folded)
+    pattern = _pattern(folded, "")
 
     def find(text: str) -> list[_Span]:
         folded_text, origin = fold(text)
         spans: list[_Span] = []
         for m in pattern.finditer(folded_text):
             start, end = origin[m.start()], origin[m.end() - 1] + 1
-            while end < len(text) and unicodedata.combining(text[end]):  # "José" written with a combining accent
+            while end < len(text) and unicodedata.combining(text[end]):  # an accent written as a combining mark
                 end += 1
-            if kind == "name" and _needs_capital(m[0]) and not text[start].isupper():
-                continue
             spans.append((start, end))
         return outside_placeholders(text, spans)
 

@@ -93,6 +93,7 @@ def _spec(**fields: object) -> dict[str, object]:
         ({"version": 1, "shapes": [], "keep": [{"mask": "{9:4}", "examples": ["4111"]}]}, "needs a literal"),
         ({"version": 1, "shapes": [], "keep": [{"mask": "RE{9:4}", "examples": ["RE4111111111111111"]}]}, "keep 1"),
         ({"version": 2, "shapes": []}, "version must be 1"),
+        ({"version": 1, "vocabulary": ["x"]}, "vocabulary entries are at most 100 characters"),
     ],
 )
 def test_a_bad_spec_fails_at_load_without_quoting_examples(data, message):
@@ -106,11 +107,11 @@ def test_a_bad_spec_fails_at_load_without_quoting_examples(data, message):
 @pytest.mark.parametrize(
     ("known", "text", "expected"),
     [
-        # Case, accents and parts, a hyphenated part, and a possessive.
+        # Case, accents and parts, a hyphenated part, and a possessive, whose "s" stays.
         (
             {"name": ["José Doe-Smith"]},
             "JOSE DOE-SMITH wrote; ask Doe about jose's card, or Smiths",
-            "[name] wrote; ask [name] about [name]'s card, or [name]",
+            "[name] wrote; ask [name] about [name]'s card, or [name]s",
         ),
         # A part that is a common word is masked only capitalised; placeholders are never matched.
         ({"name": ["Will Hart"]}, "Will said he will call [name] Hart", "[name] said he will call [name] [name]"),
@@ -127,6 +128,12 @@ def test_a_bad_spec_fails_at_load_without_quoting_examples(data, message):
             # a run of more than three is left, so a second pass takes no more
             "Kind regards,\n[name] [name]. From: [name] [name]. Yesterday [name] wrote. [name] Ann Bea Cat Dot",
         ),
+        # Nor a chat timestamp's zone, a noun after a possessive, or a label: only a given name joins from before.
+        (
+            {"name": ["Jane"]},
+            "14:02 CET Jane: hi. Janes Bruder. Kontoinhaber Jane van Dijk. Unfortunately Jane. Ama Jane,",
+            "14:02 CET [name]: hi. [name]s Bruder. Kontoinhaber [name] [name]. Unfortunately [name]. [name] [name],",
+        ),
         # A part shorter than four letters only capitalised: "do" and "an" stay words.
         ({"name": ["Đỗ Văn An"]}, "do you have an update, An? Do", "do you have an update, [name]? [name]"),
     ],
@@ -136,6 +143,49 @@ def test_known_values(known, text, expected):
 
     assert result.text == expected
     assert redact_text(expected, known=known) == Redacted(expected, frozenset())
+
+
+# Names without a client's cue (`_names`): structure, word lists, emails and propagation.
+@pytest.mark.parametrize(
+    ("text", "expected"),
+    [
+        # Chat speakers after a timestamp or a role, a quote attribution, a title, initials.
+        (
+            "14:02 CET Jane Doe: hi\n14:03 sam: ok\nVisitor (Ama): yo",
+            "14:02 CET [name]: hi\n14:03 [name]: ok\nVisitor ([name]): yo",
+        ),
+        ("On 3 Dec, Lotte de Vries <a@b.example> wrote:", "On 3 Dec, [name] <[email]> wrote:"),
+        ("Am 3. Dez. schrieb Jonas Weber:", "Am 3. Dez. schrieb [name]:"),
+        ("C'est la carte de Mme Moreau. Many thanks\nJ. Ashworth", "C'est la carte de Mme [name]. Many thanks\n[name]"),
+        # A given name with its surname; a name that is also a word only with one; a lowercase name after a sign-off.
+        ("I think Siobhan redeemed it for Ngozi Fernando.", "I think [name] redeemed it for [name]."),
+        ("Will you check? On 3 June, Grace Hopper paid.", "Will you check? On 3 June, [name] paid."),
+        ("Cheers, ayşe", "Cheers, [name]"),
+        # Found once, masked everywhere, in any case; a name from an email address too.
+        (
+            "Hi Priya,\nis priya's card ok? mail jens.berg@x.example, Berg",
+            "Hi [name],\nis [name]'s card ok? mail [email], [name]",
+        ),
+        # A name holding a brand or a stop word is still whole after a cue; a signature line may go on.
+        (
+            "Hi Zara Ahmed, Dear Ms Holder\nRegards,\nJane Price, Finance",
+            "Hi [name], Dear Ms [name]\nRegards,\n[name], Finance",
+        ),
+        # Not names: numbered steps, all-capital acronyms, a word after "this is", a one-part email local part.
+        (
+            "1. Restart: now\nMS Teams. this is ridiculous\nbookings@x.example Bookings",
+            "1. Restart: now\nMS Teams. this is ridiculous\n[email] Bookings",
+        ),
+        # Not names: a brand in the vocabulary, labels, a new paragraph after a greeting, a town district.
+        ("Ted Baker card. Date of birth: x\nHej,\n\nDet er Min sag. 8000 Aarhus C. Udbetalingen", None),
+    ],
+)
+def test_names_without_a_cue(text, expected):
+    expected = text if expected is None else expected
+    result = redact_text(text, spec=SPEC)
+
+    assert result.text == expected
+    assert redact_text(expected, spec=SPEC).text == expected
 
 
 @pytest.mark.parametrize(

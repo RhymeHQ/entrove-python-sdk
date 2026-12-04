@@ -10,7 +10,8 @@ Every pattern does bounded work per position, so redaction time grows linearly w
 
 A `RedactionSpec` adds the client's own shapes, keyword windows and name cues after the built-in rules; shapes with a
 validator run before them instead, outside emails and URLs, so their kind wins. The values its `keep` entries match are
-set aside with the UUIDs. `known` values are masked after the built-in rules too. With
+set aside with the UUIDs. `known` values are masked after the built-in rules too. With a spec, each name found (and
+each name in an email address) is then masked wherever else it appears; see `_names`. With
 neither, redaction is exactly as without them.
 """
 
@@ -67,6 +68,7 @@ class _Working:
         self.text = "".join(chars)
         self.mask_ids = [0] * len(self.text)  # which mask a character belongs to; 0 for none
         self._masks = 0
+        self._masked: list[tuple[str, tuple[int, int]]] = []  # each mask's placeholder and the span it came from
         # A UUID inside an email address stays, so the address is still found.
         emails = [m.span() for m in _EMAIL.finditer(self.text)]
         uuids = [m.span() for m in _UUID.finditer(self.text)]
@@ -83,6 +85,8 @@ class _Working:
         for start, end in found:
             self._masks += 1
             span = (self.spans[start][0], self.spans[end - 1][1])
+            if mask:
+                self._masked.append((new, span))
             text += [self.text[last:start], new]
             spans += [*self.spans[last:start], *[span] * len(new)]
             ids += [*self.mask_ids[last:start], *[self._masks if mask else 0] * len(new)]
@@ -90,6 +94,10 @@ class _Working:
         self.text = "".join(text) + self.text[last:]
         self.spans = spans + self.spans[last:]
         self.mask_ids = ids + self.mask_ids[last:]
+
+    def masked(self, kind: str) -> list[str]:
+        """The text as given under each `[kind]` mask so far."""
+        return [self.given[start:end] for new, (start, end) in self._masked if new == f"[{kind}]"]
 
     def result(self) -> str:
         """The text as given, with each mask's placeholder in place of the span it came from."""
@@ -239,14 +247,22 @@ def _redact(
     if heuristics:
         passes += PASSES
     passes += (known or []) + (spec.passes() if spec is not None else [])
-    if spec is not None or known:
-        # Last, so a surname next to a known first name, or a cue's name, joins it; only with a spec or known values,
-        # so a `[name]` already in the text changes nothing without them.
-        passes.append(("name", name_neighbours(spec.not_names if spec is not None else frozenset())))
-    for kind, find in passes:
+
+    def run(kind: str, find: Callable[[str], list[_Span]]) -> None:
         if found := find(working.text):
             kinds.add(kind)
             working.replace(f"[{kind}]", _non_overlapping(found))
+
+    for kind, find in passes:
+        run(kind, find)
+    if spec is not None and (spread := spec.names.propagate(working.masked("name"), working.masked("email"))):
+        # Each name found so far, and each name in an email address, wherever else it is written.
+        run("name", spread)
+    if spec is not None or known:
+        # Last, so a surname next to a known first name, or a cue's name, joins it; only with a spec or known values,
+        # so a `[name]` already in the text changes nothing without them.
+        neighbours = name_neighbours(spec.not_names if spec is not None else frozenset())
+        run("name", spec.names.protect(neighbours) if spec is not None else neighbours)
     return Redacted(working.result(), frozenset(typing.cast(set[PiiKind], kinds)))
 
 
