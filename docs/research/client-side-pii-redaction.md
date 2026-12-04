@@ -1,6 +1,8 @@
 # Client-side PII redaction without models
 
-Research, 2026-12-03. Branch `research/client-side-pii-redaction`. Nothing here is built yet.
+Research, 2026-12-03. Branch `research/client-side-pii-redaction`. This is the plan as written before the build; what
+was built, the scores and the findings are in [client-side-pii-redaction-findings.md](client-side-pii-redaction-findings.md).
+Section 5's decisions are settled there.
 
 **Goal.** Give `entrove.redaction` a redactor that:
 - runs entirely in the client's process;

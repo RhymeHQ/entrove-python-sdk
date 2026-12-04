@@ -151,6 +151,29 @@ intents = client.search_intents(redact_text("Gift card not received for jane@exa
 - **A generic layer runs by default,** with no spec: names (after greetings, sign-offs and labels in the languages the SDK sees, chat speakers, quote attributions, titles, initials, given names from a word list, and names in email addresses, each then masked wherever else it appears), phone numbers and addresses by every supported region's formats, national ids with a checksum (Danish CPR, Swedish personnummer, Polish PESEL, Dutch BSN after its keyword, German Steuer-ID), and PINs, CVVs, card serials, bank account numbers and sort codes after their keywords. It is rules and word lists only, with no NER model, so it misses names it has no cue for and may take a brand or product named after a person for a name (a short list of well-known ones is built in; list yours in `vocabulary`). Pass `known=` with the values you already hold (the requester's name, say) and a `RedactionSpec` (`spec=`, the client's own JSON or Markdown file) for the rest: a spec adds its own id shapes, keyword windows, values to keep, name cues, words that are never names (your company's name) and brand vocabulary, and narrows `regions` to the ones it names. A spec shape with the same `name` as a built-in one replaces it.
 - **Entrove redacts what it receives too,** as the fail-safe, for what you missed, such as names, addresses, dates of birth and ids written in an unusual form. A `pii_redacted` warning on a result means it found something; its message may quote what it found, so don't log it as given. When Entrove's DLP is down it refuses writes with `503 redaction_unavailable`, which the client retries as usual.
 
+### Keeping PII away from models
+
+Redaction protects what you send to Entrove. To keep PII from the models your agent calls too, give the turn a `Vault`. It swaps each value it detects for a dummy of the same shape before any model sees it, and swaps the dummies back, outside the model, before your tools run and your own writes are made:
+
+```python
+from entrove.redaction import Vault
+
+vault = Vault(known={"name": ["Jane Doe"]})  # Vault(spec, known=...) with your spec file
+text = "Hi, I'm Jane Doe and my card is 4111 1111 1111 1111."
+sent = vault.encode(text)  # what a model sees: another name, another Luhn-valid card
+assert "Jane" not in sent and "4111 1111 1111 1111" not in sent
+assert vault.decode(sent) == text
+assert vault.placeholders(sent) == "Hi, I'm [name] and my card is [card]."
+```
+
+With the engine, make one vault per turn and pass it as `run_turn(..., vault=vault)` and `stop_turn(..., vault=vault)`, and wrap any model the agent calls itself (a classifier, a model-backed tool) with `entrove.engine.vault_model(model, vault)`.
+
+- **Dummies keep the shape:** cards pass Luhn, IBANs pass mod-97 and national ids pass their checks, names become invented names and emails go to `example.*` domains. Each value gets the same dummy throughout the run, so tools and searches work on the dummy's shape.
+- **Every model request is encoded:** the loop's, the summary model's, and any model wrapped with `vault_model`. Tool arguments and the final action are decoded before your code sees them. A value the model writes that the vault never issued fails that call with `Refusal("unknown_value")`; it is never passed on as written. Text the model wrote that you write yourself goes through `vault.decode`, and anything for Entrove through `vault.placeholders` (`[kind]`).
+- **Media fails the request,** since a vault can't encode an image: send text, or leave images out.
+- **One vault per run, in memory only.** It can't be pickled or copied, its repr shows only a count, and its errors name a kind, never a value. It isn't thread-safe. Pass `secret=` only when another process must reproduce the same dummies.
+- **It swaps only what detection finds,** so a name with no cue that isn't in `known` reaches the model as written. Pass every value you already hold as `known`.
+
 ### Reading an activity back
 
 `get_activity(external_id)` returns what Entrove has stored for an activity: its `id`, `status`, `mode`, `occurred_at` and `updated_at`, the time a post last wrote to it (a `stale` post doesn't change it). An id nothing was posted under raises `NotFoundError` with code `activity_not_found`.
