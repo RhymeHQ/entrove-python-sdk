@@ -254,8 +254,11 @@ def _id_fields(data: dict[str, Any]) -> list[tuple[str, Any]]:
     ]
 
 
-# Keys are names, not numbers someone else issued: any PII in one refuses it, digits alone included.
+# Keys are names, not numbers someone else issued: any PII in one refuses it, digits alone included. They are checked
+# with `_` read as a space, since the detectors take `_` for part of a word (`phone_07700900123`).
 _KEY_FIELDS = frozenset({"intent", "workflow.key", "step.key", "step.stopReason"})
+# A stop reason is a code: a run of digits this long in one is an id or a number from the ticket, never a reason.
+_DIGIT_RUN = re.compile(r"\d{4}")
 
 
 def _refused_field(data: dict[str, Any]) -> str | None:
@@ -263,7 +266,9 @@ def _refused_field(data: dict[str, Any]) -> str | None:
     for path, value in _id_fields(data):
         if not isinstance(value, str):
             continue
-        if redact_text(value).kinds if path in _KEY_FIELDS else holds_unmaskable_pii(value):
+        if path == "step.stopReason" and _DIGIT_RUN.search(value):
+            return path
+        if redact_text(value.replace("_", " ")).kinds if path in _KEY_FIELDS else holds_unmaskable_pii(value):
             return path
     return None
 

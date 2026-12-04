@@ -79,11 +79,13 @@ async def _run[DepsT: EngineDeps](
     Once commit has returned the turn's writes are made: nothing after it makes the turn failed. A failure to
     build the timing is logged and the turn recorded without it; a failure to record it is raised as it is.
 
-    A turn with a step records whether it finished it: once commit returns, `completed` with the committed final
-    action's stop reason, or not `completed` with why the run couldn't end (a fallback).
+    A turn of the loop with a step records whether it finished it: once commit returns, `completed` with the stop
+    reason of the final action the loop chose, or not `completed` with why the run couldn't end (a fallback), or
+    `checks_failed` when enforce replaced the loop's choice. It overwrites what enforce or commit set there.
     """
     activity, vetoes, usage = result.activity, list[str](), list[ModelUsage]()
     stopped: str | None = None  # why the loop couldn't end, when its final action is the fallback
+    chosen: str | None = None  # the final action the loop chose, which passed its checks
     try:
         deps.plan = plan
         if plan.stop_reason is None:
@@ -93,6 +95,7 @@ async def _run[DepsT: EngineDeps](
                 activity.usage = usage
             # Where the loop was when it ended: a fallback's mapped step may be one it never reached.
             name = final_action_name(profile, result.terminal)
+            chosen = None if stopped else name
             if step := step_reached(deps) or plan.step_for(name or "", None):
                 activity.step = StepRef(key=step)
         else:
@@ -106,15 +109,21 @@ async def _run[DepsT: EngineDeps](
         if name := final_action_name(profile, result.terminal):
             activity.action = name
         activity.status = profile.registry.statuses[name] if name else ActivityStatus.NO_ACTION
-        # Worked out before commit, so that setting it after can't fail the turn.
-        completed, stop_reason = stopped is None, stopped or profile.registry.stop_reasons.get(name or "")
+        # The step's (completed, stop_reason), or None to set neither (stop_turn). Worked out before commit, so that
+        # setting it after can't fail the turn. By name, not identity: enforce may rebuild the same action.
+        end: tuple[bool, str | None] | None = None
+        if stopped:
+            end = (False, stopped)
+        elif chosen:
+            end = (True, profile.registry.stop_reasons.get(chosen)) if name == chosen else (False, "checks_failed")
         # Traced as `commit`, with no step: the writes, and any traced calls inside them as its children. The last
         # statement that can fail the turn.
         async with _Traced(deps, "commit", None):
             await profile.commit(deps, plan, result)
     except Exception as e:
         raise await _failed(e, deps, result, profile, usage) from e
-    _end_step(activity, completed, stop_reason)
+    if end is not None:
+        _end_step(activity, *end)
     duration_ms = turn_trace(deps).elapsed_ms()  # the turn, up to the summary: that is timed on its own
     await _summarize(deps, activity, profile, profile.summary_timeout)  # never raises
     _finish(result, deps, duration_ms)

@@ -253,8 +253,8 @@ class ToolRegistry[DepsT: EngineDeps]:
         """Register a final action: an output tool the model fills in to end the run, and the activity's `action`.
 
         `status` is the activity's status when the turn ends on it. `stop_reason` (snake_case, e.g. `awaiting_reply`) is
-        the step's `stop_reason` once the turn commits it; left out, it is `handed_over` for a `handed_over` status and
-        none otherwise.
+        the step's `stop_reason` once the turn commits it; left out, it is `handed_over` for a `handed_over` status (so a
+        handover always has a stop reason) and none otherwise.
         """
         self._check_new(_ACTION_NAME.validate_python(name))
         status = sdk.ActivityStatus(status)

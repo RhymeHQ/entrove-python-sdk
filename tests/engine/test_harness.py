@@ -18,6 +18,7 @@ from entrove.testing import AsyncFakeEntrove
 
 OK = ("reply", {"body": "Here is how to fix it."})
 REFUND = ("reply", {"body": "We will refund you."})
+ENFORCED = ("hand_off", {"reason": "enforced"})  # enforce replaces the loop's passing final action with this
 
 
 def _turn(flow, deps, model, profile):
@@ -117,6 +118,8 @@ def test_a_turn_runs_the_fetched_workflow_to_a_final_action_that_passes_its_chec
         ((REFUND, OK), ("reply", {"body": "Here is how to fix it."}), 2, 1, 2, (True, "awaiting_reply")),
         # A committed handover's stop reason, when the final action registers none.
         ((("hand_off", {"reason": "vip"}),), ("hand_off", {"reason": "vip"}), 1, 0, 1, (True, "handed_over")),
+        # The step's own final action wasn't the one committed.
+        ((OK,), ENFORCED, 1, 0, 1, (False, "checks_failed")),
         # The first proposal and two retries, then the profile's fallback with the last failure's codes.
         ((REFUND,), ("hand_off", {"reason": "refund:promised"}), 3, 3, 3, (False, "checks_failed")),
         # A tool's Refusal ends the turn with its code once the tool's two retries run out.
@@ -142,6 +145,7 @@ def test_a_turn_runs_the_fetched_workflow_to_a_final_action_that_passes_its_chec
     ids=[
         "check_retry_passes",
         "handover",
+        "enforce_replaced",
         "check_retries_exhausted",
         "refusal",
         "step_cap",
@@ -156,6 +160,14 @@ def test_the_final_action_check_retries_and_the_fallbacks(
     flow, deps, profile, scripted, calls, terminal, requests, vetoes, passes, stop
 ):
     model, offered = scripted(*calls)
+    if terminal == ENFORCED:
+        enforced = profile.registry.final_actions[ENFORCED[0]](**ENFORCED[1])
+
+        async def enforce(deps, plan, result):
+            deps.calls.append("enforce")
+            result.terminal = enforced
+
+        profile = dataclasses.replace(profile, enforce=enforce)
 
     result = _turn(flow, deps, model, profile)
 

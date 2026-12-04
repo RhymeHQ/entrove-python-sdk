@@ -135,8 +135,11 @@ def test_metadata_keys_are_redacted_and_a_collision_keeps_the_first(caplog):
         ({"external_id": "ssn:123-45-6789"}, "externalId"),
         ({"run_id": "ssn:123-45-6789"}, "runId"),
         ({"resumed_from": "tel:07700-900-123"}, "resumedFrom"),
-        # A stop reason is a code: any PII refuses it, as in a key.
+        # A stop reason is a code: any PII refuses it, as in a key, and so does a run of digits.
         ({"step": StepRef(key="ask", stop_reason="nino_ab123456c")}, "step.stopReason"),
+        ({"step": StepRef(key="ask", stop_reason="ssn_123_45_6789")}, "step.stopReason"),
+        # `_` is read as a space in a key, so it can't hide a number from the detectors.
+        ({"intent": "phone_07700900123"}, "intent"),
         ({"request": ActivityRequest(source="zendesk", id=EMAIL)}, "request.id"),
         (
             {"request": ActivityRequest(source="email", id="05102333-898e-4e2f-9cc2-a59b72cec3bd@example.com")},
@@ -156,6 +159,8 @@ def test_metadata_keys_are_redacted_and_a_collision_keeps_the_first(caplog):
         "runId",
         "resumedFrom",
         "step.stopReason",
+        "step.stopReason-digits",
+        "intent-underscored",
         "request.id",
         "request.id-uuid-email",
         "intent",
@@ -178,7 +183,7 @@ def test_an_id_with_pii_is_refused_without_its_value(caplog, fields, field):
 
     assert isinstance(caught.value, EntroveError) and caught.value.field == field
     assert str(caught.value) == f"{field} contains personal data that can't be masked"
-    for value in ["jane", "7700", "DE89", "123-45", "AB123456C", "ab123456c", "GCSYN", "4111"]:
+    for value in ["jane", "7700", "DE89", "123-45", "AB123456C", "ab123456c", "123_45", "GCSYN", "4111"]:
         assert value not in repr(caught.value.args) and value not in caplog.text
 
 

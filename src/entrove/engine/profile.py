@@ -73,8 +73,9 @@ class TurnResult:
     `usage` and `duration_ms`, and these `metadata` keys when they apply: `vetoes` and `workflow_notes` (codes), and
     for a failed turn `error_type` and `error_frames`. The step's `completed` is True once commit has returned for a
     final action the loop chose, with that action's registered `stop_reason`; False for a fallback (`stop_reason`
-    `step_cap`, `content_filter`, `output_token_limit`, `output_retries`, `refused` or `checks_failed`) and for a turn
-    that raised (`error`). The `record` hook may still adjust `activity.step` before it posts the activity.
+    `step_cap`, `content_filter`, `output_token_limit`, `output_retries`, `refused` or `checks_failed`), for a final
+    action enforce put in place of the loop's (`checks_failed`), and for a turn that raised (`error`). This overwrites
+    what enforce or commit set on the step; the `record` hook may still adjust `activity.step` before it posts it.
     """
 
     activity: Activity
