@@ -2,8 +2,9 @@
 
 Matching folds case and accents after the NFKC normalisation `_pii` does, so "José" matches "JOSE" and "jose". A name
 also matches each of its parts ("Jane", "Doe", and "Mary" and "Jane" of "Mary-Jane"), with a genitive `s` ("Janes")
-or `'s` after it, which stays outside the mask. A name or part shorter than four letters ("An", "Do") or that is also a
-common word ("Will", "Rose") is only matched capitalised. Values are never logged and never appear in an error.
+or `'s` after it, which stays outside the mask. A name or part shorter than four letters ("An", "Do") is only matched
+capitalised; a part that is also a common word ("Mark", "Card" of "Mark Card") only within the whole name or capitalised
+in a name's position, so "my gift card" and "Card declined" stay. Values are never logged and never appear in an error.
 """
 
 from __future__ import annotations
@@ -85,12 +86,42 @@ def _pattern(values: set[str], suffix: str) -> re.Pattern[str]:
     return re.compile(rf"(?<![^\W_])(?:{_alternation(values)}){suffix}(?![^\W_])")
 
 
-def name_finder(values: set[str], *, parts: bool = True, capital_only: frozenset[str] = frozenset()) -> Find:
+# Before a name: a sentence's or line's start, or a label.
+_SENTENCE_START = re.compile(r"(?:^|[.!?:\n])[ \t]*$")
+_NEXT_WORD = re.compile(r"[ \t]{1,3}([^\W\d_])")
+
+
+def _name_position(text: str, start: int, end: int, *, given: bool) -> bool:
+    """Whether the capitalised word at `start:end` stands where a name would, not where any word is capitalised: not in
+    a run of capitalised words ("Gift Card Services"), and first in a sentence or line only if it is a `given` name
+    ("Will said", but not "Card declined")."""
+    before = text[max(0, start - 40) : start]
+    if _SENTENCE_START.search(before):
+        last = None
+        if not given:
+            return False
+    else:
+        last = re.search(r"([^\W\d_]+)[ \t]{1,3}$", before)
+    after = _NEXT_WORD.match(text, end)
+    return not ((last and last[1][0].isupper()) or (after and after[1].isupper()))
+
+
+def name_finder(
+    values: set[str],
+    *,
+    parts: bool = True,
+    capital_only: frozenset[str] = frozenset(),
+    positional: Mapping[str, bool] | None = None,
+) -> Find:
     """Finds folded `values` (and, with `parts`, each of their parts) as names: with a genitive `s` after them, which
-    stays outside the span ("[name]s"), and only capitalised when short, common or in `capital_only`."""
+    stays outside the span ("[name]s"), and only capitalised when short, common or in `capital_only`. A part in
+    `positional` (but no whole value) is found only capitalised and where a name stands, first in a sentence too if it
+    maps to True (a given name); see `_name_position`."""
     values = {v for v in values if sum(c.isalnum() for c in v) >= 2}
+    whole = frozenset(values)
     if parts:
         values |= {p for v in values for p in _name_parts(v)}
+    positional = {p: given for p, given in (positional or {}).items() if p not in whole}
     pattern = _pattern(values, r"s?") if values else None
 
     def find(text: str) -> list[_Span]:
@@ -107,6 +138,10 @@ def name_finder(values: set[str], *, parts: bool = True, capital_only: frozenset
                 end += 1
             if _needs_capital(matched, capital_only) and not text[start].isupper():
                 continue
+            if matched in positional and not (
+                text[start].isupper() and _name_position(text, start, end, given=positional[matched])
+            ):
+                continue
             spans.append((start, end))
         return outside_placeholders(text, spans)
 
@@ -118,7 +153,11 @@ def _finder(kind: str, values: list[str]) -> Find | None:
     if not folded:
         return None
     if kind == "name":
-        return name_finder(folded)
+        from ._names import given_names, word_names
+
+        common = _COMMON | word_names()
+        parts = {p for v in folded for p in _name_parts(v) if p in common and len(p) >= 4}  # shorter: capitalised
+        return name_finder(folded, positional={p: p in given_names() for p in parts})
     pattern = _pattern(folded, "")
 
     def find(text: str) -> list[_Span]:
