@@ -24,8 +24,8 @@ The generator changed so the eval measures generalisation, not memorisation:
   unseen name, where only the name and what derives from it (email, username) differ. Test tickets are a new draw
   from the same template mix: the new lines fill their holes in a different order, which shifts the RNG stream, so
   test tickets differ from the first changed line on (10880 gold spans vs 11006). They are stable for a seed again
-  from here. On dev, 18 of the 740 unchanged tickets still differ in `known`: an unseen other person who appears only
-  as the cardholder field, not in the text.
+  from here. On dev, 18 of the 740 unchanged tickets still differ in `known`, most likely an unseen other person who
+  appears only as the cardholder field, not in the text (not traced).
 - **Not reworded.** Test still has `dob {dob}` in two English lines and `<key>={dob}` dumps in the six other
   languages, so most test `dob` spans are in wording of the kind the worker saw; and the new Danish `regnr` is close
   to dev's `reg.nr.`. The reworded CRM line's name (`| holder {full}`) is classed `mid_sentence`, where
@@ -63,7 +63,7 @@ What the numbers say:
 - **Name detection does worse on names it wasn't written around.** With the spec, unseen names are masked at 0.946
   (dev) and 0.913 (test) against 0.995 and 0.973 for seen ones: a 5–6 point gap the v1 data couldn't show. Part of
   it may be shape rather than list membership (see "seen" above); non-ASCII letters aren't the cause (the reviewer
-  measured non-ASCII unseen names only 2–3 points below ASCII ones). Known fields close most of the gap on test
+  measured non-ASCII unseen names only 2–3 points below ASCII ones, before the pools were split by split). Known fields close most of the gap on test
   (0.968), since a name in a field is matched as given.
 - **Known fields alone treat seen and unseen names alike** (0.82 / 0.80 dev, 0.83 / 0.86 test): matching a given
   value doesn't depend on a list. Agents' names are never fields and stay at 0.00 without the spec.
