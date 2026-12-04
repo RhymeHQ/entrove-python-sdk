@@ -187,6 +187,7 @@ def _iban_spans(m: re.Match[str]) -> list[_Span]:
 
 # Stops before brackets, so a placeholder inside a URL survives, and never ends on sentence punctuation.
 _URL = re.compile(r"\b(?:https?://|www\.)[^\s<>\"'\[\]]*[^\s<>\"'\[\].,;:!?)]", re.ASCII)
+_INTERNATIONAL_PHONE = re.compile(r"(?<![\w+])(?:\+|00)\d(?:[\s.()-]{0,2}\d){7,14}(?!\d)", re.ASCII)
 _OCTET = r"(?:25[0-5]|2[0-4]\d|1\d\d|[1-9]?\d)"
 
 # Order matters: an IBAN or card number would otherwise be partly read as a phone number, and an email or URL partly
@@ -209,7 +210,7 @@ _RULES: list[tuple[PiiKind, re.Pattern[str], _Spans]] = [
     # Groups of digits split by a dot, dash, en dash, or one or two spaces; the card is found inside the run.
     ("card", re.compile(r"(?<![A-Za-z0-9_+])\d+(?:(?:[.\-\u2013]|\s{1,2})\d+)*", re.ASCII), _card_spans),
     # International (`+` or `00`), North American, then national numbers with a trunk 0.
-    ("phone", re.compile(r"(?<![\w+])(?:\+|00)\d(?:[\s.()-]{0,2}\d){7,14}(?!\d)", re.ASCII), _whole()),
+    ("phone", _INTERNATIONAL_PHONE, _whole()),
     ("phone", re.compile(r"(?<![\w+])\(?\d{3}\)?[\s.-]?\d{3}[\s.-]\d{4}(?!\d)", re.ASCII), _whole()),
     ("phone", re.compile(r"(?<![\w+.-])0\d{2,4}[\s-]?\d{3,4}[\s-]?\d{3,4}(?!\d)", re.ASCII), _whole()),
 ]
@@ -228,8 +229,11 @@ def _redact(
 ) -> Redacted:
     working = _Working(text, _keep(spec, known or []) if spec is not None else None)
     kinds: set[str] = set()
-    # A validated spec shape runs first, but never inside an email address or URL, which are then found whole.
-    passes: list[_Pass] = [(kind, _outside_addresses(find)) for kind, find in spec.early_passes()] if spec else []
+    # A validated spec shape runs first, but never inside what a checked rule or a known value finds, which is then
+    # masked whole: see `_certain`.
+    passes: list[_Pass] = []
+    if spec is not None:
+        passes = [(kind, _outside_certain(find, known or [])) for kind, find in spec.early_passes()]
     passes += [(kind, lambda t, p=pattern, s=spans: _matches(t, p, s)) for kind, pattern, spans in _RULES]
     if heuristics:
         passes += PASSES
@@ -246,8 +250,21 @@ def _addresses(text: str) -> list[_Span]:
     return [m.span() for pattern in (_EMAIL, _URL) for m in pattern.finditer(text)]
 
 
-def _outside_addresses(find: Callable[[str], list[_Span]]) -> Callable[[str], list[_Span]]:
-    return lambda t: outside(t, find(t), _addresses(t))
+def _certain(text: str, known: list[_Pass]) -> list[_Span]:
+    """What an early spec pass must not cut into: emails and URLs, Luhn-checked cards, mod-97-checked IBANs,
+    international phone numbers (`+` or `00`), and known values. National phone numbers aren't: a dashed CPR is
+    shaped like one, and the validated shape is the more certain."""
+    checked = [
+        span
+        for kind, pattern, spans in _RULES
+        if kind in ("card", "iban") or pattern is _INTERNATIONAL_PHONE
+        for span in _matches(text, pattern, spans)
+    ]
+    return _addresses(text) + checked + [span for _, find in known for span in find(text)]
+
+
+def _outside_certain(find: Callable[[str], list[_Span]], known: list[_Pass]) -> Callable[[str], list[_Span]]:
+    return lambda t: outside(t, find(t), _certain(t, known))
 
 
 def _keep(spec: RedactionSpec, known: list[_Pass]) -> Callable[[str], list[_Span]]:
