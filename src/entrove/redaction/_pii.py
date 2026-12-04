@@ -29,10 +29,11 @@ from dataclasses import dataclass
 from typing import Any, Literal
 
 from ._heuristics import PASSES, national_ids, outside
-from ._known import compile_known
+from ._known import KnownNames, compile_known
 from ._mask import UUID_TOKEN
 from ._spec import RedactionSpec, name_neighbours, resolve
 from ._structured import structured as structured_passes
+from ._tokens import handle_finder
 
 type PiiKind = Literal["email", "phone", "card", "iban", "url", "ip", "dob", "id", "address", "code", "name"]
 KINDS: frozenset[str] = frozenset(typing.get_args(PiiKind.__value__))
@@ -231,20 +232,32 @@ def _card_spans(m: re.Match[str]) -> list[_Span]:
     return _longest_first(candidates)
 
 
-def _iban_spans(m: re.Match[str]) -> list[_Span]:
+def _iban_spans(m: re.Match[str], *, bounded: bool = False) -> list[_Span]:
     """Within a run of letter-and-digit groups, every 15–34 character window from a country code and check digits to a
-    group's end that passes mod-97, so an IBAN after another token or before more text is still found."""
-    ends = [g.end() for g in _ALNUM.finditer(m.string, m.start(), m.end())]
+    group's end that passes mod-97, so an IBAN after another token or before more text is still found.
+
+    `bounded`, as with a spec's regions: mod-97 passes one window in 97, so a window doesn't start inside a dashed
+    token ("KD6W-FC56-…") or take in a group of letters alone that is longer than four or written in another case
+    than the country code ("virker", "ikke" after a code in capitals): those are words after the IBAN, not part of it."""
+    groups = list(_ALNUM.finditer(m.string, m.start(), m.end()))
+    ends = [g.end() for g in groups]
     candidates: list[_Span] = []
     for start in _IBAN_START.finditer(m.string, m.start(), m.end()):
-        count, at = 0, start.start()
-        for end in ends[bisect_left(ends, start.end()) :]:
+        at0 = start.start()
+        if bounded and at0 >= 2 and m.string[at0 - 1] == "-" and m.string[at0 - 2].isalnum():
+            continue
+        upper = start[0][:2].isupper()
+        count, at = 0, at0
+        for i in range(bisect_left(ends, start.end()), len(groups)):
+            group, end = groups[i][0], ends[i]
+            if bounded and groups[i].start() > at0 and group.isalpha() and (len(group) > 4 or group.isupper() != upper):
+                break
             count += sum(c.isalnum() for c in m.string[at:end])
             at = end
             if count > 34:
                 break
-            if count >= 15 and _iban_ok(m.string[start.start() : end]):
-                candidates.append((start.start(), end))
+            if count >= 15 and _iban_ok(m.string[at0:end]):
+                candidates.append((at0, end))
     return _longest_first(candidates)
 
 
@@ -295,10 +308,11 @@ def _wrapped_cards(m: re.Match[str]) -> list[_Span]:
     ]
 
 
-# With a spec's regions, phone numbers stop at a line break ("+45 2789 9316\n2200 København"), and cards cross one only
-# as above. IBANs still do: their country code and mod-97 check decide where they end.
+# With a spec's regions, phone numbers stop at a line break ("+45 2789 9316\n2200 København"), cards cross one only as
+# above, and IBANs are `bounded`. IBANs still cross a line break: their country code and mod-97 check decide where.
+_REGION_SPANS: dict[str, _Spans] = {"card": _wrapped_cards, "iban": lambda m: _iban_spans(m, bounded=True)}
 _REGION_RULES = [
-    (kind, _one_line(pattern) if kind == "phone" else pattern, _wrapped_cards if kind == "card" else spans)
+    (kind, _one_line(pattern) if kind == "phone" else pattern, _REGION_SPANS.get(kind, spans))
     for kind, pattern, spans in _RULES
 ]
 
@@ -374,6 +388,10 @@ def _detect(
     if spec is not None and (spread := spec.names.propagate(working.masked("name"), working.masked("email"))):
         # Each name found so far, and each name in an email address, wherever else it is written.
         run("name", spread)
+    if spec is not None:
+        # Handles built from a name held or found ("janed84", "[name].[name]"); see `_tokens`.
+        held = [v for _, find in known or [] if isinstance(find, KnownNames) for v in find.values]
+        run("id", handle_finder([*held, *working.masked("name")], spec.names.common))
     if spec is not None or known:
         # Last, so a surname next to a known first name, or a cue's name, joins it; only with a spec or known values,
         # so a `[name]` already in the text changes nothing without them.

@@ -5,7 +5,8 @@
 - `before_heuristics`: dates of birth after more keywords, then addresses, since `_heuristics`' address rules would
   otherwise take a street without its flat or town, or a date after "via DOB" for a street;
 - `late`, after `_heuristics`: national phone numbers, bank details, usernames, links without a scheme;
-- `last`, after the spec's own shapes, with `leftover_ids`: numbers still unmasked.
+- `last`, after the spec's own shapes: random-looking tokens (`_tokens`), and with `leftover_ids`, numbers still
+  unmasked.
 
 With regions, `_heuristics`' code passes also stop taking dates and amounts for codes.
 """
@@ -31,6 +32,7 @@ from ._ids import (
 )
 from ._mask import fr_nir
 from ._phones import phone_finder
+from ._tokens import random_tokens
 
 type Span = tuple[int, int]
 type Pass = tuple[str, Callable[[str], list[Span]]]
@@ -62,5 +64,5 @@ def structured(regions: tuple[str, ...], leftover_ids: bool) -> Structured:
             ("id", usernames),
             ("url", links),
         ],
-        last=[("id", leftover_numbers)] if leftover_ids else [],
+        last=[("code", random_tokens)] + ([("id", leftover_numbers)] if leftover_ids else []),
     )

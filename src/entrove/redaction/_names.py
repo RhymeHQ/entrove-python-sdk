@@ -18,6 +18,7 @@ from functools import cache, lru_cache
 from importlib.resources import files
 
 from ._heuristics import outside_placeholders
+from ._known import _COMMON as _KNOWN_COMMON
 from ._known import fold, name_finder
 
 type _Span = tuple[int, int]
@@ -90,6 +91,8 @@ class NameRules:
         self._never = {_folded(n) for n in never | not_names} | brands | _DATES
         self._given = given_names()
         self._wordlike = word_names() | self.stop
+        # Words too common to make a handle of ("mark2024", "card_number"); see `_tokens`.
+        self.common = frozenset(self._wordlike | _KNOWN_COMMON)
         signoffs = sorted(_SIGN_OFFS, key=lambda c: (-len(c), c))
         alternation = "|".join(r"\s{1,4}".join(map(re.escape, c.split())) for c in signoffs)
         self._lowercase_after = re.compile(

@@ -97,6 +97,7 @@ def _spec(**fields: object) -> dict[str, object]:
         ({"version": 2, "shapes": []}, "version must be 1"),
         ({"version": 1, "vocabulary": ["x"]}, "vocabulary entries are at most 100 characters"),
         ({"version": 1, "regions": ["XX"]}, "1 unknown regions"),
+        (_spec(asked=["pin"], value="{9:4}"), "a reply shape gives asked and value, and no mask or after"),
         ({"version": 1, "regions": [], "leftover_ids": True}, "leftover_ids needs regions"),
     ],
 )
@@ -137,6 +138,15 @@ def test_a_bad_spec_fails_at_load_without_quoting_examples(data, message):
             {"name": ["Jane"]},
             "14:02 CET Jane: hi. Janes Bruder. Kontoinhaber Jane van Dijk. Unfortunately Jane. Ama Jane,",
             "14:02 CET [name]: hi. [name]s Bruder. Kontoinhaber [name] [name]. Unfortunately [name]. [name] [name],",
+        ),
+        # A part that is a common word only where a name stands, a given name first in a sentence too; a handle built
+        # from a name is an [id].
+        (
+            {"name": ["Mark Card", "Jane Doe", "Alan Berg"]},
+            "My gift card was declined. Card Services said to mark it. Ok Mark, call me. Efternavn: Card\n"
+            "Login: janed84 or jane.doe, not balance_due",
+            "My gift card was declined. Card Services said to mark it. Ok [name], call me. Efternavn: [name]\n"
+            "Login: [id] or [id], not balance_due",
         ),
         # A part shorter than four letters only capitalised: "do" and "an" stay words.
         ({"name": ["Đỗ Văn An"]}, "do you have an update, An? Do", "do you have an update, [name]? [name]"),
@@ -214,14 +224,18 @@ Card 6036123456789012, serial 12345678901234567890, PIN for the return: 482. Lin
 CPR 010190-1234 (not 010190-1234@example.com or 5261-081238-4637), BSN 111000002, PESEL 44051401359, NL90 250524442116.45322346382. Sort code 12-34-56, account number 12345678.
 Venlig hilsen
 Runa van der Berg
-Thanks Runa, ticket 4412, 25.00 EUR, v1.2.3."""
+Thanks Runa, ticket 4412, 25.00 EUR, v1.2.3.
+Agent: What is the code on the gift card?
+Customer: KQ7M-P2XR-9TDF, I log in as jane_d92; gavekortet «ZX9K-Q2MP-7TAB» virker ikke, error code 5003."""
 CLEAN = """Dear Mr [name] this is [name] From: [name],
 Order [id] ([id]) failed with RE4012 / CARD_DECLINED.
 Card [card], serial [code], PIN for the return: [code]. Link: [url]
 CPR [id] (not [email] or [card]), BSN [id], PESEL [id], [iban].[id]. Sort code [code], account number [code].
 Venlig hilsen
 [name]
-Thanks Runa, ticket 4412, 25.00 EUR, v1.2.3."""
+Thanks Runa, ticket 4412, 25.00 EUR, v1.2.3.
+Agent: What is the code on the gift card?
+Customer: [code], I log in as [id]; gavekortet «[code]» virker ikke, error code 5003."""
 
 
 def test_the_example_spec_redacts_a_synthetic_ticket():
