@@ -301,8 +301,9 @@ def redact_activity(
         return _redact(text, heuristics=True, spec=spec, known=passes)
 
     def redact_key(text: str) -> Redacted:
-        # Without known values: a short name part ("Do") would otherwise refuse keys such as `do_not_contact`.
-        return _redact(text, heuristics=True, spec=spec)
+        # Without known values: a short name part ("Do") would otherwise refuse keys such as `do_not_contact`; and
+        # without a spec's regions, whose detectors read "username update" or "account v2" as holding an id.
+        return _redact(text, heuristics=True, spec=spec, structured=False)
 
     # By field name and unset fields left out, so validation sets exactly the fields the activity set.
     data = activity.model_dump(by_alias=False, exclude_unset=True)

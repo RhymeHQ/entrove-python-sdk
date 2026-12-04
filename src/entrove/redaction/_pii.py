@@ -28,7 +28,7 @@ from ._heuristics import PASSES, national_ids, outside
 from ._known import compile_known
 from ._mask import UUID_TOKEN
 from ._spec import RedactionSpec, name_neighbours, resolve
-from ._structured import structured
+from ._structured import structured as structured_passes
 
 type PiiKind = Literal["email", "phone", "card", "iban", "url", "ip", "dob", "id", "address", "code", "name"]
 KINDS: frozenset[str] = frozenset(typing.get_args(PiiKind.__value__))
@@ -247,9 +247,20 @@ def _one_line(pattern: re.Pattern[str]) -> re.Pattern[str]:
     return re.compile(source, pattern.flags)
 
 
-# With a spec's regions, the IBAN, card and phone rules stop at a line break.
-_ONE_LINE_RULES = [
-    (kind, _one_line(pattern) if kind in ("iban", "card", "phone") else pattern, spans)
+def _wrapped_cards(m: re.Match[str]) -> list[_Span]:
+    """`_card_spans`, but a card across a line break only in groups of four, as a mail client wraps one: a Luhn check
+    passes one run in ten, so a phone number and the time on the next line would otherwise read as a card."""
+    return [
+        (start, end)
+        for start, end in _card_spans(m)
+        if "\n" not in m.string[start:end] or all(len(g) == 4 for g in _DIGITS.findall(m.string, start, end))
+    ]
+
+
+# With a spec's regions, phone numbers stop at a line break ("+45 2789 9316\n2200 København"), and cards cross one only
+# as above. IBANs still do: their country code and mod-97 check decide where they end.
+_REGION_RULES = [
+    (kind, _one_line(pattern) if kind == "phone" else pattern, _wrapped_cards if kind == "card" else spans)
     for kind, pattern, spans in _RULES
 ]
 
@@ -263,14 +274,19 @@ type Known = Mapping[str, Iterable[str]]
 
 
 def _redact(
-    text: str, *, heuristics: bool, spec: RedactionSpec | None = None, known: list[_Pass] | None = None
+    text: str,
+    *,
+    heuristics: bool,
+    spec: RedactionSpec | None = None,
+    known: list[_Pass] | None = None,
+    structured: bool = True,
 ) -> Redacted:
-    working, kinds = _detect(text, heuristics=heuristics, spec=spec, known=known)
+    working, kinds = _detect(text, heuristics=heuristics, spec=spec, known=known, structured=structured)
     return Redacted(working.result(), frozenset(typing.cast(set[PiiKind], kinds)))
 
 
 def _detect(
-    text: str, *, heuristics: bool, spec: RedactionSpec | None, known: list[_Pass] | None
+    text: str, *, heuristics: bool, spec: RedactionSpec | None, known: list[_Pass] | None, structured: bool = True
 ) -> tuple[_Working, set[str]]:
     working = _Working(text, _keep(spec, known or []) if spec is not None else None)
     kinds: set[str] = set()
@@ -280,10 +296,10 @@ def _detect(
     if spec is not None:
         certain = _certain_cache(known or [], spec.unvalidated_finds())
         passes = [(kind, lambda t, f=find: outside(t, f(t), certain(t))) for kind, find in spec.early_passes()]
-    if spec is not None and spec.regions:
-        # A spec's regions add `_structured`'s passes around the built-in ones, and keep numbers to one line.
-        extra = structured(spec.regions, spec.leftover_ids)
-        rules = [(kind, lambda t, p=pattern, s=spans: _matches(t, p, s)) for kind, pattern, spans in _ONE_LINE_RULES]
+    if structured and spec is not None and spec.regions:
+        # A spec's regions add `_structured`'s passes around the built-in ones, and keep phone numbers to one line.
+        extra = structured_passes(spec.regions, spec.leftover_ids)
+        rules = [(kind, lambda t, p=pattern, s=spans: _matches(t, p, s)) for kind, pattern, spans in _REGION_RULES]
         passes += rules[:4] + extra.early + rules[4:] + extra.before_heuristics  # [:4]: email, URL, IP, IBAN
         passes += (extra.heuristics if heuristics else []) + extra.late
         passes += (known or []) + spec.passes() + extra.last

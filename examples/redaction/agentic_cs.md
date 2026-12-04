@@ -244,9 +244,9 @@ Unkeyed: one 11-digit number in several hundred passes the check, so a ticket nu
 ```json
 {
   "kind": "id",
-  "after": ["sort code", "sort-code", "reg.nr", "reg. nr", "reg nr", "regnr", "registreringsnummer", "bankleitzahl", "blz", "clearingnummer"],
+  "after": ["sort code", "sort-code"],
   "within_words": 3,
   "value": "{9:2}[ -]?{9:2}[ -]?{9:2}",
-  "examples": ["sort code 12-34-56", "Sort code: 123456", "Reg.nr 12 34 56"]
+  "examples": ["sort code 12-34-56", "Sort code: 123456", "sort code 12 34 56"]
 }
 ```

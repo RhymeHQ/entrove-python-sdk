@@ -68,7 +68,9 @@ _NOT_USERNAMES = frozenset(
     had not no reset password pw changed change still does doesn't can't cannot will would should
     """.split()
 )
-_AT_HANDLE = re.compile(r"(?<![\w@.\[])@[A-Za-z0-9_](?:[A-Za-z0-9_.]{0,28}[A-Za-z0-9_])?(?![\w@])")
+_AT_HANDLE = re.compile(
+    r"(?<![\w@.\[])@(?=[\w.]{0,29}[A-Za-z])[A-Za-z0-9_](?:[A-Za-z0-9_.]{0,28}[A-Za-z0-9_])?(?![\w@])"
+)
 
 
 def _handle_like(token: str) -> bool:
@@ -78,7 +80,12 @@ def _handle_like(token: str) -> bool:
 def _username_after(text: str, at: int, strong: bool) -> Span | None:
     gap = _USER_GAP.match(text, at)
     token = _HANDLE.match(text, gap.end() if gap else at)
-    if token is None or token[0].lower() in _NOT_USERNAMES or not (strong or _handle_like(token[0])):
+    if token is None or token[0].lower() in _NOT_USERNAMES or text[token.end() : token.end() + 1] in ("'", "’"):
+        return None
+    # After a weak word, a handle: not a number, date or amount ("account 500 EUR", "account 2026-10-27").
+    if not strong and (
+        not _handle_like(token[0]) or not any(c.isalpha() for c in token[0]) or amount(text, *token.span())
+    ):
         return None
     return token.span()
 
@@ -92,8 +99,8 @@ def usernames(text: str) -> list[Span]:
         strong = word["strong"] is not None
         found = _username_after(text, word.end(), strong)
         if found is None and strong:
-            line_end = text.find("\n", word.end())
-            end = min(word.end() + _USER_ROOM, line_end if line_end >= 0 else len(text))
+            line_end = text.find("\n", word.end(), word.end() + _USER_ROOM)
+            end = line_end if line_end >= 0 else min(word.end() + _USER_ROOM, len(text))
             if filler := _USER_FILLER.search(text, word.end(), end):
                 found = _username_after(text, filler.end(), strong)
         if found is not None:
@@ -119,7 +126,7 @@ def bank_numbers(text: str) -> list[Span]:
     except a ticket number ("refund for ticket 12345678") and an amount."""
     spans = []
     for m in _BANK_NUMBER.finditer(text):
-        line_start = max(text.rfind("\n", 0, m.start()) + 1, m.start() - _BANK_ROOM)
+        line_start = max(text.rfind("\n", max(0, m.start() - _BANK_ROOM), m.start()) + 1, m.start() - _BANK_ROOM)
         if (
             _BANK_WORD.search(text, line_start, m.start())
             and not amount(text, *m.span())
@@ -182,11 +189,14 @@ _BIRTH = (
     r"|fødd|född|geboren|geb\.|ur\.|naissance|née?|nacid[oa]|nací|nacimiento|born|f\.[ \t]?dato|f\.[ \t]?nac\.?"
     r"|dob|d\.o\.b\.?|bday|b-day|date[ \t_]?of[ \t_]?birth|data[ \t]+(?:di[ \t]+nascita|ur\.)"
 )
-_DOB = re.compile(rf"(?<![^\W_])(?i:{_BIRTH})(?![^\W_])[ \t:=,–—()-]*(?:[^\W\d][\w'’]*[ \t:,]+){{0,3}}?({_DATE})")
+_DOB = re.compile(
+    rf"(?<![^\W_])(?i:{_BIRTH})(?![^\W_])[ \t:=,–—()-]{{0,8}}(?:[^\W\d_][\w'’]{{0,40}}[ \t:,]{{1,4}}){{0,3}}?({_DATE})"
+)
 
 
 def dates_of_birth(text: str) -> list[Span]:
-    return [m.span(1) for m in _DOB.finditer(text)]
+    """Dates after a birth keyword, but none this year or later ("birthday present arrived on 27-10-2026")."""
+    return [m.span(1) for m in _DOB.finditer(text) if _year(m[1]) < date.today().year]
 
 
 _FULL_DATE = re.compile(
@@ -197,11 +207,23 @@ _FULL_DATE = re.compile(
 _ADULT = 13  # years: a full date this long ago or more is taken for a date of birth
 
 
+# A date after one of these starts or ends something other than a life: "customer since 2010-05-01".
+_NOT_BIRTH_BEFORE = re.compile(
+    r"(?i:since|from|until|till|created|opened|registered|joined|member|version|warranty|valid|expires?|expired"
+    r"|siden|fra|seit|ab|depuis|desde|sinds|vanaf|od|från)[ \t:]*(?:on|den|am|le|el|op)?[ \t]*$"
+)
+
+
 def old_dates(text: str) -> list[Span]:
-    """Full dates, with a day, a month and a four-digit year, at least `_ADULT` years ago: in a support ticket, almost
-    always someone's date of birth, whatever words come before it."""
+    """Full dates, with a day, a month and a four-digit year, at least `_ADULT` years before this year: in a support
+    ticket almost always someone's date of birth, whatever words come before it, unless a "since" or "version" word
+    does. The cut-off moves with the calendar, so the same text may redact differently from one year to the next."""
     latest = date.today().year - _ADULT
-    return [m.span() for m in _FULL_DATE.finditer(text) if 1900 <= _year(m[0]) <= latest]
+    return [
+        m.span()
+        for m in _FULL_DATE.finditer(text)
+        if 1900 <= _year(m[0]) <= latest and not _NOT_BIRTH_BEFORE.search(text, max(0, m.start() - 24), m.start())
+    ]
 
 
 def _year(found: str) -> int:
@@ -211,10 +233,12 @@ def _year(found: str) -> int:
 
 # --- the code window: not dates or amounts -----------------------------------------------------------------------
 
-_PLAIN_DATE = re.compile(r"\d{4}[-/.]\d{1,2}[-/.]\d{1,2}|\d{1,2}[-/.]\d{1,2}[-/.](?:\d{4}|\d{2})")
-_CURRENCY = r"[$€£¥]|(?i:usd|eur|gbp|dkk|sek|nok|chf|pln|kr|zł|euros?|dollars?|pounds?)(?![^\W\d_])"
-_AMOUNT_BEFORE = re.compile(rf"(?:{_CURRENCY})[ \t]?$")
-_AMOUNT_AFTER = re.compile(rf"[ \t]?(?:{_CURRENCY})")
+# With a four-digit year: "code 10-11-12" may well be a code.
+_PLAIN_DATE = re.compile(r"\d{4}[-/.]\d{1,2}[-/.]\d{1,2}|\d{1,2}[-/.]\d{1,2}[-/.]\d{4}")
+# Symbols, ISO codes in capitals, and currency words, each a whole word: not the "eur" of "Monsieur" or Danish "nok".
+_CURRENCY = r"(?:[$€£¥]|(?<![^\W\d_])(?:USD|EUR|GBP|DKK|SEK|NOK|CHF|PLN|zł|(?i:euros?|dollars?|pounds?))(?![^\W\d_]))"
+_AMOUNT_BEFORE = re.compile(rf"{_CURRENCY}[ \t]?$")
+_AMOUNT_AFTER = re.compile(rf"[ \t]?{_CURRENCY}")
 
 
 def amount(text: str, start: int, end: int) -> bool:
@@ -241,7 +265,9 @@ def not_dates_or_amounts(find: Find) -> Find:
 _NUMBER = re.compile(r"(?<![\w\[\]./:#@$€£+-])\d{6,24}(?![\w\]]|[.,:/-]\d)")
 _TICKET_WORDS = re.compile(
     r"(?i:ticket|tickets|ticketnummer|ticketnr|case|sag|sagsnummer|sagsnr|fall|vorgang|dossier|caso|zaak|zgłoszenie"
-    r"|zgłoszenia|ärende|incident|issue|build|version)[ \t]*(?:no\.?|nr\.?|number|nummer|n[º°])?[ \t:#]*$"
+    r"|zgłoszenia|ärende|incident|issue|build|version|order|ordre|ordrenummer|bestilling|bestellung|bestellnummer"
+    r"|commande|pedido|bestelling|zamówienie|zamówienia|invoice|faktura|fakturanummer|rechnung|facture|factura|factuur"
+    r"|booking|reservation|reference|ref|tracking|sendung|shipment)[ \t]*(?:no\.?|nr\.?|number|nummer|n[º°o])?[ \t:#]*$"
 )
 
 

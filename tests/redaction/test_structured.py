@@ -6,7 +6,8 @@ from pathlib import Path
 
 import pytest
 
-from entrove.redaction import Redacted, RedactionSpec, redact_text
+from entrove import Activity
+from entrove.redaction import Redacted, RedactionSpec, redact_activity, redact_text
 
 SPEC = RedactionSpec.load(Path(__file__).parents[2] / "examples/redaction/agentic_cs.json")
 
@@ -18,8 +19,12 @@ SPEC = RedactionSpec.load(Path(__file__).parents[2] / "examples/redaction/agenti
         ("ring 06 74 34 96 28, eller (020) 7946 0942", "ring [phone], eller [phone]"),
         ("Tlf. 27899316 / 602-698-042", "Tlf. [phone] / [phone]"),
         ("on 27-10-2026 for 1250 DKK, ticket 12345678", "on 27-10-2026 for 1250 DKK, ticket 12345678"),
-        # A number stops at a line break.
+        # A phone number stops at a line break; a checked card still crosses one.
         ("Tel. +45 27 89 93 16\n2200 people", "Tel. [phone]\n2200 people"),
+        ("kort 4111 1111\n1111 1111", "kort [card]"),
+        # Currency words are whole words ("Monsieur" isn't EUR); a code keeps its two-digit groups and its "kr".
+        ("Monsieur 06 74 34 96 28", "Monsieur [phone]"),
+        ("verification code 10-11-12, voucher code 4821 kr", "verification code [code], voucher code [code] kr"),
         # Addresses: a street with its flat, floor, postcode and town, across a line break before the town.
         ("Min adresse er Bøgevej 121a, st. th, 2200 København N. Tak", "Min adresse er [address]. Tak"),
         ("Jo\nFlat 6, 42 Church Drive\nBristol BS7 9XY\n", "Jo\n[address]\n"),
@@ -53,3 +58,9 @@ def test_leftover_ids_mask_numbers_but_not_ticket_numbers():
     assert redact_text("reissued under 87329715, see ticket 4070311", spec=spec).text == (
         "reissued under [id], see ticket 4070311"
     )
+
+
+def test_keys_are_checked_without_the_structured_detectors():
+    activity = Activity(external_id="zd:1", status="done", intent="username update")
+
+    assert redact_activity(activity, spec=SPEC).intent == "username update"

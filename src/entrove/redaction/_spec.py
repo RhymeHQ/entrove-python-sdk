@@ -454,8 +454,8 @@ class RedactionSpec:
         folded = frozenset(n.casefold() for n in not_names)
         names = NameRules(folded, vocabulary, _NOT_NEIGHBOURS)
         regions = _strings("regions", "regions", data.get("regions"), required=False)
-        if unknown := sorted(set(regions) - set(PLANS)):
-            raise RedactionSpecError(f"unknown regions {unknown}; use ISO codes from {sorted(PLANS)}")
+        if unknown := set(regions) - set(PLANS):
+            raise RedactionSpecError(f"{len(unknown)} unknown regions; use ISO codes from {sorted(PLANS)}")
         leftover_ids = _flag("spec", data, "leftover_ids")
         if leftover_ids and not regions:
             raise RedactionSpecError("leftover_ids needs regions")

@@ -96,7 +96,7 @@ def _spec(**fields: object) -> dict[str, object]:
         ({"version": 1, "shapes": [], "keep": [{"mask": "RE{9:4}", "examples": ["RE4111111111111111"]}]}, "keep 1"),
         ({"version": 2, "shapes": []}, "version must be 1"),
         ({"version": 1, "vocabulary": ["x"]}, "vocabulary entries are at most 100 characters"),
-        ({"version": 1, "regions": ["XX"]}, "unknown regions ['XX']"),
+        ({"version": 1, "regions": ["XX"]}, "1 unknown regions"),
         ({"version": 1, "leftover_ids": True}, "leftover_ids needs regions"),
     ],
 )

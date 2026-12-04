@@ -34,9 +34,13 @@ _HOUSE = (
 # --- streets -----------------------------------------------------------------------------------------------------
 
 _SUFFIX = (
-    r"(?:vej|vejen|gade|gaden|allé|alle|stræde|strædet|plads|pladsen|vænge|vænget|torv|torvet|have|haven|parken|bakke"
-    r"|bakken|toften|engen|løkke|stien|straße|strasse|str\.|weg|platz|allee|gasse|ring|damm|ufer|chaussee|pfad|steig"
-    r"|graben|straat|gracht|laan|plein|kade|singel|dijk|dreef|steeg|gatan|gata|vägen|väg|gate|gaten|veien|vei|torget)"
+    r"(?:vej|vejen|gade|gaden|allé|stræde|strædet|plads|pladsen|vænget|straße|strasse|str\.|weg|allee|gasse|chaussee"
+    r"|straat|gracht|laan|plein|kade|singel|gatan|vägen|veien)"
+)
+# Endings of other words too ("During", "Investigate", "Sitzplatz", "Käufer"): they need more of an address round them.
+_SUFFIX_WEAK = (
+    r"(?:alle|vænge|torv|torvet|have|haven|parken|bakke|bakken|toften|engen|løkke|stien|platz|ring|damm|ufer|pfad"
+    r"|steig|graben|dijk|dreef|steeg|gata|väg|gate|gaten|vei|torget)"
 )
 _TYPE_AFTER = (  # a separate word after the name, the number after it: "Søndre Allé 131", "Berliner Allee 33"
     r"(?:Allé|Alle|Vej|Gade|Plads|Stræde|Torv|Straße|Strasse|Str\.|Weg|Platz|Allee|Gasse|Damm|Ufer|Straat|Laan|Plein"
@@ -49,9 +53,12 @@ _EN_TYPE = (  # the English types, after a number and a name: "42 Church Road"
 # Also the names of other things ("3 Musketeers Way", "Boarding Gate"): they need more of an address round them.
 _TYPE_AMBIGUOUS = r"(?:Way|Drive|Dr\.?|Close|Place|Pl\.?|Court|Ct\.?|Park|View|End|Hill|Row|Walk|Rise|Green|Vale|Gate)"
 _TYPE_BEFORE_NAME = (  # a type before the name, the number after: "Calle Mayor 5", "ul. Długa 7"
-    r"(?:Calle|C/|Avda\.?|Avenida|Av\.|Plaza|Pza\.?|Paseo|Pº|Camino|Carrer|Ronda|Travesía|Via|Viale|Piazza|Corso|Rua"
-    r"|Largo|ul\.|al\.|pl\.|os\.|ulica|aleja|plac|osiedle|Am|An[ \t]der|An[ \t]den|Auf[ \t]der|Auf[ \t]dem|Im|In[ \t]der"
-    r"|Zum|Zur|Unter[ \t]den|Hinter[ \t]der)"
+    r"(?:Calle|C/|Avda\.?|Avenida|Av\.|Plaza|Pza\.?|Paseo|Pº|Camino|Carrer|Ronda|Travesía|Viale|Piazza|Corso|Rua"
+    r"|Largo|ul\.|al\.|pl\.|os\.|ulica|aleja|plac|osiedle)"
+)
+# Also ordinary words before a name and a number ("Am Montag 12 Uhr", "Via PayPal 50 EUR"): they need more.
+_TYPE_BEFORE_NAME_WEAK = (
+    r"(?:Via|Am|An[ \t]der|An[ \t]den|Auf[ \t]der|Auf[ \t]dem|Im|In[ \t]der|Zum|Zur|Unter[ \t]den|Hinter[ \t]der)"
 )
 _TYPE_BEFORE_NUMBER = (  # a number first, then a type and the name: "12 rue de Rivoli"
     r"(?i:rue|avenue|av\.|boulevard|bd|place|allée|impasse|chemin|quai|cours|route|passage|square|voie|sentier)"
@@ -69,7 +76,15 @@ _STREET = re.compile(
         ]
     )
 )
-_STREET_AMBIGUOUS = re.compile(rf"{_HOUSE_NOT_PLAIN},?[ \t]{{1,3}}(?:{_CAP}[ \t]+){{1,3}}{_TYPE_AMBIGUOUS}(?![\w])")
+_STREET_AMBIGUOUS = re.compile(
+    "|".join(
+        [
+            rf"{_HOUSE_NOT_PLAIN},?[ \t]{{1,3}}(?:{_CAP}[ \t]+){{1,3}}{_TYPE_AMBIGUOUS}(?![\w])",
+            rf"(?<![\w\[])(?:{_CAP}[ \t]+){{0,2}}[{_UP}]{_LO}{{1,30}}{_SUFFIX_WEAK}(?![\w])[ \t]{{1,3}}{_HOUSE}",
+            rf"(?<![\w\[]){_TYPE_BEFORE_NAME_WEAK}(?![\w])[ \t]{{0,3}}{_WORDS},?[ \t]{{1,3}}{_HOUSE}",
+        ]
+    )
+)
 # After an address word, or before a postcode and town: capitalised words and a number, or a number and capitalised
 # words.
 _STREET_LOOSE = re.compile(rf"(?:{_WORDS})[ \t]{{1,3}}{_HOUSE}|{_HOUSE_NOT_PLAIN},?[ \t]{{1,3}}(?:{_WORDS})")
@@ -89,7 +104,9 @@ _UNIT = (
     r"|(?:m|lok|mieszk)\.[ \t]?\d{1,4}"
     rf"|c/o[ \t]+{_CAP}(?:[ \t]+{_CAP}){{0,2}})(?![\w])"
 )
-_TOWN = rf"{_CAP}(?:[ \t]+(?:{_CONN}[ \t]+)?(?:{_CAP}|[{_UP}]{{1,2}}(?![\w]))){{0,2}}"
+_TOWN = (
+    rf"[{_UP}]{_LO}{{1,30}}(?:['’-]{_LO}{{1,30}})?(?:[ \t]+(?:{_CONN}[ \t]+)?(?:{_CAP}|[{_UP}]{{1,2}}(?![\w]))){{0,2}}"
+)
 _UK_POSTCODE = (
     r"(?:GIR ?0AA|(?:[A-Z][0-9]{1,2}|[A-Z][A-HJ-Y][0-9]{1,2}|[A-Z][0-9][A-Z]|[A-Z][A-HJ-Y][0-9][A-Z]?) ?[0-9][A-Z]{2})"
 )
@@ -102,6 +119,7 @@ _JOIN_LINE = r"(?:,?[ \t]{0,3}\r?\n[ \t]{0,3})"
 _UNIT_BEFORE = re.compile(rf"(?<![\w\[])(?:{_UNIT}){_JOIN}$")
 _AFTER = re.compile(rf"{_JOIN}(?:{_UNIT})(?![\w])")
 _POST_AFTER = re.compile(rf"(?:{_JOIN}|{_JOIN_LINE})(?:{_POSTTOWN})(?![\w-])")
+_YEAR = re.compile(r"(?:,?[ \t]{0,3}\r?\n?[ \t]{0,3})(?:19|20)\d\d(?!\d)")
 _UNIT_START = re.compile(rf"(?:{_UNIT}){_JOIN}")
 _POSTTOWN_START = re.compile(rf"(?:{_POSTTOWN})(?![\w-])")
 
@@ -153,9 +171,10 @@ def find_addresses(text: str) -> list[tuple[int, int]]:
         if joined or _on_own_line(text, start, end) or _cued_at(cues, start):
             spans.append((start, end))
     # Any capitalised words and a number, with a postcode and town after them: "Lange Voorhout 58, 2514 JK Den Haag".
+    # Not a date before a word ("On March 12, 2026 I ordered"): a year is never the postcode here.
     for m in _STREET_LOOSE.finditer(text):
         start, end, _, posted = _extend(text, *m.span())
-        if posted:
+        if posted and not _YEAR.match(text, m.end()):
             spans.append((start, end))
     for _, cue_end in cues:
         at = cue_end
