@@ -4,14 +4,16 @@ from __future__ import annotations
 
 import logging
 import time
+from pathlib import Path
 from typing import Any
 
 import pytest
 
 from entrove import Activity, ActivityRequest, EntroveError, ModelUsage, Reference, StepRef, ToolCall, WorkflowRef
-from entrove.redaction import RedactionRefused, redact_activity
+from entrove.redaction import RedactionRefused, RedactionSpec, redact_activity
 
 EMAIL = "jane.doe@example.com"
+SPEC = RedactionSpec.load(Path(__file__).parents[2] / "examples/redaction/agentic_cs.json")
 
 
 def _activity(**fields: Any) -> Activity:
@@ -75,14 +77,15 @@ def test_cuts_to_the_server_limit(field, text, expected):
         assert getattr(redact_activity(_activity(**{field: text})), field) == expected
 
 
-@pytest.mark.parametrize("unit", ["AB1-", "code ", "a.", "1-"])
-def test_a_field_at_its_limit_redacts_quickly(unit):
+@pytest.mark.parametrize("unit", ["AB1-", "code ", "a.", "1-", "Hi Jo ", "pin 1", "hi" + " " * 3998])
+@pytest.mark.parametrize("spec", [None, SPEC])
+def test_a_field_at_its_limit_redacts_quickly(unit, spec):
     # Inputs that once took seconds: every pattern does bounded work at each position, and a field is cut to its
-    # limit plus a little before it is redacted, so a longer one costs no more.
+    # limit plus a little before it is redacted, so a longer one costs no more. A spec's compiled masks are bounded too.
     activity = _activity(output=unit * 2000, input_text=(unit * 1000)[:4000])
 
     start = time.perf_counter()
-    redact_activity(activity)
+    redact_activity(activity, spec=spec, known={"name": ["Jo Hi"]} if spec else None)
 
     assert time.perf_counter() - start < 0.1
 

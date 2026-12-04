@@ -167,6 +167,20 @@ _ZIP_AFTER_STATE = re.compile(rf"(?<![\w-])((?:{_US_STATES})\s+)(\d{{5}}(?:-\d{{
 
 _PLACEHOLDER = re.compile(r"\[[a-z]+\]")
 
+
+def outside(text: str, spans: list[tuple[int, int]], covered: list[tuple[int, int]]) -> list[tuple[int, int]]:
+    """The `spans` that share no character with any of `covered`, in time linear in the text."""
+    taken = bytearray(len(text) + 1)
+    for start, end in covered:
+        taken[start:end] = b"\x01" * (end - start)
+    return [(s, e) for s, e in spans if not any(taken[s:e])]
+
+
+def outside_placeholders(text: str, spans: list[tuple[int, int]]) -> list[tuple[int, int]]:
+    """The `spans` that share no character with a placeholder such as `[id]`."""
+    return outside(text, spans, [m.span() for m in _PLACEHOLDER.finditer(text)])
+
+
 # --- codes, PINs and passwords ----------------------------------------------------------------------------------------
 
 _CODE_WORDS = "|".join(

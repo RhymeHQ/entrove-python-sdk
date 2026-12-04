@@ -7,18 +7,29 @@ Rules match a normalised copy of the text (each code point NFKC-normalised, zero
 match is masked at its span in the text as given, so text outside a mask is returned exactly as it was sent. UUIDs are
 set aside before any rule runs, so nothing inside one is ever masked, unless it is part of an email address.
 Every pattern does bounded work per position, so redaction time grows linearly with the text.
+
+A `RedactionSpec` adds the client's own shapes, keyword windows and name cues after the built-in rules; shapes with a
+validator run before them instead, outside emails and URLs, so their kind wins. The values its `keep` entries match are
+set aside with the UUIDs. `known` values are masked after the built-in rules too. With
+neither, redaction is exactly as without them.
 """
 
+import os
 import re
+import typing
 import unicodedata
 from bisect import bisect_left
-from collections.abc import Callable
+from collections.abc import Callable, Iterable, Mapping
 from dataclasses import dataclass
 from typing import Literal
 
-from ._heuristics import PASSES, national_ids
+from ._heuristics import PASSES, national_ids, outside
+from ._known import compile_known
+from ._mask import UUID_TOKEN
+from ._spec import RedactionSpec, name_neighbours, resolve
 
-type PiiKind = Literal["email", "phone", "card", "iban", "url", "ip", "dob", "id", "address", "code"]
+type PiiKind = Literal["email", "phone", "card", "iban", "url", "ip", "dob", "id", "address", "code", "name"]
+KINDS: frozenset[str] = frozenset(typing.get_args(PiiKind.__value__))
 
 
 @dataclass(frozen=True)
@@ -32,7 +43,9 @@ class Redacted:
 _ZERO_WIDTH = frozenset("\u200b\u200c\u200d\u2060\ufeff")
 _UUID = re.compile(r"(?<![0-9A-Fa-f])[0-9A-Fa-f]{8}(?:-[0-9A-Fa-f]{4}){3}-[0-9A-Fa-f]{12}(?![0-9A-Fa-f])")
 # A UUID is matched against as this one private-use character, which no rule matches or treats as part of a word.
-_UUID_TOKEN = "\U000f0000"
+_UUID_TOKEN = UUID_TOKEN
+# A value a spec keeps, likewise; a mask's `U` class matches only the UUID one.
+_KEEP_TOKEN = "\U000f0001"
 _EMAIL = re.compile(r"[A-Za-z0-9._%+-]{1,64}@[A-Za-z0-9-]{1,63}(?:\.[A-Za-z0-9-]{1,63}){0,8}\.[A-Za-z]{2,63}", re.ASCII)
 
 
@@ -42,7 +55,7 @@ class _Working:
     Masks are placeholders here; `result` puts them into the text as given at those spans.
     """
 
-    def __init__(self, given: str) -> None:
+    def __init__(self, given: str, keep: Callable[[str], list[tuple[int, int]]] | None = None) -> None:
         self.given = given
         chars: list[str] = []
         self.spans: list[tuple[int, int]] = []
@@ -58,6 +71,9 @@ class _Working:
         emails = [m.span() for m in _EMAIL.finditer(self.text)]
         uuids = [m.span() for m in _UUID.finditer(self.text)]
         self.replace(_UUID_TOKEN, [u for u in uuids if not any(s <= u[0] < e for s, e in emails)], mask=False)
+        if keep is not None:
+            # A kept value inside an email address or URL doesn't stop the address or URL from being found.
+            self.replace(_KEEP_TOKEN, outside(self.text, keep(self.text), _addresses(self.text)), mask=False)
 
     def replace(self, new: str, found: list[tuple[int, int]], *, mask: bool = True) -> None:
         """Replace each of `found` (sorted, not overlapping) with `new`, mapped to the span its characters came from."""
@@ -169,6 +185,9 @@ def _iban_spans(m: re.Match[str]) -> list[_Span]:
     return _longest_first(candidates)
 
 
+# Stops before brackets, so a placeholder inside a URL survives, and never ends on sentence punctuation.
+_URL = re.compile(r"\b(?:https?://|www\.)[^\s<>\"'\[\]]*[^\s<>\"'\[\].,;:!?)]", re.ASCII)
+_INTERNATIONAL_PHONE = re.compile(r"(?<![\w+])(?:\+|00)\d(?:[\s.()-]{0,2}\d){7,14}(?!\d)", re.ASCII)
 _OCTET = r"(?:25[0-5]|2[0-4]\d|1\d\d|[1-9]?\d)"
 
 # Order matters: an IBAN or card number would otherwise be partly read as a phone number, and an email or URL partly
@@ -180,8 +199,7 @@ _RULES: list[tuple[PiiKind, re.Pattern[str], _Spans]] = [
         _EMAIL,
         _whole(),
     ),
-    # Stops before brackets, so a placeholder inside a URL survives, and never ends on sentence punctuation.
-    ("url", re.compile(r"\b(?:https?://|www\.)[^\s<>\"'\[\]]*[^\s<>\"'\[\].,;:!?)]", re.ASCII), _whole()),
+    ("url", _URL, _whole()),
     ("ip", re.compile(rf"(?<![\w.]){_OCTET}(?:\.{_OCTET}){{3}}(?!\w|\.\d)", re.ASCII), _whole()),
     # Groups of letters and digits split by one or two spaces or a dash; the IBAN is found inside the run.
     (
@@ -192,7 +210,7 @@ _RULES: list[tuple[PiiKind, re.Pattern[str], _Spans]] = [
     # Groups of digits split by a dot, dash, en dash, or one or two spaces; the card is found inside the run.
     ("card", re.compile(r"(?<![A-Za-z0-9_+])\d+(?:(?:[.\-\u2013]|\s{1,2})\d+)*", re.ASCII), _card_spans),
     # International (`+` or `00`), North American, then national numbers with a trunk 0.
-    ("phone", re.compile(r"(?<![\w+])(?:\+|00)\d(?:[\s.()-]{0,2}\d){7,14}(?!\d)", re.ASCII), _whole()),
+    ("phone", _INTERNATIONAL_PHONE, _whole()),
     ("phone", re.compile(r"(?<![\w+])\(?\d{3}\)?[\s.-]?\d{3}[\s.-]\d{4}(?!\d)", re.ASCII), _whole()),
     ("phone", re.compile(r"(?<![\w+.-])0\d{2,4}[\s-]?\d{3,4}[\s-]?\d{3,4}(?!\d)", re.ASCII), _whole()),
 ]
@@ -202,19 +220,85 @@ def _matches(text: str, pattern: re.Pattern[str], spans: _Spans) -> list[_Span]:
     return [span for m in pattern.finditer(text) for span in spans(m)]
 
 
-def _redact(text: str, *, heuristics: bool) -> Redacted:
-    working = _Working(text)
-    kinds: set[PiiKind] = set()
-    passes: list[tuple[PiiKind, Callable[[str], list[_Span]]]] = [
-        (kind, lambda t, p=pattern, s=spans: _matches(t, p, s)) for kind, pattern, spans in _RULES
-    ]
+type _Pass = tuple[str, Callable[[str], list[_Span]]]
+type Known = Mapping[str, Iterable[str]]
+
+
+def _redact(
+    text: str, *, heuristics: bool, spec: RedactionSpec | None = None, known: list[_Pass] | None = None
+) -> Redacted:
+    working = _Working(text, _keep(spec, known or []) if spec is not None else None)
+    kinds: set[str] = set()
+    # A validated spec shape runs first, but never inside what a checked rule or a known value finds, which is then
+    # masked whole: see `_certain`.
+    passes: list[_Pass] = []
+    if spec is not None:
+        certain = _certain_cache(known or [], spec.unvalidated_finds())
+        passes = [(kind, lambda t, f=find: outside(t, f(t), certain(t))) for kind, find in spec.early_passes()]
+    passes += [(kind, lambda t, p=pattern, s=spans: _matches(t, p, s)) for kind, pattern, spans in _RULES]
     if heuristics:
         passes += PASSES
+    passes += (known or []) + (spec.passes() if spec is not None else [])
+    if spec is not None or known:
+        # Last, so a surname next to a known first name, or a cue's name, joins it; only with a spec or known values,
+        # so a `[name]` already in the text changes nothing without them.
+        passes.append(("name", name_neighbours(spec.not_names if spec is not None else frozenset())))
     for kind, find in passes:
         if found := find(working.text):
             kinds.add(kind)
-            working.replace(f"[{kind}]", found)
-    return Redacted(working.result(), frozenset(kinds))
+            working.replace(f"[{kind}]", _non_overlapping(found))
+    return Redacted(working.result(), frozenset(typing.cast(set[PiiKind], kinds)))
+
+
+def _addresses(text: str) -> list[_Span]:
+    """The spans of email addresses and URLs in `text`."""
+    return [m.span() for pattern in (_EMAIL, _URL) for m in pattern.finditer(text)]
+
+
+def _certain(text: str, finds: list[Callable[[str], list[_Span]]]) -> list[_Span]:
+    """What an early spec pass must not cut into: emails and URLs, mod-97-checked IBANs, Luhn-checked cards (looked
+    for with the IBANs blanked out, as the card rule sees the text once they're masked), international phone numbers
+    (`+` or `00`), and what `finds` find (known values, the spec's other shapes). National phone numbers aren't: a
+    dashed CPR is shaped like one, and the validated shape is the more certain."""
+    spans = _addresses(text)
+    ibans = [s for kind, pattern, f in _RULES if kind == "iban" for s in _matches(text, pattern, f)]
+    blanked = list(text)
+    for start, end in ibans:
+        blanked[start:end] = " " * (end - start)
+    cards = [s for kind, pattern, f in _RULES if kind == "card" for s in _matches("".join(blanked), pattern, f)]
+    phones = [m.span() for m in _INTERNATIONAL_PHONE.finditer(text)]
+    return spans + ibans + cards + phones + [span for find in finds for span in find(text)]
+
+
+def _certain_cache(known: list[_Pass], shapes: list[Callable[[str], list[_Span]]]) -> Callable[[str], list[_Span]]:
+    """`_certain`, worked out again only when an early pass has changed the text."""
+    last: list[tuple[str, list[_Span]]] = []
+
+    def certain(text: str) -> list[_Span]:
+        if not last or last[0][0] != text:
+            last[:] = [(text, _certain(text, [find for _, find in known] + shapes))]
+        return last[0][1]
+
+    return certain
+
+
+def _keep(spec: RedactionSpec, known: list[_Pass]) -> Callable[[str], list[_Span]]:
+    """The spec's keep spans, but none that overlaps a known value: those are certain ("Runa" in a known "Runa Hansen")."""
+    return lambda t: outside(t, spec.keep_spans(t), [span for _, find in known for span in find(t)])
+
+
+def _non_overlapping(spans: list[_Span]) -> list[_Span]:
+    """`spans` sorted, without any that overlap one before it: a spec's passes may find overlapping spans."""
+    chosen: list[_Span] = []
+    for start, end in sorted(set(spans)):
+        if not chosen or start >= chosen[-1][1]:
+            chosen.append((start, end))
+    return chosen
+
+
+def known_passes(known: Known | None) -> list[_Pass]:
+    """The passes that mask `known` values; see `_known`."""
+    return compile_known(known, KINDS) if known else []
 
 
 def redact_patterns(text: str) -> Redacted:
@@ -222,22 +306,33 @@ def redact_patterns(text: str) -> Redacted:
     return _redact(text, heuristics=False)
 
 
-def redact_text(text: str) -> Redacted:
-    """Replace contact details, payment numbers, dates of birth, national ids and addresses with their [kind]."""
-    return _redact(text, heuristics=True)
+def redact_text(
+    text: str, *, spec: RedactionSpec | str | os.PathLike[str] | None = None, known: Known | None = None
+) -> Redacted:
+    """Replace contact details, payment numbers, dates of birth, national ids and addresses with their [kind].
+
+    `spec` adds a client's own shapes, keep list and name cues (a `RedactionSpec`, or a spec file's path, loaded once).
+    `known` maps a kind to values the caller already holds, such as `{"name": ["Jane Doe"], "id": ["E-…"]}`, masked
+    wherever they appear; a name's parts too.
+    """
+    return _redact(text, heuristics=True, spec=resolve(spec), known=known_passes(known))
 
 
 # What can't be masked in an id without breaking it, so an activity with one in an id is not sent.
 _UNMASKABLE: set[PiiKind] = {"email", "phone", "card", "iban"}
 
 
-def holds_unmaskable_pii(text: str) -> bool:
-    """Whether an id holds an email, phone, card or IBAN number, or a national id. A UUID never does.
+def holds_unmaskable_pii(text: str, spec: RedactionSpec | None = None) -> bool:
+    """Whether an id holds an email, phone, card or IBAN number, or a national id, or a spec shape marked
+    `refuse_in_ids`. A UUID never does.
 
     A match made of digits alone is taken for a numeric ticket or order id, which may happen to pass a Luhn or NIR check
-    or look like a national phone number; a phone written with `+`, spaces or dashes still counts.
+    or look like a national phone number; a phone written with `+`, spaces or dashes still counts. A spec shape counts
+    even when it is digits alone.
     """
     text = _Working(text).text
+    if spec is not None and spec.refused_in_ids(text):
+        return True
     found = [
         text[start:end]
         for kind, pattern, spans in _RULES

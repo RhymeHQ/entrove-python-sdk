@@ -2,18 +2,23 @@
 
 Call `redact_activity(activity)` on each activity before posting it, and `redact_text` on a `search_intents` summary.
 Both run regex patterns (emails, phone numbers, card numbers, IBANs, URLs and IPv4 addresses) and then rule-based
-detectors (dates of birth, national ids, addresses, codes). Names can't be caught by rule, so they aren't masked.
+detectors (dates of birth, national ids, addresses, codes). No built-in rule catches names; pass `known` values (the
+requester's name, say) and a `RedactionSpec` with name cues for those. A spec, loaded from the client's own JSON or
+Markdown file, adds its own id shapes, keyword windows and values to keep, all model-free.
 `redact_activity` raises `RedactionRefused` when an id holds PII: the caller decides what to send. Entrove's own DLP on
 receipt is the fail-safe.
 """
 
 from ._activity import RedactionRefused, redact_activity
 from ._pii import PiiKind, Redacted, redact_text
+from ._spec import RedactionSpec, RedactionSpecError
 
 __all__ = [
     "PiiKind",
     "Redacted",
     "RedactionRefused",
+    "RedactionSpec",
+    "RedactionSpecError",
     "redact_activity",
     "redact_text",
 ]
