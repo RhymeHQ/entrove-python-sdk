@@ -3,8 +3,10 @@
 The redactor returns text with `[kind]` placeholders and leaves everything else as given, so the output is aligned
 back to the input: each literal stretch between placeholders is found in the input in order, and what lies between is
 what a placeholder replaced. Whitespace is never counted, so "Anna Larsen" masked as "[name] [name]" counts as
-fully masked. When two placeholders sit next to each other the split between them is a guess; it affects only which
-kind a character is credited to, never whether it was masked.
+fully masked. Each literal stretch is taken at its leftmost match, so if the same text also occurs inside the masked
+stretch before it, the split lands early: with whitespace between two placeholders that only moves kind credit, but a
+non-space literal such as ", " found too early would count a masked character as kept. Checked against the
+redactor's own masks on these templates, it doesn't happen in practice.
 """
 
 from __future__ import annotations
@@ -16,6 +18,7 @@ from dataclasses import dataclass, field
 
 from .generate import ACCEPTED, Sample, Span
 
+_CAPITALISED = "capitalised_word"
 _PLACEHOLDER = re.compile(r"\[([a-z][a-z0-9_]{0,31})\]")
 
 
@@ -70,9 +73,9 @@ class _Tally:
             self.touched += 1
             self.right_kind += right_kind
 
-    def row(self) -> dict[str, float | int]:
-        def ratio(a: int, b: int) -> float:
-            return round(a / b, 4) if b else float("nan")
+    def row(self) -> dict[str, float | int | None]:
+        def ratio(a: int, b: int) -> float | None:
+            return round(a / b, 4) if b else None
 
         return {
             "n": self.spans,
@@ -106,15 +109,17 @@ class Report:
     leaks: list[Leak] = field(default_factory=list)
 
     def as_dict(self) -> dict[str, object]:
-        survived = sum(s for s, _ in self.negatives.values())
-        negatives = sum(n for _, n in self.negatives.values())
+        # Capitalised template words outnumber every other negative and nothing masks them, so they'd swamp the
+        # headline; they keep their own row.
+        counted = [pair for kind, pair in self.negatives.items() if kind != _CAPITALISED]
+        survived, negatives = sum(s for s, _ in counted), sum(n for _, n in counted)
         return {
             "samples": self.samples,
             "align_errors": len(self.align_errors),
             "overall": {
                 **self.overall.row(),
-                "precision": round(self.masked_in_gold / self.masked_total, 4) if self.masked_total else float("nan"),
-                "negative_survival": round(survived / negatives, 4) if negatives else float("nan"),
+                "precision": round(self.masked_in_gold / self.masked_total, 4) if self.masked_total else None,
+                "negative_survival": _survival([survived, negatives]),
                 "negatives": negatives,
             },
             "by_kind": {k: t.row() for k, t in sorted(self.by_kind.items())},
@@ -127,9 +132,9 @@ class Report:
         }
 
 
-def _survival(pair: list[int]) -> float:
+def _survival(pair: list[int]) -> float | None:
     survived, n = pair
-    return round(survived / n, 4) if n else float("nan")
+    return round(survived / n, 4) if n else None
 
 
 def _counted(text: str, span: Span) -> list[int]:
@@ -149,8 +154,8 @@ def score(samples: Iterable[Sample], outputs: Iterable[str]) -> Report:
         for span in sample.spans:
             idx = _counted(sample.text, span)
             in_gold.update(idx)
-            kinds = [mask[i] for i in idx if mask[i]]
-            right = max(set(kinds), key=kinds.count) in ACCEPTED[span.kind] if kinds else None
+            kinds = [k for i in idx if (k := mask[i])]
+            right = max(sorted(set(kinds)), key=kinds.count) in ACCEPTED[span.kind] if kinds else None
             for tally in (
                 report.overall,
                 report.by_kind[span.kind],
@@ -165,7 +170,10 @@ def score(samples: Iterable[Sample], outputs: Iterable[str]) -> Report:
         report.masked_in_gold += len(masked & in_gold)
         for neg in sample.negatives:
             survived = not any(mask[i] for i in range(neg.start, neg.end))
-            for pair in (report.negatives[neg.kind], report.negatives_by_lang[sample.lang]):
+            pairs = [report.negatives[neg.kind]]
+            if neg.kind != _CAPITALISED:
+                pairs.append(report.negatives_by_lang[sample.lang])
+            for pair in pairs:
                 pair[0] += survived
                 pair[1] += 1
     return report

@@ -26,8 +26,8 @@ tickets every time. Each ticket has gold spans `{start, end, kind, detail}` and 
 - **PII kinds:** `name` (first, last, full, lowercase, possessive, initial, `LAST, FIRST` headers; local, non-European
   and word-like names such as Grace or June), `email`, `phone` (national and international formats per country),
   `address` (street forms, flats and floors, postcodes and towns per country), `dob`, `national_id` (DK CPR, SE
-  personnummer, NL BSN, PL PESEL, UK NINO, ES NIF/NIE, FR NIR, DE Steuer-ID, all with valid check digits), `card`
-  (Luhn-valid Visa/MC/Amex and non-Luhn gift PANs), `pin`, `gift_code`, `card_serial`, `iban` (valid), `bank_account`,
+  personnummer, NL BSN, PL PESEL, UK NINO, ES NIF/NIE, FR NIR, DE Steuer-ID, valid check digits and structure), `card`
+  (Luhn-valid Visa/MC/Amex and non-Luhn gift PANs), `pin`, `gift_code`, `card_serial`, `iban` (mod-97 valid), `bank_account`,
   `sort_code`, `username`, `payout_link`, `order_id` (`E-`/`O-` + 26 base32), `shop_ref` (`slug:digits`).
 - **Hard negatives:** Runa error codes (`RE…`, `EC…`, `CARD_DECLINED`), Zendesk ticket ids, amounts, dates that
   aren't birth dates, timestamps, versions, SKUs, brands, help-centre terms, and every capitalised word in a
@@ -50,6 +50,6 @@ given), so each input character is known to be masked or kept. Whitespace isn't 
 | missed rate | gold spans with no character masked |
 | kind accuracy | of the spans touched, those whose main placeholder kind fits (`generate.ACCEPTED`) |
 | precision | masked characters that lie inside a gold span |
-| negative survival | negative spans with no character masked |
+| negative survival | negative spans with no character masked; the headline and per-language figures leave out `capitalised_word`, which has its own row |
 
 `--show-leaks K` prints K leaked spans, taken in turn from each kind, with the gold and the redacted context.

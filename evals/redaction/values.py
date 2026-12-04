@@ -108,14 +108,15 @@ def person(rng: random.Random, lang: str) -> Person:
     return Person(first, last, lang)
 
 
+# Reserved domains only (RFC 2606 / 6761), so no generated address can be a real mailbox.
 _WEBMAIL = {
-    "en": ["gmail.com", "outlook.com", "example.co.uk", "mail.test"],
-    "da": ["gmail.com", "hotmail.dk", "example.dk", "post.test"],
-    "de": ["web.de", "gmx.de", "example.de", "mail.test"],
-    "fr": ["orange.fr", "free.fr", "example.fr", "mail.test"],
-    "es": ["gmail.com", "hotmail.es", "example.es", "correo.test"],
-    "nl": ["ziggo.nl", "gmail.com", "example.nl", "mail.test"],
-    "pl": ["wp.pl", "onet.pl", "example.pl", "poczta.test"],
+    "en": ["example.com", "example.co.uk", "mail.test", "webmail.example"],
+    "da": ["example.dk", "post.test", "webmail.example", "example.com"],
+    "de": ["example.de", "mail.test", "webmail.example", "example.com"],
+    "fr": ["example.fr", "mail.test", "webmail.example", "example.com"],
+    "es": ["example.es", "correo.test", "webmail.example", "example.com"],
+    "nl": ["example.nl", "mail.test", "webmail.example", "example.com"],
+    "pl": ["example.pl", "poczta.test", "webmail.example", "example.com"],
 }
 
 
@@ -152,8 +153,8 @@ def phone(rng: random.Random, lang: str) -> str:
                 f"07700 {n}",
                 f"07700{n}",
                 f"+447700{n}",
-                f"(020) 7946 {d(4)}",
-                f"+44 (0)20 7946 {d(4)}",
+                f"(020) 7946 0{d(3)}",
+                f"+44 (0)20 7946 0{d(3)}",
                 f"+1 (555) 01{d(1)}-{d(4)}",
                 f"555.01{d(1)}.{d(4)}",
                 f"+353 87 {d(3)} {d(4)}",
@@ -318,6 +319,10 @@ def birth(rng: random.Random) -> tuple[int, int, int]:
     return rng.randint(1948, 2006), rng.randint(1, 12), rng.randint(1, 28)
 
 
+def _ordinal(d: int) -> str:
+    return "th" if 11 <= d <= 13 else {1: "st", 2: "nd", 3: "rd"}.get(d % 10, "th")
+
+
 def dob(rng: random.Random, lang: str) -> str:
     y, m, d = birth(rng)
     month = _MONTHS[lang][m - 1]
@@ -329,7 +334,7 @@ def dob(rng: random.Random, lang: str) -> str:
         f"{d:02}/{m:02}/{y % 100:02}",
     ]
     if lang == "en":
-        forms += [f"{d} {month} {y}", f"{month} {d}, {y}", f"{d}{'th' if d > 3 else 'st'} {month[:3]} {y}"]
+        forms += [f"{d} {month} {y}", f"{month} {d}, {y}", f"{d}{_ordinal(d)} {month[:3]} {y}"]
     elif lang == "es":
         forms += [f"{d} de {month} de {y}"]
     elif lang == "da":
@@ -344,8 +349,13 @@ def dob(rng: random.Random, lang: str) -> str:
 
 def dk_cpr(rng: random.Random) -> str:
     y, m, d = birth(rng)
+    # The seventh digit and the two-digit year together give the century.
+    if y >= 2000:
+        sevenths = "456789"
+    else:
+        sevenths = "0123" + ("49" if y % 100 >= 37 else "")
     while True:
-        body = f"{d:02}{m:02}{y % 100:02}" + digits(rng, 4)
+        body = f"{d:02}{m:02}{y % 100:02}" + rng.choice(sevenths) + digits(rng, 3)
         # Mod-11 is no longer required for new CPRs; keep both kinds.
         if (
             rng.random() < 0.5
@@ -405,7 +415,14 @@ def fr_nir(rng: random.Random) -> str:
 
 
 def de_steuer_id(rng: random.Random) -> str:
-    body = str(rng.randint(1, 9)) + digits(rng, 9)
+    # Of the first ten digits exactly one appears twice and the rest once; the first isn't 0.
+    while True:
+        pool = rng.sample(string.digits, 9)
+        pool.append(rng.choice(pool))
+        rng.shuffle(pool)
+        if pool[0] != "0":
+            break
+    body = "".join(pool)
     product = 10
     for c in body:
         total = (int(c) + product) % 10 or 10

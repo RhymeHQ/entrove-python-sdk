@@ -11,7 +11,6 @@ import argparse
 import dataclasses
 import inspect
 import json
-import math
 import sys
 import time
 from collections.abc import Callable
@@ -33,8 +32,10 @@ def _redactor(spec: str | None) -> Callable[[str], str]:
 
 
 def _fmt(x: object) -> str:
+    if x is None:
+        return "  -  "
     if isinstance(x, float):
-        return "  -  " if math.isnan(x) else f"{x:5.3f}"
+        return f"{x:5.3f}"
     return str(x)
 
 
@@ -67,7 +68,8 @@ def _print(split: str, report: Report, data: dict[str, object], seconds: float, 
     print(_table("negative", data["negatives"], ["n", "survival"]))  # type: ignore[arg-type]
     print(
         f"\nprecision (masked chars inside gold spans): {_fmt(overall['precision'])}   "
-        f"negative survival: {_fmt(overall['negative_survival'])} of {overall['negatives']}"
+        f"negative survival (not counting capitalised words): {_fmt(overall['negative_survival'])} "
+        f"of {overall['negatives']}"
     )
 
 
