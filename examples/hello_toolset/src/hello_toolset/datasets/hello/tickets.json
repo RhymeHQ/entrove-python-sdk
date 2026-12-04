@@ -1,0 +1,12 @@
+[
+ {"number": 1, "url": "https://help.example.com/tickets/1", "agents": ["librarian"],
+  "requester_email": "ada.reed@example.com", "requester_name": "Ada Reed", "subject": "Renew my book",
+  "messages": [{"author": "customer", "body": "Can you renew loan L-1 please?"}], "expect": "reply_to_customer"},
+ {"number": 2, "url": "https://help.example.com/tickets/2", "agents": ["librarian"],
+  "requester_email": "ben.cole@example.com", "requester_name": "Ben Cole", "subject": "One more renewal?",
+  "messages": [{"author": "customer", "body": "Could I renew L-2 once more?"}], "expect": "reply_to_customer"},
+ {"number": 3, "url": "https://help.example.com/tickets/3", "agents": ["librarian"],
+  "requester_email": "cara.diaz@example.com", "requester_name": "Cara Diaz", "subject": "Is it in?",
+  "messages": [{"author": "customer", "body": "Do you have Rivers of Salt on the shelf?"}],
+  "expect": "reply_to_customer"}
+]
