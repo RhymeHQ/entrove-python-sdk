@@ -11,7 +11,9 @@ against the same store and `clock`:
   `held` until that lease runs out, whatever its own `lease_seconds`; an activity posted as `pending`, or released,
   has no lease and is claimable at once.
 - `release_claim` ends the live lease of the token that holds it (`released`); otherwise it is `not_held`, or
-  `finished` for a done, handed_over or no_action activity.
+  `finished` for a done, handed_over, no_action or cancelled activity.
+- A `cancelled` activity (stopped from the platform) stays `cancelled`: a claim is `finished`, and a post is written
+  (`updated`) without changing the status, with a `cancelled` warning.
 
 A claim that creates an activity keeps its `request`. Nothing else is modelled: no other field is stored or merged
 (so a takeover of a `failed` activity has no per-run fields to reset), `search_intents` returns all of `intents`, and
@@ -56,6 +58,7 @@ from .types import (
     Intent,
     IntentSearchResult,
     ItemError,
+    ItemWarning,
     Me,
     MeAgent,
     MeKey,
@@ -67,7 +70,7 @@ from .types import (
     WorkflowPrompt,
 )
 
-_FINAL = {ActivityStatus.DONE, ActivityStatus.HANDED_OVER, ActivityStatus.NO_ACTION}
+_FINAL = {ActivityStatus.DONE, ActivityStatus.HANDED_OVER, ActivityStatus.NO_ACTION, ActivityStatus.CANCELLED}
 _NOT_FINAL = {ActivityStatus.PENDING, ActivityStatus.FAILED}
 
 
@@ -185,6 +188,10 @@ class _Recorder:
                 updated_at=now,
             )
             result = "created"
+        elif stored.status == ActivityStatus.CANCELLED:
+            # Stopped from the platform: the post is written, but the status stays `cancelled`.
+            stored = stored.model_copy(update={"updated_at": now})
+            result = "updated"
         elif stored.status in _FINAL and status in _NOT_FINAL:
             result = "stale"
         else:
@@ -193,8 +200,14 @@ class _Recorder:
         if stored.status != ActivityStatus.PENDING:
             self._leases.pop(external_id, None)
         self.activities[external_id] = stored
+        warnings = [ItemWarning(code="cancelled")] if stored.status == ActivityStatus.CANCELLED else []
         return ActivityResult(
-            index=index, external_id=external_id, result=result, activity_id=stored.id, resolved=ResolvedLinks()
+            index=index,
+            external_id=external_id,
+            result=result,
+            activity_id=stored.id,
+            resolved=ResolvedLinks(),
+            warnings=warnings,
         )
 
     def _claim(

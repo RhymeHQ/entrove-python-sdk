@@ -67,6 +67,7 @@ Both clients use [HTTPX2](https://github.com/pydantic/httpx2). To configure prox
 - Setting a field to **`None`** clears it. That works for the text fields (`requester`, `ask`, `summary`, `outcome`, `escalation_reason`, `output`, `input_text`), `duration_ms`, `usage`, `tools` and a reference's `url`. Every other field can't be null: `Activity(action=None)` raises `ValueError`, so leave the field unset instead.
 - `request`, `occurred_at`, `workflow`, `step`, `intent` and `mode` are set once. A later, different value is ignored with an `immutable_field_ignored` warning. `metadata` is merged into the stored metadata.
 - `done`, `handed_over` and `no_action` are final. A later `pending` or `failed` comes back with result `stale`, and nothing is written.
+- `cancelled` is set only by Entrove, when a run is stopped from the platform, and is final too: a later post is written but the status stays `cancelled`, and its result carries a `cancelled` warning.
 - A batch is 1–100 activities. Each item gets its own result (`created`, `updated`, `stale`, `rejected`, or `not_held` when another worker's live claim holds the activity), so a `200` can still contain items that weren't written; `batch.rejected` lists them:
 
 ```python
@@ -168,7 +169,7 @@ with client.claim("zendesk:4822:1", lease_seconds=300) as claim:  # a lease long
         claim.finish(Activity(external_id="zendesk:4822:1", status="done", output=output))
 ```
 
-- **Run the turn only if `claim.ok`**, which is true when `claim.result` is `claimed`. `held` means another worker's lease is still fresh, and `finished` means the activity is `done`, `handed_over` or `no_action`. On either of those the block should do nothing, and leaving it posts nothing.
+- **Run the turn only if `claim.ok`**, which is true when `claim.result` is `claimed`. `held` means another worker's lease is still fresh, and `finished` means the activity is `done`, `handed_over`, `no_action` or `cancelled`. On either of those the block should do nothing, and leaving it posts nothing.
 - **`claim.finish(activity)`** posts the turn's final activity under the claimed external id, with the claim's token. A plain dict can leave out `externalId`; a different id raises `ValueError`, and a second `finish` raises `RuntimeError`. If another worker's lease holds the turn, the server writes nothing and answers `not_held`: `finish()` raises `ClaimLost`, and leaving the block posts nothing.
 - **`claim.renew()`** claims the turn again, atomically, restarting the lease during a long turn. If another worker has taken it over meanwhile, it raises `ClaimLost`: stop the turn there. Call it before any write outside Entrove, such as replying to the customer, so a turn whose lease ran out never writes twice.
 - **`claim.release()`** hands the turn back without finishing it: the lease ends now, the activity stays `pending`, and the next worker can claim it at once. It returns a `ClaimRelease`, and the handle is then done: `finish()`, `renew()` and a second `release()` raise `RuntimeError`, and leaving the block posts nothing.
@@ -176,6 +177,7 @@ with client.claim("zendesk:4822:1", lease_seconds=300) as claim:  # a lease long
 - **If the block returns after a `finish()` that was rejected or raised** (say, a connection error), leaving it posts `failed` the same way, since the turn ran but may be unrecorded.
 - **If the block returns without trying to finish**, leaving it releases the claim, as `release()` does. If the release fails, that error is only logged, by type, on the `entrove` logger, and the turn waits out its lease.
 - **After `ClaimLost`** leaving the block posts and releases nothing, since the turn is now another worker's.
+- **If the run is stopped from the platform**, the activity becomes `cancelled`: `renew()` and `finish()` raise `ClaimCancelled`, a `ClaimLost`, so stop the turn as you would for `ClaimLost`. `finish()`'s post is still written, but the activity stays `cancelled`. Leaving the block posts and releases nothing. A `claim()` on an activity that is already cancelled comes back `finished`, with `claim.activity.status` `cancelled`, and is not `ok`.
 - **`claim.activity`** is the activity after the last claim or renewal, the same as `get_activity` returns.
 
 `AsyncEntrove.claim()` works the same way with `async with`, `await claim.finish(...)`, `await claim.renew()` and `await claim.release()`.
@@ -200,7 +202,7 @@ if client.claim_activity("zendesk:4822:1", lease_seconds=300, claim_token=token)
 
 Without `claim_token=`, each `claim_activity` call generates its own token and reuses it across that call's own retries, so a lost response the client retries is still `claimed`. A second call without the token is a different claim: it comes back `held` against your own lease, and the turn waits until the lease expires (it never runs twice).
 
-`release_claim(external_id, claim_token=token)` ends the lease held under `token` without finishing the turn. It returns a `ClaimRelease` whose `result` is `released` (the lease has ended; the activity stays `pending` and can be claimed at once), `not_held` (another token holds the lease, there is no live claim, or the activity is `failed`) or `finished` (the activity is `done`, `handed_over` or `no_action`). An id nothing was posted or claimed under raises `NotFoundError`.
+`release_claim(external_id, claim_token=token)` ends the lease held under `token` without finishing the turn. It returns a `ClaimRelease` whose `result` is `released` (the lease has ended; the activity stays `pending` and can be claimed at once), `not_held` (another token holds the lease, there is no live claim, or the activity is `failed`) or `finished` (the activity is `done`, `handed_over`, `no_action` or `cancelled`). An id nothing was posted or claimed under raises `NotFoundError`.
 
 ### Tool calls
 

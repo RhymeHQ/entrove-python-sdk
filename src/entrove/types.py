@@ -75,11 +75,14 @@ class _Response(BaseModel):
 
 
 class ActivityStatus(StrEnum):
+    """`cancelled` is set only by Entrove, when a run is stopped from the platform: an agent never posts it."""
+
     DONE = "done"
     PENDING = "pending"
     HANDED_OVER = "handed_over"
     FAILED = "failed"
     NO_ACTION = "no_action"
+    CANCELLED = "cancelled"
 
 
 class ActivityMode(StrEnum):
@@ -391,8 +394,8 @@ class ActivityClaim(_Response):
     `claimed`: the activity was new, `failed`, `pending` with no live lease (posted as `pending`, released, or its
     holder's lease ran out), or `pending` under the same claim token; it is now `pending` and yours, under a lease of
     this claim's `lease_seconds` from now. `held`: another claim token's lease has not run out (whatever this call's
-    `lease_seconds`). `finished`: it is done, handed over or no_action.
-    `activity` is the activity after the claim.
+    `lease_seconds`). `finished`: it is done, handed over, no_action or cancelled (stopped from the platform; see
+    `activity.status`). `activity` is the activity after the claim.
     """
 
     request_id: str
@@ -411,7 +414,7 @@ class ClaimRelease(_Response):
 
     `released`: the claim token held the lease, which has now ended; the activity stays `pending` and can be claimed at
     once. `not_held`: another claim token holds the lease, there is no live claim, or the activity is `failed`.
-    `finished`: it is done, handed over or no_action.
+    `finished`: it is done, handed over, no_action or cancelled.
     """
 
     request_id: str | None = None

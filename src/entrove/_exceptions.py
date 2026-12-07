@@ -99,6 +99,19 @@ class ClaimLost(EntroveError):
         self.result = result
 
 
+class ClaimCancelled(ClaimLost):
+    """The run was stopped from the platform: `Claim.renew()` found the activity `cancelled`, or `Claim.finish()`'s
+    post came back with a `cancelled` warning (the post was written, and the activity stays `cancelled`).
+
+    A `ClaimLost`, so code that stops on `ClaimLost` stops here too. Leaving the `claim()` block posts nothing more.
+    """
+
+    def __init__(self, external_id: str, result: str) -> None:
+        EntroveError.__init__(self, f"the run on {external_id!r} was cancelled from the platform")
+        self.external_id = external_id
+        self.result = result
+
+
 class PostAllError(EntroveError):
     """`post_all` stopped on an error splitting can't fix (network, 5xx, 429, auth); the error is `__cause__`.
 

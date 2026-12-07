@@ -12,7 +12,9 @@ from entrove import (
     ActivityBatchResult,
     ActivityRequest,
     ActivityResult,
+    ActivityStatus,
     BatchCounts,
+    ClaimCancelled,
     ClaimLost,
     IntentSearchResult,
     InternalServerError,
@@ -179,6 +181,11 @@ def test_fake_release_ends_only_the_live_holders_lease(status, age, token, resul
         assert fake.claim_activity("t1", lease_seconds=300, claim_token="b").result == "claimed"
 
 
+def _cancel(fake, external_id="t1"):
+    """Stop the run from the platform, as Entrove does: the activity becomes `cancelled` and its lease is cleared."""
+    fake.activities[external_id] = fake.activities[external_id].model_copy(update={"status": ActivityStatus.CANCELLED})
+
+
 def _turn(handle, fake, block):
     """What an agent's `with` block does with its claim."""
     if not handle.ok:
@@ -196,6 +203,10 @@ def _turn(handle, fake, block):
             raise ValueError("the turn broke")
         with pytest.raises(ClaimLost):
             handle.renew() if block == "lost" else handle.finish({"status": "done"})
+    elif block in ("renew-cancelled", "finish-cancelled"):
+        _cancel(fake)
+        with pytest.raises(ClaimCancelled):
+            handle.renew() if block == "renew-cancelled" else handle.finish({"status": "done"})
     elif block == "finish-raises":
         fake.error = InternalServerError("boom", status_code=500)
         with pytest.raises(InternalServerError):
@@ -227,6 +238,7 @@ def _turn(handle, fake, block):
         ("claim", 300, "claimed", "raise", ["failed"], False, "failed"),
         ("failed", 0, "claimed", "return", [], True, "pending"),
         ("no_action", 0, "finished", "finish", [], False, "no_action"),
+        ("cancelled", 0, "finished", "finish", [], False, "cancelled"),
         (None, 0, "claimed", "raise-and-the-failed-post-fails", [], False, "pending"),
         (None, 0, "claimed", "release", [], True, "pending"),
         (None, 0, "claimed", "lost", [], False, "pending"),
@@ -236,6 +248,8 @@ def _turn(handle, fake, block):
         (None, 0, "claimed", "finish-raises", ["failed"], False, "failed"),
         (None, 0, "claimed", "finish-not-held", ["done"], False, "pending"),
         (None, 0, "claimed", "raise-when-taken-over", ["failed"], False, "pending"),
+        (None, 0, "claimed", "renew-cancelled", [], False, "cancelled"),
+        (None, 0, "claimed", "finish-cancelled", ["done"], False, "cancelled"),
     ],
     ids=[
         "new",
@@ -243,6 +257,7 @@ def _turn(handle, fake, block):
         "raise-after-takeover",
         "return-releases",
         "finished",
+        "already-cancelled",
         "failed-post-fails",
         "explicit-release",
         "lost",
@@ -252,6 +267,8 @@ def _turn(handle, fake, block):
         "finish-raised",
         "finish-not-held-is-lost",
         "failed-post-not-held-is-ignored",
+        "renew-cancelled",
+        "finish-cancelled-is-written-then-lost",
     ],
 )
 def test_fake_claim_exit_marks_raised_turns_failed_and_releases_unfinished_ones(
@@ -261,6 +278,9 @@ def test_fake_claim_exit_marks_raised_turns_failed_and_releases_unfinished_ones(
     fake = FakeEntrove(clock=lambda: now)
     if before == "claim":
         fake.claim_activity("t1", lease_seconds=300, claim_token="other")  # another worker's lease
+    elif before == "cancelled":
+        fake.post_activity({"externalId": "t1", "status": "pending"})
+        _cancel(fake)
     elif before is not None:
         fake.post_activity({"externalId": "t1", "status": before})
     now = T0 + timedelta(seconds=age)
