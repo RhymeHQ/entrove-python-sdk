@@ -220,6 +220,8 @@ def _turn(handle, fake, block):
         with pytest.raises(ClaimCancelled) as exc:
             handle.renew()
         assert isinstance(exc.value.__cause__, AgentStopped)
+        with pytest.raises(ClaimCancelled):  # not seen cancelled, so finish() posts nothing either
+            handle.finish({"status": "done"})
     elif block == "finish-raises":
         fake.error = InternalServerError("boom", status_code=500)
         with pytest.raises(InternalServerError):
