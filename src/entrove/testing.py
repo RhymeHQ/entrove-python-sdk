@@ -426,8 +426,10 @@ class _Recorder:
 
 
 def _top_level(tools: Any) -> list[dict[str, Any]]:
-    """A post's tool calls without those nested in another (with a `parentId`), as the server reads a run's calls."""
-    return [c for c in tools or [] if c.get("parentId") is None]
+    """A post's tool calls without those nested in another tool call (`parentId` naming one of `tools`, itself
+    included), as the server reads a run's calls; one nested under a model call stays."""
+    ids = {c.get("id") for c in tools or [] if c.get("id") is not None}
+    return [c for c in tools or [] if c.get("parentId") not in ids]
 
 
 def _kept(stored: StoredActivity, item: dict[str, Any]) -> dict[str, Any]:

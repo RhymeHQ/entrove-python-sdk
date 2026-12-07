@@ -522,9 +522,11 @@ def test_fake_latest_activity_serves_the_newest_turn_on_the_request_like_the_api
         )
         tools = [{"name": "get_order", "ok": True, "step": step["key"]}, {"name": "triage", "ok": True}]
         tools.append({"name": "lookup", "ok": minute != 1, "step": "find-order"})
-        # A check nested in a call is never listed, at the end step nor in the run, as on the server.
+        # A check nested in a tool call is never listed, at the end step nor in the run, as on the server; a call nested
+        # under a model call is the model's own and is.
         tools.append({"name": "validate", "ok": True, "id": "v"})
         tools += [{"name": "get_order", "ok": False, "step": s, "parentId": "v"} for s in (step["key"], "find-order")]
+        tools.append({"name": "refund", "ok": True, "step": step["key"], "parentId": "m1"})
         # zd:1:c resumes zd:1:a's run; zd:1:a, the run's first turn, has no run id of its own.
         run = (
             {"runId": "zd:1:a"}
@@ -554,7 +556,7 @@ def test_fake_latest_activity_serves_the_newest_turn_on_the_request_like_the_api
     latest = fake.latest_activity(ticket)
     assert latest is not None and latest.step is not None
     assert (latest.external_id, latest.step.key, latest.run_id, latest.resumable) == ("zd:1:c", "act", "zd:1:a", False)
-    assert [c.name for c in latest.step_calls] == ["get_order"]  # only the end step's calls
+    assert [c.name for c in latest.step_calls] == ["get_order", "refund"]  # only the end step's calls
     # Its run: the same request and mode, oldest first, only calls at a step key of the turn's workflow version.
     assert latest.run is not None and not latest.run.truncated
     assert [(t.external_id, [(c.name, c.ok, c.step) for c in t.calls]) for t in latest.run.turns] == [
