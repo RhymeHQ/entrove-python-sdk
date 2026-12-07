@@ -12,7 +12,6 @@ from typing import Any, Protocol
 
 from pydantic import BaseModel, TypeAdapter
 from pydantic_ai import ModelRetry, RunContext, ToolOutput
-from pydantic_ai._output import OutputToolset  # pyright: ignore[reportPrivateUsage]
 from pydantic_ai.tools import ToolDefinition
 from pydantic_ai.toolsets import AbstractToolset, FunctionToolset, ToolsetTool, WrapperToolset
 
@@ -51,6 +50,7 @@ class _TurnClock(ToolTrace):
         super().__init__(started_at=started_at)
         self.ids = itertools.count(1)
         self.messages: list[Any] = []  # the loop's messages, once it runs
+        self.vetoed: set[str] = set()  # the ids of `validate` spans whose checks failed: they don't move the turn
 
 
 _TURN_ATTR = "_entrove_turn_trace"
@@ -184,13 +184,21 @@ def call_step(call: sdk.ToolCall) -> str | None:
 def step_reached(deps: EngineDeps) -> str | None:
     """Return the step of the turn's most recent stepped call (a tool, or a check on the final action), if any.
 
-    The most recent, not the furthest: a turn that loops back to an earlier step is at that step again. A resumed turn
+    The most recent, not the furthest: a turn that loops back to an earlier step is at that step again. A final action
+    the checks refused doesn't move it (its `validate` span and checks are traced at its step all the same). A resumed turn
     never goes before its start (`ExecutionPlan.in_reach`): a call in an earlier step is traced there but doesn't move
     it. Before any call that does, a resumed turn is at the step its plan settled (`ExecutionPlan.at`).
     """
-    plan = deps.plan
+    plan, clock = deps.plan, _clock(deps)
+    vetoed = clock.vetoed if clock else set[str]()
     return next(
-        (c.step for c in reversed(deps.trace) if c.step and (plan is None or plan.in_reach(c.step))),
+        (
+            c.step
+            for c in reversed(deps.trace)
+            if c.step
+            and (plan is None or plan.in_reach(c.step))
+            and not ({c.id, c.parent_id} & vetoed)  # a proposal the checks refused, or one of its checks
+        ),
         plan.at if plan else None,
     )
 
@@ -232,6 +240,9 @@ def _output_tool_defs(final_actions: dict[str, type[BaseModel]]) -> list[ToolDef
     """The final actions' tool definitions as Pydantic AI offers them to the model (see `run_plan`)."""
     if not final_actions:
         return []
+    # Private to Pydantic AI (the same shape from 2.32.2 to 2.77): imported here, so a change breaks only `manifest()`.
+    from pydantic_ai._output import OutputToolset  # pyright: ignore[reportPrivateUsage]
+
     toolset = OutputToolset.build([ToolOutput(output, name=name) for name, output in final_actions.items()])
     return list(toolset._tool_defs) if toolset else []  # pyright: ignore[reportPrivateUsage]
 

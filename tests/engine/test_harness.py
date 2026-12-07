@@ -518,6 +518,17 @@ def _run(*turns):
                 ([("find", "no order"), ("review", "vip")], None, "act"),
             )
         ),
+        # Only a final action that passes its checks moves the turn: after one refused at a later step, one placed at
+        # an earlier step is recorded there.
+        (
+            None,
+            {"_tools": {"act": ["send", "hand_off"], "review": ["reply"]}},
+            (("lookup", {"ref": "a"}), REFUND, ("hand_off", {"reason": "vip"})),
+            (),
+            "find",
+            [("lookup", "find"), ("validate", "review"), ("validate", "act")],
+            StepRef(key="act", completed=True, stop_reason="handed_over"),
+        ),
         # Several conditional paths: the model chooses; a final action resolves to the path that lists it.
         (
             _earlier(ASK),
@@ -628,6 +639,7 @@ def _run(*turns):
         "after_with_run",
         "after_final_only_earlier",
         "after_branching_final_only_earlier",
+        "final_after_a_refused_one",
         "after_branching",
         "after_branching_unsettled",
         "after_branching_unlisted_action",
@@ -642,9 +654,12 @@ def test_a_turn_resumes_where_the_earlier_one_stopped(
 ):
     edges = dict(edges)
     unlisted = edges.pop("_unlisted_without_reason", [])  # final actions no step lists, without a stop reason
+    placed = edges.pop("_tools", {})  # step key -> the tools it lists, where not the flow's
     for name in unlisted:
         monkeypatch.delitem(profile.registry.stop_reasons, name)
     workflow = _paths(flow, **edges).model_copy(update={"tools": [t for t in flow.tools if t not in unlisted]})
+    steps = [s.model_copy(update={"tools": placed.get(s.key, s.tools)}) for s in workflow.graph.steps]
+    workflow = workflow.model_copy(update={"graph": workflow.graph.model_copy(update={"steps": steps})})
     resume = decide_resume(earlier, workflow)
     instructions = []
     model, _ = scripted(*calls)

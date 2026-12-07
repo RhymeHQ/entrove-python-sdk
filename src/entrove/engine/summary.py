@@ -76,6 +76,8 @@ def summary_input(plan: ExecutionPlan, trace: list[ToolCall], messages: list[Mod
     # its result go with the call's step, and the agent's text with the step it was at (see `step_reached`).
     reached: str | None = plan.at
     call_steps: dict[str, str | None] = {}
+    # A final action sent back to the model (its checks failed) doesn't move the turn.
+    vetoed = {p.tool_call_id for m in messages for p in m.parts if isinstance(p, RetryPromptPart)}
     for message in messages:
         for part in message.parts:
             if isinstance(part, UserPromptPart):
@@ -83,7 +85,8 @@ def summary_input(plan: ExecutionPlan, trace: list[ToolCall], messages: list[Mod
                 continue
             if isinstance(part, ToolCallPart):
                 step = call_steps[part.tool_call_id] = plan.step_for(part.tool_name, reached) or reached
-                if step and plan.in_reach(step):
+                refused = part.tool_name in plan.terminal and part.tool_call_id in vetoed
+                if step and plan.in_reach(step) and not refused:
                     reached = step
             current = reached or plan.entry or (plan.start or steps)[0]
             if isinstance(part, (ToolCallPart, ToolReturnPart)):

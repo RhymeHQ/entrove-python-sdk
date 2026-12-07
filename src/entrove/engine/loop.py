@@ -73,6 +73,8 @@ async def run_final_action_checks[DepsT: EngineDeps](
                 vetoes.append(check.code.split(":", 1)[0])
                 failed.append(check)
         validate.ok = not failed
+        if failed:
+            turn_trace(ctx.deps).vetoed.add(validate.id)
     return failed
 
 
