@@ -1,8 +1,9 @@
 """Resuming a run: what a turn does with the request's latest earlier activity, and what the model is told about it.
 
-The earlier turn's end step, whether it was completed and agent-forge's `resumable` decide, never its status. The text
-added to the model's instructions is the SDK's own and holds only ids and codes from the earlier activity (step keys,
-tool and action names, stop reasons), never stored text.
+The earlier turn's end step, whether it was completed and agent-forge's `resumable` decide, not its status (except that
+a `pending` turn is in flight and a `cancelled` one is never resumed). The text added to the model's instructions is the
+SDK's own and holds only ids and codes from the earlier activity (step keys, tool and action names, stop reasons), never
+stored text.
 """
 
 from __future__ import annotations
@@ -77,6 +78,8 @@ def decide_resume(
         return Resume("fresh", "other_mode")  # a shadow turn's run is never a live one's, nor its context
     if latest.status == ActivityStatus.PENDING:
         return Resume("fresh", "in_flight")  # another turn is still running: nothing settled to continue
+    if latest.status == ActivityStatus.CANCELLED:
+        return Resume("fresh", "cancelled", latest)  # stopped from the platform: never resumed, whatever `resumable`
     step, pinned = latest.step, latest.workflow
     if step is None:
         return Resume("fresh", "no_step", latest)

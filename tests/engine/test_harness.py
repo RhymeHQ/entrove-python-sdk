@@ -416,6 +416,8 @@ ASK = ("find", True, "awaiting_reply")
         (_earlier(("act", False, "error"), status="failed"), {}, ("reenter", "incomplete")),
         (None, {}, ("fresh", "no_earlier_turn")),
         (_earlier(ASK, status="pending"), {"find": [("act", None)]}, ("fresh", "in_flight")),
+        # A run stopped from the platform is never resumed, even if `resumable` says otherwise.
+        (_earlier(ASK, status="cancelled"), {"find": [("act", None)]}, ("fresh", "cancelled")),
         (_earlier(), {}, ("fresh", "no_step")),
         (_earlier(ASK), None, ("fresh", "no_workflow")),
         (_earlier(ASK, intent={"id": "intent-2"}), {"find": [("act", None)]}, ("fresh", "other_workflow")),

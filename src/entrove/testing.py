@@ -18,8 +18,8 @@ A claim that creates an activity keeps its `request`. For `latest_activity`, a p
 `completed` or `stopReason` moves it, and `runId` and `resumedFrom` set once), as extra fields of the stored activity.
 The read takes the newest by `occurred_at` on the request, of the same mode when one is given, leaving out
 `exclude_external_id` and `no_action` turns; its `resumable` comes from `RESUMABLE_STOP_REASONS`, the fake's copy of
-agent-forge's list. Nothing else is modelled (a takeover of a `failed` activity doesn't reset the per-run fields),
-`search_intents` returns all of `intents`, and `get_workflow` returns the `workflows` entry as is (it doesn't map
+agent-forge's list, and is false for a `cancelled` turn. Nothing else is modelled (a takeover of a `failed` activity
+doesn't reset the per-run fields), `search_intents` returns all of `intents`, and `get_workflow` returns the `workflows` entry as is (it doesn't map
 tools).
 """
 
@@ -330,7 +330,10 @@ class _Recorder:
                 "step": step,
                 "runId": extra.get("runId"),
                 "resumedFrom": extra.get("resumedFrom"),
-                "resumable": bool(step) and step.get("stopReason") in RESUMABLE_STOP_REASONS,
+                # A cancelled run is never resumable, as on the server.
+                "resumable": bool(step)
+                and step.get("stopReason") in RESUMABLE_STOP_REASONS
+                and newest.status != ActivityStatus.CANCELLED,
                 "stepCalls": [
                     {"name": c.get("name"), "ok": c.get("ok"), "step": c.get("step")}
                     for c in extra.get("tools") or []

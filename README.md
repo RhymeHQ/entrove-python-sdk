@@ -548,13 +548,14 @@ workflow, resume = await where_to_start(AsyncEntrove(), ticket, "zendesk:4822:2"
 assert resume.start == "fresh" and resume.reason == "no_earlier_turn"
 ```
 
-The earlier turn's end step, whether the engine completed it and `resumable` decide, never its status: an ask recorded `done` with `completed` and `awaiting_reply` resumes.
+The earlier turn's end step, whether the engine completed it and `resumable` decide, not its status: an ask recorded `done` with `completed` and `awaiting_reply` resumes. The exceptions are a `pending` turn (in flight) and a `cancelled` one (its run was stopped from the platform), which is never resumed, whatever `resumable` says.
 
 | The earlier turn | `Resume.start`, `reason` | What `run_turn` does |
 |---|---|---|
 | Completed its end step, which has outgoing paths | `after`, `completed` | Starts at the next step. With one unconditional path, the turn is at that step from the start; with several or conditional ones, the model is told the step keys to choose from, and a call resolves to the first of them that lists its tool. If the turn settles on none of them (no stepped call, as when its final action is listed by no step), the earlier turn's end step is recorded again, completed, so the next turn chooses again, but always with this turn's own stop reason: a fallback's (such as `content_filter`), `checks_failed` when `enforce` replaced the chosen action, or the chosen action's registered one, and none when it has none. So whether the run can resume follows why this turn stopped, never the earlier turn's reason. Only a turn that raised keeps the earlier step as it was. Earlier steps aren't redone. |
 | Didn't complete its end step | `reenter`, `incomplete` | Carries on in that step. Of the calls to the agent's tools that turn made there (`step_calls`: the previous turn's only), the model is told, once each by name, which succeeded and must not be made again, and which only failed and may be retried if the step still needs them. |
 | Completed its end step, which has no outgoing paths | `fresh`, `flow_finished` | A new run from the entry step. |
+| `cancelled`: its run was stopped from the platform | `fresh`, `cancelled` | A new run, told the earlier turn's status, end step and action, as below. |
 | Not `resumable`; no step; no workflow; another intent or workflow; another version; a step the workflow doesn't have | `fresh`, `not_resumable`, `no_step`, `no_workflow`, `other_workflow`, `version_mismatch`, `unknown_step` | A new run, told the earlier turn's status, end step, workflow key, whether it completed it, its stop reason and action. |
 | None, still `pending` (another turn in flight), or of another mode than `mode` | `fresh`, `no_earlier_turn`, `in_flight`, `other_mode` | Exactly a turn without `resume`. |
 

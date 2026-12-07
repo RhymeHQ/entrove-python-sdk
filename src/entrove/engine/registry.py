@@ -258,7 +258,7 @@ class ToolRegistry[DepsT: EngineDeps]:
         handover always has a stop reason) and none otherwise.
         """
         self._check_new(_ACTION_NAME.validate_python(name))
-        status = sdk.ActivityStatus(status)
+        status = sdk.ActivityStatus(sdk.check_postable_status(status))
         if stop_reason is None and status == sdk.ActivityStatus.HANDED_OVER:
             stop_reason = "handed_over"
         if stop_reason is not None:

@@ -44,6 +44,15 @@ def check_external_id(external_id: str) -> str:
     return external_id
 
 
+def check_postable_status(status: Any) -> Any:
+    """Refuse `cancelled`: only Entrove sets it, and the API rejects a post of it."""
+    if status == "cancelled":
+        raise ValueError(
+            "cancelled is set only by Entrove, when its agent is stopped from the platform; it can't be posted"
+        )
+    return status
+
+
 ModelName = Annotated[str, Field(pattern=r"^[A-Za-z0-9][A-Za-z0-9._:/@-]{0,99}$")]
 Count = Annotated[int, Field(ge=0, le=INT32_MAX)]
 CallId = Annotated[str, Field(min_length=1, max_length=200)]
@@ -77,11 +86,15 @@ class _Response(BaseModel):
 
 
 class ActivityStatus(StrEnum):
+    """`cancelled` is set only by Entrove, on the runs in flight when the agent is stopped from the platform: an agent
+    never posts it."""
+
     DONE = "done"
     PENDING = "pending"
     HANDED_OVER = "handed_over"
     FAILED = "failed"
     NO_ACTION = "no_action"
+    CANCELLED = "cancelled"
 
 
 class ActivityMode(StrEnum):
@@ -261,6 +274,7 @@ class Activity(_Request):
     run_id: str | None = Field(default=None, pattern=r"^[A-Za-z0-9._:-]{1,200}$")
     resumed_from: str | None = Field(default=None, pattern=r"^[A-Za-z0-9._:-]{1,200}$")
 
+    _postable_status = field_validator("status")(check_postable_status)
     _reject_null = _not_null(
         "mode",
         "action",
