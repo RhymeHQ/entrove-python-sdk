@@ -13,6 +13,7 @@ from entrove import (
     ActivityRequest,
     ActivityResult,
     ActivityStatus,
+    AgentStopped,
     BatchCounts,
     ClaimCancelled,
     ClaimLost,
@@ -212,6 +213,14 @@ def _turn(handle, fake, block):
         _cancel(fake)
         with pytest.raises(ClaimCancelled):
             handle.renew() if block == "renew-cancelled" else handle.finish({"status": "done"})
+    elif block == "agent-stopped-mid-turn":
+        fake.stop_agent()  # the platform cancels the in-flight run
+        with pytest.raises(ClaimCancelled):
+            handle.renew()
+    elif block == "renew-agent-stopped":  # should a renew be refused outright, the turn is just as lost
+        fake.error = AgentStopped("stopped", status_code=409, code="agent_stopped")
+        with pytest.raises(AgentStopped):
+            handle.renew()
     elif block == "finish-raises":
         fake.error = InternalServerError("boom", status_code=500)
         with pytest.raises(InternalServerError):
@@ -255,6 +264,8 @@ def _turn(handle, fake, block):
         (None, 0, "claimed", "raise-when-taken-over", ["failed"], False, "pending"),
         (None, 0, "claimed", "renew-cancelled", [], False, "cancelled"),
         (None, 0, "claimed", "finish-cancelled", ["done"], False, "cancelled"),
+        (None, 0, "claimed", "agent-stopped-mid-turn", [], False, "cancelled"),
+        (None, 0, "claimed", "renew-agent-stopped", [], False, "pending"),
     ],
     ids=[
         "new",
@@ -274,6 +285,8 @@ def _turn(handle, fake, block):
         "failed-post-not-held-is-ignored",
         "renew-cancelled",
         "finish-cancelled-is-written-then-lost",
+        "agent-stopped-mid-turn",
+        "renew-agent-stopped",
     ],
 )
 def test_fake_claim_exit_marks_raised_turns_failed_and_releases_unfinished_ones(
@@ -315,6 +328,46 @@ def test_fake_claim_exit_marks_raised_turns_failed_and_releases_unfinished_ones(
     assert fake.releases == ([{"externalId": "t1", "claimToken": mine["claimToken"]}] if released else [])
     if released:
         assert fake.claim_activity("t1", lease_seconds=300).result == "claimed"
+
+
+def test_fake_stopped_agent_refuses_every_claim_and_new_activity_until_resumed():
+    fake = FakeEntrove()
+    fake.post_activities([{"externalId": s, "status": s} for s in ("pending", "failed", "done")])
+    fake.claim_activity("held", lease_seconds=300, claim_token="other")
+    seeded = len(fake.posted)
+    fake.stop_agent()
+    assert {k: str(a.status) for k, a in fake.activities.items()} == {
+        "pending": "cancelled",
+        "failed": "failed",
+        "done": "done",
+        "held": "cancelled",
+    }
+    for external_id in ("new", "failed"):  # would be claimed: refused, and leaving the block posts nothing
+        with pytest.raises(AgentStopped) as exc, fake.claim(external_id, lease_seconds=300):
+            pytest.fail("the block must not run")
+        assert (exc.value.status_code, exc.value.code) == (409, "agent_stopped")
+    afake = AsyncFakeEntrove()
+    afake.stop_agent()
+
+    async def aturn() -> None:
+        async with afake.claim("new", lease_seconds=300):
+            pytest.fail("the block must not run")
+
+    with pytest.raises(AgentStopped):
+        asyncio.run(aturn())
+    assert (afake.activities, afake.posted, afake.releases) == ({}, [], [])
+    assert [fake.claim_activity(k, lease_seconds=300).result for k in ("pending", "done")] == ["finished"] * 2
+    assert "new" not in fake.activities and fake.get_activity("failed").status == "failed"
+    assert (fake.posted[seeded:], fake.releases) == ([], [])
+
+    batch = fake.post_activities([{"externalId": "new", "status": "done"}, {"externalId": "pending", "status": "done"}])
+    assert [(r.result, r.error and r.error.code) for r in batch.results] == [
+        ("rejected", "agent_stopped"),
+        ("updated", None),
+    ]
+    fake.resume_agent()
+    assert fake.claim_activity("new", lease_seconds=300).result == "claimed"
+    assert fake.get_activity("pending").status == "cancelled"  # stays cancelled after resume
 
 
 def test_fake_claim_finish_posts_once_under_the_claimed_id():

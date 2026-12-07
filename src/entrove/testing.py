@@ -12,8 +12,13 @@ against the same store and `clock`:
   has no lease and is claimable at once.
 - `release_claim` ends the live lease of the token that holds it (`released`); otherwise it is `not_held`, or
   `finished` for a done, handed_over, no_action or cancelled activity.
-- A `cancelled` activity (stopped from the platform) stays `cancelled`: a claim is `finished`, and a post is written
+- A `cancelled` activity (its agent was stopped) stays `cancelled`: a claim is `finished`, and a post is written
   (`updated`) without changing the status, with a `cancelled` warning.
+- `stop_agent()` stops the agent from the platform, as Entrove does: every `pending` activity becomes `cancelled`, its
+  lease ended. Until `resume_agent()`, a claim that would be `claimed` or `held` raises `AgentStopped` and changes
+  nothing (one on a final or cancelled activity is still `finished`), and a post that would create an activity is
+  `rejected` with code `agent_stopped`; posts to existing activities are written as usual. Cancelled activities stay
+  cancelled after `resume_agent()`.
 
 A claim that creates an activity keeps its `request`. Nothing else is modelled: no other field is stored or merged
 (so a takeover of a `failed` activity has no per-run fields to reset), `search_intents` returns all of `intents`, and
@@ -43,7 +48,7 @@ from ._base_client import (
     workflow_request,
 )
 from ._claim import AsyncClaim, Claim, aclaim_context, claim_context
-from ._exceptions import NotFoundError
+from ._exceptions import AgentStopped, NotFoundError
 from ._post_all import apost_all, post_all
 from .types import (
     MAX_BATCH,
@@ -108,6 +113,8 @@ class _Recorder:
         self.activities: dict[str, StoredActivity] = {}
         # Stamps `updated_at` (and `occurred_at` when a new activity has none); pass your own to age a claim.
         self.clock = clock
+        # Set by `stop_agent()`, cleared by `resume_agent()`: the agent is stopped from the platform.
+        self._stopped = False
         # Raised by the next call instead of recording it.
         self.error: Exception | None = None
         # Returned by the next post instead of upserting; `activities` is left as it was.
@@ -177,6 +184,9 @@ class _Recorder:
         stored = self.activities.get(external_id)
         if stored is not None and self._live_lease(external_id, now) not in (None, item.get("claimToken")):
             return ActivityResult(index=index, external_id=external_id, result="not_held")
+        if stored is None and self._stopped:
+            error = ItemError(code="agent_stopped", message="The agent is stopped")
+            return ActivityResult(index=index, external_id=external_id, result="rejected", error=error)
         if stored is None:
             occurred_at = item.get("occurredAt")
             stored = StoredActivity(
@@ -226,6 +236,17 @@ class _Recorder:
         token = body["claimToken"]
         now = self.clock()
         stored = self.activities.get(external_id)
+        if stored is not None and stored.status in _FINAL:
+            result = "finished"
+        elif stored is not None and self._live_lease(external_id, now) not in (None, token):
+            result = "held"
+        else:
+            result = "claimed"
+        if self._stopped and result != "finished":
+            # Refused before anything is created or changed.
+            raise AgentStopped(
+                "The agent is stopped", status_code=409, code="agent_stopped", request_id=self._request_id()
+            )
         if stored is None:
             stored = StoredActivity(
                 request_id="",
@@ -238,14 +259,8 @@ class _Recorder:
             )
             if "request" in body:
                 stored = stored.model_copy(update={"request": body["request"]})
-            result = "claimed"
-        elif stored.status in _FINAL:
-            result = "finished"
-        elif self._live_lease(external_id, now) not in (None, token):
-            result = "held"
-        else:
+        elif result == "claimed":
             stored = stored.model_copy(update={"status": ActivityStatus.PENDING, "updated_at": now})
-            result = "claimed"
         if result == "claimed":
             self._leases[external_id] = (token, now + timedelta(seconds=lease_seconds))
         self.activities[external_id] = stored
@@ -267,6 +282,22 @@ class _Recorder:
         else:
             result = "not_held"
         return ClaimRelease(request_id=self._request_id(), result=result)
+
+    def stop_agent(self) -> None:
+        """Stop the agent from the platform, as Entrove does: every `pending` activity becomes `cancelled`, its lease
+        ended, and claims and posts that would create an activity are refused until `resume_agent()`."""
+        self._stopped = True
+        now = self.clock()
+        for external_id, stored in list(self.activities.items()):
+            if stored.status == ActivityStatus.PENDING:
+                self.activities[external_id] = stored.model_copy(
+                    update={"status": ActivityStatus.CANCELLED, "updated_at": now}
+                )
+                self._leases.pop(external_id, None)
+
+    def resume_agent(self) -> None:
+        """Resume the agent: claims and posts work again. Activities `stop_agent()` cancelled stay `cancelled`."""
+        self._stopped = False
 
     def _live_lease(self, external_id: str, now: datetime) -> str | None:
         """The claim token of the `pending` activity's lease, if it hasn't run out."""

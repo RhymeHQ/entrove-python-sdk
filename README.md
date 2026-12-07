@@ -67,7 +67,7 @@ Both clients use [HTTPX2](https://github.com/pydantic/httpx2). To configure prox
 - Setting a field to **`None`** clears it. That works for the text fields (`requester`, `ask`, `summary`, `outcome`, `escalation_reason`, `output`, `input_text`), `duration_ms`, `usage`, `tools` and a reference's `url`. Every other field can't be null: `Activity(action=None)` raises `ValueError`, so leave the field unset instead.
 - `request`, `occurred_at`, `workflow`, `step`, `intent` and `mode` are set once. A later, different value is ignored with an `immutable_field_ignored` warning. `metadata` is merged into the stored metadata.
 - `done`, `handed_over` and `no_action` are final. A later `pending` or `failed` comes back with result `stale`, and nothing is written.
-- `cancelled` is set only by Entrove, when a run is stopped from the platform, and is final too: a later post is written but the status stays `cancelled`, and its result carries a `cancelled` warning.
+- `cancelled` is set only by Entrove, when the agent is stopped from the platform while the run is in flight, and is final too: a later post is written but the status stays `cancelled`, and its result carries a `cancelled` warning.
 - A batch is 1–100 activities. Each item gets its own result (`created`, `updated`, `stale`, `rejected`, or `not_held` when another worker's live claim holds the activity), so a `200` can still contain items that weren't written; `batch.rejected` lists them:
 
 ```python
@@ -177,7 +177,8 @@ with client.claim("zendesk:4822:1", lease_seconds=300) as claim:  # a lease long
 - **If the block returns after a `finish()` that was rejected or raised** (say, a connection error), leaving it posts `failed` the same way, since the turn ran but may be unrecorded.
 - **If the block returns without trying to finish**, leaving it releases the claim, as `release()` does. If the release fails, that error is only logged, by type, on the `entrove` logger, and the turn waits out its lease.
 - **After `ClaimLost`** leaving the block posts and releases nothing, since the turn is now another worker's.
-- **If the run is stopped from the platform**, the activity becomes `cancelled`: `renew()` and `finish()` raise `ClaimCancelled`, a `ClaimLost`, so stop the turn as you would for `ClaimLost`. `finish()`'s post is still written, but the activity stays `cancelled`. Leaving the block posts and releases nothing. A `claim()` on an activity that is already cancelled comes back `finished`, with `claim.activity.status` `cancelled`, and is not `ok`.
+- **If the agent is stopped from the platform**, a claim is refused: `claim()` raises `AgentStopped` on entering, before the block runs, and posts and releases nothing. It applies to the whole agent, so stop your poll or worker loop there rather than move on to the next ticket; claims work again once the agent is resumed. An agent that never claims before acting can't be stopped this way.
+- **A run in flight when the agent is stopped is cancelled**: its activity becomes `cancelled`, and `renew()` and `finish()` raise `ClaimCancelled`, a `ClaimLost`, so stop the turn as you would for `ClaimLost`. `finish()`'s post is still written, but the activity stays `cancelled`. Leaving the block posts and releases nothing. A `claim()` on an activity that is already cancelled comes back `finished`, with `claim.activity.status` `cancelled`, and is not `ok`.
 - **`claim.activity`** is the activity after the last claim or renewal, the same as `get_activity` returns.
 
 `AsyncEntrove.claim()` works the same way with `async with`, `await claim.finish(...)`, `await claim.renew()` and `await claim.release()`.
@@ -518,6 +519,7 @@ API, network and configuration errors raise a subclass of `entrove.EntroveError`
 | `PermissionDeniedError` (403) | The key lacks the scope |
 | `NotFoundError` (404) | `activity_not_found`, or an unknown intent, workflow or version; see [Workflow errors](#workflow-errors) |
 | `ConflictError` (409) | `workflow_not_published` |
+| `AgentStopped` (409, a `ConflictError`) | `agent_stopped`: a claim while the agent is stopped from the platform; nothing was claimed or changed |
 | `PayloadTooLargeError` (413) | Body over 1 MB |
 | `RateLimitError` (429) | `.code` is `rate_limited` or `quota_exceeded`; `.retry_after` in seconds |
 | `InternalServerError` (5xx) | Server error, including 503 `intent_search_unavailable` (search is down) and `tool_mapping_unavailable` (the tool mapping failed or took over a minute) |
@@ -581,6 +583,21 @@ fake.clock = lambda: datetime.now(UTC) - timedelta(minutes=10)
 fake.claim_activity("zendesk:4823:1", lease_seconds=300, claim_token="other")  # a claim abandoned 10 minutes ago
 fake.clock = lambda: datetime.now(UTC)
 assert fake.claim_activity("zendesk:4823:1", lease_seconds=300).result == "claimed"
+```
+
+To test what your agent does when it is stopped from the platform, call `fake.stop_agent()`: every `pending` activity becomes `cancelled` (so an in-flight claim's `renew()` raises `ClaimCancelled`), a claim that would be `claimed` or `held` raises `AgentStopped` and changes nothing (one on a final or cancelled activity is still `finished`), and a post that would create an activity is `rejected` with `error.code` `agent_stopped`, while posts to existing activities are written as usual. `fake.resume_agent()` lets claims through again; cancelled activities stay cancelled.
+
+```python
+import pytest
+
+from entrove import AgentStopped
+from entrove.testing import FakeEntrove
+
+fake = FakeEntrove()
+fake.stop_agent()
+with pytest.raises(AgentStopped), fake.claim("zendesk:4822:1", lease_seconds=300):
+    pass  # never runs
+assert fake.posted == [] and fake.releases == []
 ```
 
 Type your own code against the `EntroveClient` protocol (or `AsyncEntroveClient`), so it accepts either the real client or the fake:

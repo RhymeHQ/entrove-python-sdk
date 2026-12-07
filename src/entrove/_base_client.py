@@ -298,10 +298,11 @@ def status_error(resp: httpx2.Response) -> APIStatusError:
     if retry_after is None:
         retry_after = _retry_after(resp.headers.get("Retry-After"))
     details = _item_errors(data.get("details"))
-    return status_error_class(resp.status_code)(
+    code = data.get("code")
+    return status_error_class(resp.status_code, code if isinstance(code, str) else None)(
         data.get("error") or resp.reason_phrase or "request failed",
         status_code=resp.status_code,
-        code=data.get("code"),
+        code=code,
         request_id=data.get("requestId") or resp.headers.get("X-Request-Id"),
         retry_after=retry_after,
         details=details,

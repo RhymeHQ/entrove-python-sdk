@@ -46,7 +46,7 @@ def check_postable_status(status: Any) -> Any:
     """Refuse `cancelled`: only Entrove sets it, and the API rejects a post of it."""
     if status == "cancelled":
         raise ValueError(
-            "cancelled is set only by Entrove, when a run is stopped from the platform; it can't be posted"
+            "cancelled is set only by Entrove, when its agent is stopped from the platform; it can't be posted"
         )
     return status
 
@@ -84,7 +84,8 @@ class _Response(BaseModel):
 
 
 class ActivityStatus(StrEnum):
-    """`cancelled` is set only by Entrove, when a run is stopped from the platform: an agent never posts it."""
+    """`cancelled` is set only by Entrove, on the runs in flight when the agent is stopped from the platform: an agent
+    never posts it."""
 
     DONE = "done"
     PENDING = "pending"
@@ -404,7 +405,7 @@ class ActivityClaim(_Response):
     `claimed`: the activity was new, `failed`, `pending` with no live lease (posted as `pending`, released, or its
     holder's lease ran out), or `pending` under the same claim token; it is now `pending` and yours, under a lease of
     this claim's `lease_seconds` from now. `held`: another claim token's lease has not run out (whatever this call's
-    `lease_seconds`). `finished`: it is done, handed over, no_action or cancelled (stopped from the platform; see
+    `lease_seconds`). `finished`: it is done, handed over, no_action or cancelled (its agent was stopped; see
     `activity.status`). `activity` is the activity after the claim.
     """
 

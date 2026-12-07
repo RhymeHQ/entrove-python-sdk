@@ -169,7 +169,7 @@ class AsyncEntrove(BaseClient):
         Run the turn only when `result` is `claimed`, then post its final status. `mode` and `occurred_at` are used only
         if the activity is new. Claiming again with the same `claim_token` renews your lease; without one, each call
         generates its own, reused across its retries. `request` is the ticket the claim is for, so the claim can be
-        traced to it; it is sent only when given.
+        traced to it; it is sent only when given. Raises `AgentStopped` if the agent is stopped from the platform.
         """
         path, body = claim_request(external_id, lease_seconds, mode, occurred_at, claim_token, request)
         return parse_activity_claim(await self._request("POST", path, body), path)
@@ -199,7 +199,8 @@ class AsyncEntrove(BaseClient):
         block raises in a turn it claimed, or returns after a `finish()` the server rejected, exit posts `failed`; if it
         returns without trying to finish or release, exit releases the claim. Either way the next worker can claim the
         turn at once. `request` is sent with the claim and
-        with that `failed` post, so both can be traced to the ticket.
+        with that `failed` post, so both can be traced to the ticket. If the agent is stopped from the platform,
+        entering raises `AgentStopped`: nothing was claimed, so nothing is posted or released.
         """
         return aclaim_context(self, external_id, lease_seconds, mode, occurred_at, request)
 

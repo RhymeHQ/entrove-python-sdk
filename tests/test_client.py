@@ -14,6 +14,7 @@ from entrove import (
     Activity,
     ActivityRequest,
     ActivityStatus,
+    AgentStopped,
     APIConnectionError,
     APIStatusError,
     APITimeoutError,
@@ -240,6 +241,17 @@ def test_claim_activity_rejects_bad_arguments_without_a_request(make_client, lea
     with pytest.raises(ValueError):
         client.claim_activity("zendesk:4822:1", lease_seconds=lease_seconds, claim_token=claim_token, request=ticket)
     assert transport.calls == []
+
+
+@pytest.mark.parametrize(
+    ("code", "error"), [("agent_stopped", AgentStopped), ("workflow_not_published", ConflictError)]
+)
+def test_claim_activity_409_maps_only_agent_stopped_to_agent_stopped(make_client, sleeps, code, error):
+    client, transport = make_client(respond(409, {"error": "nope", "code": code}))
+    with pytest.raises(ConflictError) as exc:
+        client.claim_activity("zendesk:4822:1", lease_seconds=300)
+    assert type(exc.value) is error and exc.value.code == code
+    assert len(transport.calls) == 1 and sleeps == []
 
 
 @pytest.mark.parametrize("result", ["released", "not_held", "finished"])

@@ -14,7 +14,7 @@ from datetime import datetime
 from typing import TYPE_CHECKING, Any
 
 from ._base_client import ActivityInput, RequestInput, activity_payload
-from ._exceptions import ClaimCancelled, ClaimLost
+from ._exceptions import AgentStopped, ClaimCancelled, ClaimLost
 from .types import (
     ActivityClaim,
     ActivityMode,
@@ -134,7 +134,7 @@ class _ClaimHandle:
             self._lost = True
             raise ClaimLost(self.external_id, result.result)
         if any(w.code == "cancelled" for w in result.warnings):
-            # Stopped from the platform: the post was written, but the activity stays `cancelled`; post nothing more.
+            # Cancelled from the platform: the post was written, but the activity stays `cancelled`; post nothing more.
             self._lost = True
             raise ClaimCancelled(self.external_id, result.result)
         # A rejected final post leaves the turn unrecorded, so exit still marks it `failed`.
@@ -158,7 +158,7 @@ class Claim(_ClaimHandle):
         """Post the turn's final activity under the claimed external id (a mapping may leave out `externalId`).
 
         Sent with the claim's token; raises `ClaimLost` if another worker's lease holds the turn (`not_held`), and
-        `ClaimCancelled` if the run was stopped from the platform.
+        `ClaimCancelled` if the run was cancelled from the platform.
         """
         item = self._finish_item(activity)
         return self._after_finish(self._client.post_activity(item))
@@ -166,10 +166,17 @@ class Claim(_ClaimHandle):
     def renew(self) -> ActivityClaim:
         """Claim the turn again under this claim's token, restarting the lease; raises `ClaimLost` if it was taken over.
 
-        Raises `ClaimCancelled` (a `ClaimLost`) if the run was stopped from the platform. Also a cheap check before a
-        write outside Entrove, such as replying to the customer.
+        Raises `ClaimCancelled` (a `ClaimLost`) if the run was cancelled because the agent was stopped from the
+        platform; should the claim be refused with `AgentStopped` instead, leaving the block posts nothing either. Also
+        a cheap check before a write outside Entrove, such as replying to the customer.
         """
-        return self._after_renew(self._client.claim_activity(self.external_id, **self._renew_args()))
+        args = self._renew_args()
+        try:
+            claim = self._client.claim_activity(self.external_id, **args)
+        except AgentStopped:
+            self._lost = True  # the agent is stopped from the platform: exit posts and releases nothing
+            raise
+        return self._after_renew(claim)
 
     def release(self) -> ClaimRelease:
         """End the lease without finishing the turn, so another worker can claim it at once; the handle is then done."""
@@ -187,7 +194,7 @@ class AsyncClaim(_ClaimHandle):
         """Post the turn's final activity under the claimed external id (a mapping may leave out `externalId`).
 
         Sent with the claim's token; raises `ClaimLost` if another worker's lease holds the turn (`not_held`), and
-        `ClaimCancelled` if the run was stopped from the platform.
+        `ClaimCancelled` if the run was cancelled from the platform.
         """
         item = self._finish_item(activity)
         return self._after_finish(await self._client.post_activity(item))
@@ -195,10 +202,17 @@ class AsyncClaim(_ClaimHandle):
     async def renew(self) -> ActivityClaim:
         """Claim the turn again under this claim's token, restarting the lease; raises `ClaimLost` if it was taken over.
 
-        Raises `ClaimCancelled` (a `ClaimLost`) if the run was stopped from the platform. Also a cheap check before a
-        write outside Entrove, such as replying to the customer.
+        Raises `ClaimCancelled` (a `ClaimLost`) if the run was cancelled because the agent was stopped from the
+        platform; should the claim be refused with `AgentStopped` instead, leaving the block posts nothing either. Also
+        a cheap check before a write outside Entrove, such as replying to the customer.
         """
-        return self._after_renew(await self._client.claim_activity(self.external_id, **self._renew_args()))
+        args = self._renew_args()
+        try:
+            claim = await self._client.claim_activity(self.external_id, **args)
+        except AgentStopped:
+            self._lost = True  # the agent is stopped from the platform: exit posts and releases nothing
+            raise
+        return self._after_renew(claim)
 
     async def release(self) -> ClaimRelease:
         """End the lease without finishing the turn, so another worker can claim it at once; the handle is then done."""
