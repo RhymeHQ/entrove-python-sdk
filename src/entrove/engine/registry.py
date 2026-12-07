@@ -11,7 +11,8 @@ from datetime import datetime
 from typing import Any, Protocol
 
 from pydantic import BaseModel, TypeAdapter
-from pydantic_ai import ModelRetry, RunContext
+from pydantic_ai import ModelRetry, RunContext, ToolOutput
+from pydantic_ai._output import OutputToolset  # pyright: ignore[reportPrivateUsage]
 from pydantic_ai.tools import ToolDefinition
 from pydantic_ai.toolsets import AbstractToolset, FunctionToolset, ToolsetTool, WrapperToolset
 
@@ -227,6 +228,14 @@ _ACTION_NAME: TypeAdapter[str] = TypeAdapter(sdk.ActionName)
 _STOP_REASON: TypeAdapter[str] = TypeAdapter(sdk.StopReason)
 
 
+def _output_tool_defs(final_actions: dict[str, type[BaseModel]]) -> list[ToolDefinition]:
+    """The final actions' tool definitions as Pydantic AI offers them to the model (see `run_plan`)."""
+    if not final_actions:
+        return []
+    toolset = OutputToolset.build([ToolOutput(output, name=name) for name, output in final_actions.items()])
+    return list(toolset._tool_defs) if toolset else []  # pyright: ignore[reportPrivateUsage]
+
+
 class ToolRegistry[DepsT: EngineDeps]:
     """One agent's tools and final actions: the toolset the model is offered and the manifest, sorted by name."""
 
@@ -275,11 +284,25 @@ class ToolRegistry[DepsT: EngineDeps]:
         if name in self._toolset.tools or name in self.final_actions:
             raise ValueError(f"tool {name} registered twice")
 
-    def manifest(self) -> list[sdk.ToolDefinition]:
-        """The model's tools, sorted by name, for `get_workflow`: not the final actions, which are always offered."""
+    def manifest(self, *, final_actions: bool = True) -> list[sdk.ToolDefinition]:
+        """The tools for `get_workflow`, sorted by name: the model's tools, and the final actions with `final=True`.
+
+        A final action is described as the model sees it: its output model's docstring and JSON schema. Entrove places
+        final actions on steps (so a turn that only asks, replies or hands over is recorded at a step) but they stay
+        always offered. `final_actions=False` leaves them out, for a server without that placement (agent-forge #295),
+        which would map them as work tools.
+        """
+        defs = [t.tool_def for t in self._toolset.tools.values()]
+        if final_actions:
+            defs += _output_tool_defs(self.final_actions)
         return [
-            sdk.ToolDefinition(name=d.name, description=d.description or "", parameters=d.parameters_json_schema)
-            for d in sorted((t.tool_def for t in self._toolset.tools.values()), key=lambda d: d.name)
+            sdk.ToolDefinition(
+                name=d.name,
+                description=d.description or "",
+                parameters=d.parameters_json_schema,
+                final=d.name in self.final_actions,
+            )
+            for d in sorted(defs, key=lambda d: d.name)
         ]
 
     @property

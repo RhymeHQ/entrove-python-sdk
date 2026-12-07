@@ -71,10 +71,15 @@ class ExecutionPlan:
         rather than jumping back, repeated calls stay where they are, and after a loop back to an earlier step
         the turn's calls resolve from there. None when no step lists `tool`. A resumed turn with nothing reached
         takes the first of its `start` steps that lists `tool`, else resolves from its first `start` step.
+
+        A final action (one of `terminal`) never goes back: the first step listing it at or after `reached`, else None
+        (the turn stays where it is); see `_final_step`.
         """
         listing = [i for i, (_, tools) in enumerate(self.steps) if tool in tools]
         if not listing:
             return None
+        if tool in self.terminal:
+            return self._final_step(listing, reached)
         if reached is None and self.start:
             first = next((i for i in listing if self.steps[i][0] in self.start), None)
             if first is not None:
@@ -83,6 +88,17 @@ class ExecutionPlan:
         at = next((i for i, (key, _) in enumerate(self.steps) if key == reached), 0)
         i = next((i for i in listing if i >= at), listing[-1])
         return self.steps[i][0]
+
+    def _final_step(self, listing: list[int], reached: str | None) -> str | None:
+        """A final action's step: never back. The first step listing it at or after `reached`; with nothing reached,
+        the first listing it (a fresh turn) or the first start step listing it (a resumed turn choosing its path);
+        else None, so the turn stays where it is (a choosing turn keeps its carried step)."""
+        if reached is None:
+            if not self.start:
+                return self.steps[listing[0]][0]
+            return next((self.steps[i][0] for i in listing if self.steps[i][0] in self.start), None)
+        at = next((i for i, (key, _) in enumerate(self.steps) if key == reached), 0)
+        return next((self.steps[i][0] for i in listing if i >= at), None)
 
 
 def reachable(graph: WorkflowGraph, starts: Iterable[str]) -> frozenset[str]:

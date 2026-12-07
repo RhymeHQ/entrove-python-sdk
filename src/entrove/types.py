@@ -12,9 +12,11 @@ from pydantic import (
     BaseModel,
     ConfigDict,
     Field,
+    SerializerFunctionWrapHandler,
     ValidationError,
     ValidatorFunctionWrapHandler,
     field_validator,
+    model_serializer,
     model_validator,
 )
 from pydantic.alias_generators import to_camel
@@ -318,12 +320,22 @@ class ToolDefinition(_Request):
     """A tool the agent offers to `get_workflow`; `parameters` is its JSON Schema object.
 
     Entrove maps tools onto steps by their name and description, so a description helps. Left unset, `description`
-    and `parameters` are not sent, and the server takes them as `""` and `{}`.
+    and `parameters` are not sent, and the server takes them as `""` and `{}`. `final` marks a final action (how the
+    agent ends a turn, always offered), which Entrove places on the steps that ask, reply or hand over; it is sent only
+    when true, so a tool list without final actions is sent exactly as before.
     """
 
     name: ToolName
     description: str = Field(default="", max_length=MAX_TOOL_DESCRIPTION_LENGTH)
     parameters: dict[str, Any] = Field(default_factory=dict)
+    final: bool = False
+
+    @model_serializer(mode="wrap")
+    def _final_only_when_true(self, handler: SerializerFunctionWrapHandler) -> dict[str, Any]:
+        data = handler(self)
+        if not self.final:
+            data.pop("final", None)
+        return data
 
     @field_validator("parameters")
     @classmethod

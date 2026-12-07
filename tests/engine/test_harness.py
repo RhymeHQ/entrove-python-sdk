@@ -71,8 +71,9 @@ def test_a_turn_runs_the_fetched_workflow_to_a_final_action_that_passes_its_chec
     profile = dataclasses.replace(profile, commit=commit, summary_model=summary_model)
     result = _turn(workflow, deps, model, profile)
 
-    # The manifest holds the tools agent-forge maps, not the final actions; both lists are sorted by name.
-    assert [t["name"] for t in entrove.workflow_requests[0]["tools"]] == ["lookup", "send"]
+    # The manifest holds the tools and the final actions, flagged, sorted by name; the model's list is sorted too.
+    sent = [(t["name"], t.get("final")) for t in entrove.workflow_requests[0]["tools"]]
+    assert sent == [("hand_off", True), ("lookup", None), ("reply", True), ("send", None)]
     assert offered[0] == ["lookup", "send", "hand_off", "reply"]
     assert result.terminal == profile.registry.final_actions["reply"](body="Here is how to fix it.")
     activity = result.activity
@@ -500,6 +501,23 @@ def _run(*turns):
             [("send", "act"), ("validate", "act")],
             StepRef(key="act", completed=True, stop_reason="awaiting_reply"),
         ),
+        # A final action placed only at an earlier step never takes the turn back: its check and the step stay where
+        # the turn is; a turn still choosing its path keeps the carried step.
+        *(
+            (
+                _earlier(("act", True, "awaiting_reply")),
+                {"act": paths},
+                (OK,),
+                ("`act`",),
+                first,
+                [("validate", first)],
+                StepRef(key=key, completed=True, stop_reason="awaiting_reply"),
+            )
+            for paths, first, key in (
+                ([("review", None)], "review", "review"),
+                ([("find", "no order"), ("review", "vip")], None, "act"),
+            )
+        ),
         # Several conditional paths: the model chooses; a final action resolves to the path that lists it.
         (
             _earlier(ASK),
@@ -608,6 +626,8 @@ def _run(*turns):
         "after_earlier_call",
         "after_loop_back",
         "after_with_run",
+        "after_final_only_earlier",
+        "after_branching_final_only_earlier",
         "after_branching",
         "after_branching_unsettled",
         "after_branching_unlisted_action",

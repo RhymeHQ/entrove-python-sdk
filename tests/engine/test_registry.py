@@ -35,7 +35,6 @@ def test_final_actions_and_the_manifest_break_on_agent_forges_limits(profile):
     registry.tool()(big)
     with pytest.raises(ValidationError, match="description"):
         registry.manifest()
-    assert "reply" not in {t.name for t in ToolRegistry().manifest()}  # final actions are never in it
     with pytest.raises(ValueError, match="no final action"):  # a run could never end
         dataclasses.replace(profile, registry=ToolRegistry())
 
