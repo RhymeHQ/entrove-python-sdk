@@ -334,15 +334,19 @@ def test_fake_stopped_agent_refuses_every_claim_and_new_activity_until_resumed()
     fake = FakeEntrove()
     fake.post_activities([{"externalId": s, "status": s} for s in ("pending", "failed", "done")])
     fake.claim_activity("held", lease_seconds=300, claim_token="other")
+    fake.clock = lambda: datetime.now(UTC) - timedelta(minutes=10)
+    fake.claim_activity("expired", lease_seconds=300, claim_token="mine")  # its lease ran out before the stop
+    fake.clock = lambda: datetime.now(UTC)
     seeded = len(fake.posted)
-    fake.stop_agent()
+    fake.stop_agent()  # cancels only the run under a live lease
     assert {k: str(a.status) for k, a in fake.activities.items()} == {
-        "pending": "cancelled",
+        "pending": "pending",
         "failed": "failed",
         "done": "done",
         "held": "cancelled",
+        "expired": "pending",
     }
-    for external_id in ("new", "failed"):  # would be claimed: refused, and leaving the block posts nothing
+    for external_id in ("new", "failed", "pending"):  # would be claimed: refused, and leaving the block posts nothing
         with pytest.raises(AgentStopped) as exc, fake.claim(external_id, lease_seconds=300):
             pytest.fail("the block must not run")
         assert (exc.value.status_code, exc.value.code) == (409, "agent_stopped")
@@ -356,18 +360,28 @@ def test_fake_stopped_agent_refuses_every_claim_and_new_activity_until_resumed()
     with pytest.raises(AgentStopped):
         asyncio.run(aturn())
     assert (afake.activities, afake.posted, afake.releases) == ({}, [], [])
-    assert [fake.claim_activity(k, lease_seconds=300).result for k in ("pending", "done")] == ["finished"] * 2
+    with pytest.raises(AgentStopped):  # a renew under the lapsed lease's own token too
+        fake.claim_activity("expired", lease_seconds=300, claim_token="mine")
+    assert [fake.claim_activity(k, lease_seconds=300).result for k in ("held", "done")] == ["finished"] * 2
     assert "new" not in fake.activities and fake.get_activity("failed").status == "failed"
     assert (fake.posted[seeded:], fake.releases) == ([], [])
 
-    batch = fake.post_activities([{"externalId": "new", "status": "done"}, {"externalId": "pending", "status": "done"}])
+    batch = fake.post_activities(
+        [
+            {"externalId": "new", "status": "done"},
+            {"externalId": "held", "status": "done"},
+            {"externalId": "expired", "status": "done", "claimToken": "mine"},
+        ]
+    )
     assert [(r.result, r.error and r.error.code) for r in batch.results] == [
         ("rejected", "agent_stopped"),
         ("updated", None),
+        ("updated", None),
     ]
+    assert [str(fake.get_activity(k).status) for k in ("held", "expired")] == ["cancelled", "done"]
     fake.resume_agent()
-    assert fake.claim_activity("new", lease_seconds=300).result == "claimed"
-    assert fake.get_activity("pending").status == "cancelled"  # stays cancelled after resume
+    assert [fake.claim_activity(k, lease_seconds=300).result for k in ("new", "pending")] == ["claimed"] * 2
+    assert fake.get_activity("held").status == "cancelled"  # stays cancelled after resume
 
 
 def test_fake_claim_finish_posts_once_under_the_claimed_id():
