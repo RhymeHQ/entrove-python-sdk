@@ -283,8 +283,8 @@ def test_a_failure_is_recorded_without_its_message_and_raised(flow, deps, profil
 # A run stopped from the platform: the heartbeat's cancel stops the turn where it is, or, during commit, once the
 # writes return; the sync heartbeat can only flag it, so no writes start after it. Either way the turn is recorded
 # with metadata.cancelled (that post acknowledges the stop) and the claim's exit raises ClaimCancelled. So, too, when
-# the agent's own renew() before a write finds the stop first. A stop that lands inside record, before its post, is
-# not recorded again: the claim's exit acknowledges it instead (no step).
+# the agent's own renew() before a write finds the stop first. A stop that lands inside record lets it finish, once,
+# as it was built.
 @pytest.mark.parametrize(
     ("hook", "status", "calls"),
     [
@@ -292,7 +292,7 @@ def test_a_failure_is_recorded_without_its_message_and_raised(flow, deps, profil
         ("commit", "done", ["enforce", "written"]),
         ("sync", "failed", ["written"]),
         ("renew", "failed", ["enforce"]),
-        ("record", "failed", ["enforce", "commit"]),
+        ("record", "done", ["enforce", "commit", "written"]),
     ],
 )
 def test_a_run_stopped_from_the_platform_is_recorded_as_cancelled(flow, deps, profile, scripted, hook, status, calls):
@@ -331,9 +331,10 @@ def test_a_run_stopped_from_the_platform_is_recorded_as_cancelled(flow, deps, pr
         else:
             asyncio.run(turn())
 
-    (posted,) = entrove.posted  # the record, or else the claim's exit: one post acknowledges the stop
-    step = None if hook == "record" else {"key": "act"}
-    assert (posted["status"], posted["metadata"], posted.get("step")) == (status, {"cancelled": True}, step)
+    (posted,) = entrove.posted  # the record acknowledges the stop; the claim's exit posts nothing more
+    # A record built before the stop landed has no mark: the stored status says it.
+    marked = None if hook == "record" else {"cancelled": True}
+    assert (posted["status"], posted.get("metadata"), posted["step"]) == (status, marked, {"key": "act"})
     assert deps.calls == calls and entrove.activities["t:1"].status == "cancelled"
 
 

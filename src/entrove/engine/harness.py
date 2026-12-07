@@ -84,7 +84,8 @@ async def _run[DepsT: EngineDeps](
     Once commit has returned the turn's writes are made: nothing after it makes the turn failed. A failure to
     build the timing is logged and the turn recorded without it; a failure to record it is raised as it is.
     A cancel is recorded as `_stopped` and goes on; so do a stop the sync heartbeat flagged, checked before commit, and
-    a `ClaimCancelled` raised before commit returned. A cancel that lands inside `record` doesn't record again.
+    a `ClaimCancelled` raised before commit returned. A cancel that lands inside `record` waits for it to return and
+    doesn't record again: that record is the run's one post, and it may be the turn's `done`.
     """
     activity, vetoes, usage = result.activity, list[str](), list[ModelUsage]()
     committed, stop, recorded = False, None, False
@@ -92,7 +93,14 @@ async def _run[DepsT: EngineDeps](
     async def record() -> None:
         nonlocal recorded
         recorded = True
-        await profile.record(deps, result)
+        task = asyncio.ensure_future(profile.record(deps, result))
+        try:
+            await asyncio.shield(task)
+        except asyncio.CancelledError:
+            await asyncio.wait([task])  # let the record land, then the cancel goes on
+            if not task.cancelled() and (err := task.exception()) and not isinstance(err, ClaimLost):
+                logger.warning("turn record failed: %s", type(err).__name__)
+            raise
 
     try:
         try:
