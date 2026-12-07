@@ -25,6 +25,7 @@ from ..types import (
     WorkflowPrompt,
     WorkflowStep,
 )
+from .plan import reachable
 
 MAX_DONE_CALLS = 50  # the most earlier calls the model is told about by name
 MAX_TRACE_TURNS = 10  # the most turns of the run's trace the model is told about, the newest
@@ -148,7 +149,7 @@ def start_point(resume: Resume | None, workflow: WorkflowPrompt, tools: Collecti
         text = f"{done} Carry on in that step with the new input."
         # A call that succeeded once in this stay at the step is done, even if a later attempt failed; one that only
         # failed may be retried. A stay the run left or completed doesn't count.
-        ran = [c for c in _calls_in(earlier, node.key) if c.name in tools]
+        ran = [c for c in _calls_in(earlier, workflow, node.key) if c.name in tools]
         done_calls = list(dict.fromkeys(c.name for c in ran if c.ok is not False))
         failed = [n for n in dict.fromkeys(c.name for c in ran if c.ok is False) if n not in done_calls]
         if done_calls:
@@ -172,20 +173,23 @@ def start_point(resume: Resume | None, workflow: WorkflowPrompt, tools: Collecti
     return StartPoint(tuple(targets), None, carried, text)
 
 
-def _calls_in(earlier: LatestActivity, key: str) -> list[StepCallRef]:
-    """The calls made in step `key` in the run's current stay there: walking back from the latest turn, each turn's
-    calls after its last call at another step, stopping at a turn that came to the step itself (it has such a call) or
-    before one that ended elsewhere or completed it. Without the run (or one not ending at the latest turn): the latest
-    turn's `step_calls`."""
-    turns = earlier.run.turns if earlier.run else []
-    if not turns or turns[-1].external_id != earlier.external_id:
+def _calls_in(earlier: LatestActivity, workflow: WorkflowPrompt, key: str) -> list[StepCallRef]:
+    """The calls made in step `key` in the run's current stay there.
+
+    Walking back from the latest turn: each turn's calls in the step after its last call at a step reachable from it
+    (where the run went on to; a call to an earlier step's tool doesn't move a resumed turn), stopping at a turn that
+    has such a call, or before one that ended elsewhere or completed the step. Without a full run (none, one cut by a
+    cap, or one not ending at the latest turn): the latest turn's `step_calls`."""
+    run = earlier.run
+    if run is None or run.truncated or not run.turns or run.turns[-1].external_id != earlier.external_id:
         return list(earlier.step_calls)
+    onward = reachable(workflow.graph, [key]) - {key}
     calls: list[StepCallRef] = []
-    for n, turn in enumerate(reversed(turns)):
+    for n, turn in enumerate(reversed(run.turns)):
         if turn.step is None or turn.step.key != key or (n and turn.step.completed):
             break
-        left = max((i for i, c in enumerate(turn.calls) if c.step != key), default=-1)
-        calls = turn.calls[left + 1 :] + calls
+        left = max((i for i, c in enumerate(turn.calls) if c.step in onward), default=-1)
+        calls = [c for c in turn.calls[left + 1 :] if c.step == key] + calls
         if left >= 0:
             break
     return calls

@@ -564,23 +564,30 @@ def _run(*turns):
             [],
             StepRef(key="review", completed=False, stop_reason="output_retries"),
         ),
-        # But not one from a stay the run completed, nor from before the turn left the step and came back.
+        # But not one from a stay the run completed, nor from before the turn went on to a later step and came back;
+        # a call to an earlier step's tool doesn't leave it.
         (
             _earlier(
                 ("review", False, "error"),
                 status="failed",
-                calls=[("lookup", True), ("lookup", False)],
+                calls=[("lookup", True), ("send", True), ("lookup", False)],
                 run=_run(
                     (("review", True, "handed_over"), [("lookup", True, "review")]),
                     (
                         ("review", False, "error"),
-                        [("lookup", True, "review"), ("send", True, "act"), ("lookup", False, "review")],
+                        [
+                            ("lookup", True, "review"),
+                            ("send", True, "act"),
+                            ("send", True, "review"),
+                            ("lookup", True, "find"),
+                            ("lookup", False, "review"),
+                        ],
                     ),
                 ),
             ),
-            {},
+            {"review": [("act", "rework")]},
             ("I can help.",),
-            ("may be retried if the step still needs them: `lookup`.",),
+            ("don't make them again: `send`.", "may be retried if the step still needs them: `lookup`."),
             "review",
             [],
             StepRef(key="review", completed=False, stop_reason="output_retries"),

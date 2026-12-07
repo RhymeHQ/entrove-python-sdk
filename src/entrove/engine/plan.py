@@ -7,11 +7,12 @@ graph gives the steps, in order, with the tools each lists.
 
 from __future__ import annotations
 
+from collections.abc import Iterable
 from dataclasses import dataclass
 from functools import cached_property
 from typing import TYPE_CHECKING, Any
 
-from ..types import StepRef, WorkflowPrompt
+from ..types import StepRef, WorkflowGraph, WorkflowPrompt
 
 if TYPE_CHECKING:
     from .registry import ToolRegistry
@@ -55,14 +56,7 @@ class ExecutionPlan:
     def _reach(self) -> frozenset[str]:
         """A resumed turn's start steps and every step reachable from them along the graph's edges."""
         graph = self.workflow.graph if self.workflow else None
-        seen, todo = set(self.start), list(self.start)
-        while graph and todo:
-            node = graph.step(todo.pop())
-            for edge in node.next if node else ():
-                if edge.to not in seen:
-                    seen.add(edge.to)
-                    todo.append(edge.to)
-        return frozenset(seen)
+        return frozenset(self.start) | (reachable(graph, self.start) if graph else frozenset())
 
     def in_reach(self, step: str) -> bool:
         """Whether a call in `step` moves where the turn is: always for a fresh turn; for a resumed one, unless the step
@@ -89,6 +83,19 @@ class ExecutionPlan:
         at = next((i for i, (key, _) in enumerate(self.steps) if key == reached), 0)
         i = next((i for i in listing if i >= at), listing[-1])
         return self.steps[i][0]
+
+
+def reachable(graph: WorkflowGraph, starts: Iterable[str]) -> frozenset[str]:
+    """The steps reachable from `starts` along the graph's edges, in one or more steps (a start only through a loop)."""
+    seen: set[str] = set()
+    todo = list(starts)
+    while todo:
+        node = graph.step(todo.pop())
+        for edge in node.next if node else ():
+            if edge.to not in seen:
+                seen.add(edge.to)
+                todo.append(edge.to)
+    return frozenset(seen)
 
 
 def interpret(workflow: WorkflowPrompt, registry: ToolRegistry[Any]) -> ExecutionPlan:
