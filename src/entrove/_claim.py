@@ -5,9 +5,10 @@ Every status post the handle makes carries its claim token, so the server writes
 lease (or no live lease holds the activity), and answers `not_held` otherwise.
 
 With `heartbeat=`, a background task (a thread for the sync client) renews the lease every `heartbeat` seconds. When a
-renewal finds the run cancelled from the platform or taken over, the async heartbeat cancels the task that entered the
-claim, as `asyncio.timeout` does, and the claim's exit raises `ClaimCancelled` or `ClaimLost` in place of that
-`CancelledError`; the sync heartbeat can only set a flag, which `renew()` and the engine check.
+renewal finds the run cancelled from the platform (or is refused with `AgentStopped`, which counts as a cancel) or
+taken over, the async heartbeat cancels the task that entered the claim, as `asyncio.timeout` does, and the claim's
+exit raises `ClaimCancelled` or `ClaimLost` in place of that `CancelledError`; the sync heartbeat can only set a flag,
+which `renew()` and the engine check.
 
 A stop that no `finish()` acknowledged is acknowledged at exit by one `failed` post with `metadata.cancelled`; a
 takeover posts nothing. A finish, a release or the exit's post first waits for a renewal already in flight, so none
@@ -23,10 +24,10 @@ from collections.abc import AsyncIterator, Iterator, Mapping
 from contextlib import asynccontextmanager, contextmanager
 from contextvars import ContextVar
 from datetime import datetime
-from typing import TYPE_CHECKING, Any
+from typing import TYPE_CHECKING, Any, NoReturn
 
 from ._base_client import ActivityInput, RequestInput, activity_payload
-from ._exceptions import ClaimCancelled, ClaimLost
+from ._exceptions import AgentStopped, ClaimCancelled, ClaimLost
 from .types import (
     ActivityClaim,
     ActivityMode,
@@ -124,6 +125,15 @@ class _ClaimHandle:
         self._claim = claim
         return claim
 
+    def _refused(self, err: AgentStopped) -> NoReturn:
+        """A renewal refused because the agent is stopped from the platform: the run is over, as for a cancel.
+
+        The server answers an in-flight run's renewal `finished` with the activity `cancelled`; this is the safe side.
+        """
+        self._stop = ClaimCancelled(self.external_id, "agent_stopped")
+        self._lost = True
+        raise self._stop from err
+
     def _release_args(self) -> dict[str, Any]:
         self._check_open("release")
         self._release_tried = True
@@ -158,7 +168,7 @@ class _ClaimHandle:
             self._lost = True
             raise ClaimLost(self.external_id, result.result)
         if any(w.code == "cancelled" for w in result.warnings):
-            # Stopped from the platform: the post was written, but the activity stays `cancelled`; post nothing more.
+            # Cancelled from the platform: the post was written, but the activity stays `cancelled`; post nothing more.
             self._lost = self._finished = True
             self._finish_failed = False
             raise ClaimCancelled(self.external_id, result.result)
@@ -203,7 +213,7 @@ class Claim(_ClaimHandle):
         """Post the turn's final activity under the claimed external id (a mapping may leave out `externalId`).
 
         Sent with the claim's token; raises `ClaimLost` if another worker's lease holds the turn (`not_held`), and
-        `ClaimCancelled` if the run was stopped from the platform.
+        `ClaimCancelled` if the run was cancelled from the platform.
         """
         item = self._finish_item(activity)
         self._settle()
@@ -212,10 +222,16 @@ class Claim(_ClaimHandle):
     def renew(self) -> ActivityClaim:
         """Claim the turn again under this claim's token, restarting the lease; raises `ClaimLost` if it was taken over.
 
-        Raises `ClaimCancelled` (a `ClaimLost`) if the run was stopped from the platform. Also a cheap check before a
+        Raises `ClaimCancelled` (a `ClaimLost`) if the run was cancelled because the agent was stopped from the
+        platform, also should the claim be refused with `AgentStopped` (its `__cause__`). Also a cheap check before a
         write outside Entrove, such as replying to the customer.
         """
-        return self._after_renew(self._client.claim_activity(self.external_id, **self._renew_args()))
+        args = self._renew_args()
+        try:
+            claim = self._client.claim_activity(self.external_id, **args)
+        except AgentStopped as err:
+            self._refused(err)
+        return self._after_renew(claim)
 
     def release(self) -> ClaimRelease:
         """End the lease without finishing the turn, so another worker can claim it at once; the handle is then done."""
@@ -240,7 +256,7 @@ class AsyncClaim(_ClaimHandle):
         """Post the turn's final activity under the claimed external id (a mapping may leave out `externalId`).
 
         Sent with the claim's token; raises `ClaimLost` if another worker's lease holds the turn (`not_held`), and
-        `ClaimCancelled` if the run was stopped from the platform.
+        `ClaimCancelled` if the run was cancelled from the platform.
         """
         item = self._finish_item(activity)
         await self._settle()
@@ -249,10 +265,16 @@ class AsyncClaim(_ClaimHandle):
     async def renew(self) -> ActivityClaim:
         """Claim the turn again under this claim's token, restarting the lease; raises `ClaimLost` if it was taken over.
 
-        Raises `ClaimCancelled` (a `ClaimLost`) if the run was stopped from the platform. Also a cheap check before a
+        Raises `ClaimCancelled` (a `ClaimLost`) if the run was cancelled because the agent was stopped from the
+        platform, also should the claim be refused with `AgentStopped` (its `__cause__`). Also a cheap check before a
         write outside Entrove, such as replying to the customer.
         """
-        return self._after_renew(await self._client.claim_activity(self.external_id, **self._renew_args()))
+        args = self._renew_args()
+        try:
+            claim = await self._client.claim_activity(self.external_id, **args)
+        except AgentStopped as err:
+            self._refused(err)
+        return self._after_renew(claim)
 
     async def release(self) -> ClaimRelease:
         """End the lease without finishing the turn, so another worker can claim it at once; the handle is then done."""
@@ -273,11 +295,13 @@ class _Beat:
         # Network, 5xx, 429: the lease outlives a missed beat, so the turn goes on and the next beat tries again.
         logger.warning("Heartbeat could not renew the claim; retrying at the next beat: %s", type(err).__name__)
 
-    def _renewed(self, claim: ActivityClaim) -> bool:
-        """Take a renewal's answer; return whether to keep beating."""
+    def _renewed(self, claim: ActivityClaim | AgentStopped) -> bool:
+        """Take a renewal's answer; return whether to keep beating. `AgentStopped` stops the run as a cancel does."""
         if self.closed or not self.handle._beating():
             return False
         try:
+            if isinstance(claim, AgentStopped):
+                self.handle._refused(claim)
             self.handle._after_renew(claim)
         except ClaimLost as err:
             self.error = err
@@ -304,6 +328,8 @@ class _ThreadBeat(_Beat):
                     return
                 try:
                     claim = self._client.claim_activity(handle.external_id, **handle._renew_args())
+                except AgentStopped as err:
+                    claim = err
                 except Exception as err:
                     self._beat_failed(err)
                     continue
@@ -344,6 +370,8 @@ class _TaskBeat(_Beat):
                     return
                 try:
                     claim = await self._client.claim_activity(handle.external_id, **handle._renew_args())
+                except AgentStopped as err:
+                    claim = err
                 except Exception as err:
                     self._beat_failed(err)
                     continue

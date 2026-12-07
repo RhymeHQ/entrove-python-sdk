@@ -170,7 +170,7 @@ class Entrove(BaseClient):
         Run the turn only when `result` is `claimed`, then post its final status. `mode` and `occurred_at` are used only
         if the activity is new. Claiming again with the same `claim_token` renews your lease; without one, each call
         generates its own, reused across its retries. `request` is the ticket the claim is for, so the claim can be
-        traced to it; it is sent only when given.
+        traced to it; it is sent only when given. Raises `AgentStopped` if the agent is stopped from the platform.
         """
         path, body = claim_request(external_id, lease_seconds, mode, occurred_at, claim_token, request)
         return parse_activity_claim(self._request("POST", path, body), path)
@@ -203,11 +203,13 @@ class Entrove(BaseClient):
         turn at once. `request` is sent with the claim and
         with that `failed` post, so both can be traced to the ticket. After a stop from the platform that no `finish()`
         posted, exit posts that `failed` once with `metadata.cancelled`, to acknowledge it; after a takeover, nothing.
+        If the agent is stopped from the platform, entering raises `AgentStopped`: nothing was claimed, so nothing is
+        posted or released.
 
         With `heartbeat=` (seconds, less than `lease_seconds`), a thread renews the lease that often while the block
-        runs. Sync code can't be interrupted mid-call: when a renewal finds the run cancelled from the platform or taken
-        over, it only sets a flag, and the next `renew()` raises `ClaimCancelled` or `ClaimLost` without a request (as
-        the engine does before its writes). A renewal that fails (network, 5xx, 429) is logged and tried at the next
+        runs. Sync code can't be interrupted mid-call: when a renewal finds the run cancelled from the platform (or is
+        refused with `AgentStopped`) or taken over, it only sets a flag, and the next `renew()` raises `ClaimCancelled`
+        or `ClaimLost` without a request (as the engine does before its writes). A renewal that fails (network, 5xx, 429) is logged and tried at the next
         beat; the turn goes on. The thread stops when the block exits.
         """
         return claim_context(self, external_id, lease_seconds, mode, occurred_at, request, heartbeat)

@@ -70,6 +70,16 @@ class ConflictError(APIStatusError):
     """409: e.g. `workflow_not_published`; see `code`."""
 
 
+class AgentStopped(ConflictError):
+    """409 `agent_stopped`: the agent is stopped from the platform, so the claim was refused and nothing was claimed,
+    created or changed.
+
+    Raised by `claim_activity` and on entering `claim()`, which then posts and releases nothing. Stop claiming until the
+    agent is resumed: it applies to every activity, not just this one. Runs that were in flight when the agent was
+    stopped are cancelled, and learn it as `ClaimCancelled`.
+    """
+
+
 class PayloadTooLargeError(APIStatusError):
     """413: the body is over 1 MB; split the batch."""
 
@@ -100,8 +110,9 @@ class ClaimLost(EntroveError):
 
 
 class ClaimCancelled(ClaimLost):
-    """The run was stopped from the platform: `Claim.renew()` found the activity `cancelled`, or `Claim.finish()`'s
-    post came back with a `cancelled` warning (the post was written, and the activity stays `cancelled`).
+    """The run was cancelled because its agent was stopped from the platform: `Claim.renew()` found the activity
+    `cancelled`, or `Claim.finish()`'s post came back with a `cancelled` warning (the post was written, and the activity
+    stays `cancelled`).
 
     A `ClaimLost`, so code that stops on `ClaimLost` stops here too. If no `finish()` was posted, leaving the `claim()`
     block posts `failed` once, with `metadata.cancelled`, to acknowledge the stop (the activity stays `cancelled`);
@@ -149,7 +160,9 @@ _BY_STATUS: dict[int, type[APIStatusError]] = {
 }
 
 
-def status_error_class(status_code: int) -> type[APIStatusError]:
+def status_error_class(status_code: int, code: str | None = None) -> type[APIStatusError]:
+    if status_code == 409 and code == "agent_stopped":
+        return AgentStopped
     if status_code >= 500:
         return InternalServerError
     return _BY_STATUS.get(status_code, APIStatusError)

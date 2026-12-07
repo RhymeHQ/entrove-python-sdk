@@ -13,6 +13,7 @@ from entrove import (
     ActivityBatchResult,
     ActivityRequest,
     ActivityResult,
+    AgentStopped,
     BatchCounts,
     ClaimCancelled,
     ClaimLost,
@@ -186,6 +187,9 @@ def test_fake_release_ends_only_the_live_holders_lease(status, age, token, resul
         assert fake.claim_activity("t1", lease_seconds=300, claim_token="b").result == "claimed"
 
 
+_ACKED = ("renew-cancelled", "agent-stopped-mid-turn", "renew-agent-stopped")  # exit acknowledges the stop
+
+
 def _turn(handle, fake, block):
     """What an agent's `with` block does with its claim."""
     if not handle.ok:
@@ -207,6 +211,15 @@ def _turn(handle, fake, block):
         assert fake.cancel("t1") == "cancelled"
         with pytest.raises(ClaimCancelled):
             handle.renew() if block == "renew-cancelled" else handle.finish({"status": "done"})
+    elif block == "agent-stopped-mid-turn":
+        fake.stop_agent()  # the platform cancels the in-flight run
+        with pytest.raises(ClaimCancelled):
+            handle.renew()
+    elif block == "renew-agent-stopped":  # should a renew be refused outright, it counts as a cancel
+        fake.error = AgentStopped("stopped", status_code=409, code="agent_stopped")
+        with pytest.raises(ClaimCancelled) as exc:
+            handle.renew()
+        assert isinstance(exc.value.__cause__, AgentStopped)
     elif block == "finish-raises":
         fake.error = InternalServerError("boom", status_code=500)
         with pytest.raises(InternalServerError):
@@ -250,6 +263,8 @@ def _turn(handle, fake, block):
         (None, 0, "claimed", "raise-when-taken-over", ["failed"], False, "pending"),
         (None, 0, "claimed", "renew-cancelled", ["failed"], False, "cancelled"),
         (None, 0, "claimed", "finish-cancelled", ["done"], False, "cancelled"),
+        (None, 0, "claimed", "agent-stopped-mid-turn", ["failed"], False, "cancelled"),
+        (None, 0, "claimed", "renew-agent-stopped", ["failed"], False, "failed"),
     ],
     ids=[
         "new",
@@ -269,6 +284,8 @@ def _turn(handle, fake, block):
         "failed-post-not-held-is-ignored",
         "renew-cancelled-is-acknowledged-at-exit",
         "finish-cancelled-is-written-then-lost",
+        "agent-stopped-mid-turn",
+        "renew-agent-stopped",
     ],
 )
 def test_fake_claim_exit_marks_raised_turns_failed_and_releases_unfinished_ones(
@@ -304,13 +321,53 @@ def test_fake_claim_exit_marks_raised_turns_failed_and_releases_unfinished_ones(
             "claimToken": mine["claimToken"],
             "mode": mode,
             "request": TICKET,
-            **({"metadata": {"cancelled": True}} if block == "renew-cancelled" else {}),
+            **({"metadata": {"cancelled": True}} if block in _ACKED else {}),
         }
     assert fake.get_activity("t1").status == stored
     # One release at most, under the claim's own token; then another worker can claim the turn at once.
     assert fake.releases == ([{"externalId": "t1", "claimToken": mine["claimToken"]}] if released else [])
     if released:
         assert fake.claim_activity("t1", lease_seconds=300).result == "claimed"
+
+
+def test_fake_stopped_agent_refuses_every_claim_and_new_activity_until_resumed():
+    fake = FakeEntrove()
+    fake.post_activities([{"externalId": s, "status": s} for s in ("pending", "failed", "done")])
+    fake.claim_activity("held", lease_seconds=300, claim_token="other")
+    seeded = len(fake.posted)
+    fake.stop_agent()
+    assert {k: str(a.status) for k, a in fake.activities.items()} == {
+        "pending": "cancelled",
+        "failed": "failed",
+        "done": "done",
+        "held": "cancelled",
+    }
+    for external_id in ("new", "failed"):  # would be claimed: refused, and leaving the block posts nothing
+        with pytest.raises(AgentStopped) as exc, fake.claim(external_id, lease_seconds=300):
+            pytest.fail("the block must not run")
+        assert (exc.value.status_code, exc.value.code) == (409, "agent_stopped")
+    afake = AsyncFakeEntrove()
+    afake.stop_agent()
+
+    async def aturn() -> None:
+        async with afake.claim("new", lease_seconds=300):
+            pytest.fail("the block must not run")
+
+    with pytest.raises(AgentStopped):
+        asyncio.run(aturn())
+    assert (afake.activities, afake.posted, afake.releases) == ({}, [], [])
+    assert [fake.claim_activity(k, lease_seconds=300).result for k in ("pending", "done")] == ["finished"] * 2
+    assert "new" not in fake.activities and fake.get_activity("failed").status == "failed"
+    assert (fake.posted[seeded:], fake.releases) == ([], [])
+
+    batch = fake.post_activities([{"externalId": "new", "status": "done"}, {"externalId": "pending", "status": "done"}])
+    assert [(r.result, r.error and r.error.code) for r in batch.results] == [
+        ("rejected", "agent_stopped"),
+        ("updated", None),
+    ]
+    fake.resume_agent()
+    assert fake.claim_activity("new", lease_seconds=300).result == "claimed"
+    assert fake.get_activity("pending").status == "cancelled"  # stays cancelled after resume
 
 
 def test_fake_claim_finish_posts_once_under_the_claimed_id():
@@ -381,6 +438,7 @@ async def _beats(fake, n):
     ("stop", "outcomes", "stored"),
     [
         ("cancel", ["ClaimCancelled", "done"], "cancelled"),
+        ("agent-stopped", ["ClaimCancelled", "done"], "failed"),  # a refused beat counts as a cancel
         ("takeover", ["ClaimLost", "done"], "pending"),
         ("renew-fails", ["done", "done"], "done"),
         ("release", ["released", "done"], "pending"),
@@ -403,6 +461,8 @@ def test_async_heartbeat_stops_only_the_turn_it_beats_for(stop, outcomes, stored
                     elif ticket == "t1" and stop == "takeover":
                         now = T0 + timedelta(seconds=60)
                         assert (await fake.claim_activity("t1", lease_seconds=60)).result == "claimed"
+                    elif ticket == "t1" and stop == "agent-stopped":
+                        fake.error = AgentStopped("stopped", status_code=409, code="agent_stopped")
                     elif ticket == "t1" and stop == "renew-fails":
                         fake.error = InternalServerError("boom", status_code=503)
                     elif ticket == "t1" and stop == "release":
@@ -454,9 +514,13 @@ def test_async_heartbeat_stops_only_the_turn_it_beats_for(stop, outcomes, stored
     with pytest.raises(asyncio.CancelledError) if outcomes is None else nullcontext():
         assert asyncio.run(run()) == outcomes
     assert fake.activities["t1"].status == stored
-    if stop in ("cancel", "takeover"):  # a stop is acknowledged by the exit's one post; a takeover gets none
+    if stop in (
+        "cancel",
+        "agent-stopped",
+        "takeover",
+    ):  # a stop is acknowledged by the exit's one post; a takeover gets none
         t1 = [(p["status"], p.get("metadata")) for p in fake.posted if p["externalId"] == "t1"]
-        assert t1 == ([("failed", {"cancelled": True})] if stop == "cancel" else [])
+        assert t1 == ([] if stop == "takeover" else [("failed", {"cancelled": True})])
     if stop == "release":  # handed back with no lease: another worker claims it at once
         assert asyncio.run(fake.claim_activity("t1", lease_seconds=60)).result == "claimed"
 

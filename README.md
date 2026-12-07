@@ -67,7 +67,7 @@ Both clients use [HTTPX2](https://github.com/pydantic/httpx2). To configure prox
 - Setting a field to **`None`** clears it. That works for the text fields (`requester`, `ask`, `summary`, `outcome`, `escalation_reason`, `output`, `input_text`), `duration_ms`, `usage`, `tools` and a reference's `url`. Every other field can't be null: `Activity(action=None)` raises `ValueError`, so leave the field unset instead.
 - `request`, `occurred_at`, `workflow`, `step`, `intent` and `mode` are set once. A later, different value is ignored with an `immutable_field_ignored` warning. `metadata` is merged into the stored metadata.
 - `done`, `handed_over` and `no_action` are final. A later `pending` or `failed` comes back with result `stale`, and nothing is written.
-- `cancelled` is set only by Entrove, when a run is stopped from the platform, and is final too: a later post is written but the status stays `cancelled`, and its result carries a `cancelled` warning.
+- `cancelled` is set only by Entrove, when the agent is stopped from the platform while the run is in flight, and is final too: a later post is written but the status stays `cancelled`, and its result carries a `cancelled` warning.
 - A batch is 1–100 activities. Each item gets its own result (`created`, `updated`, `stale`, `rejected`, or `not_held` when another worker's live claim holds the activity), so a `200` can still contain items that weren't written; `batch.rejected` lists them:
 
 ```python
@@ -177,14 +177,15 @@ with client.claim("zendesk:4822:1", lease_seconds=300) as claim:  # a lease long
 - **If the block returns after a `finish()` that was rejected or raised** (say, a connection error), leaving it posts `failed` the same way, since the turn ran but may be unrecorded.
 - **If the block returns without trying to finish**, leaving it releases the claim, as `release()` does. If the release fails, that error is only logged, by type, on the `entrove` logger, and the turn waits out its lease.
 - **After `ClaimLost`** leaving the block posts and releases nothing, since the turn is now another worker's.
-- **If the run is stopped from the platform**, the activity becomes `cancelled`: `renew()` and `finish()` raise `ClaimCancelled`, a `ClaimLost`, so stop the turn as you would for `ClaimLost`. `finish()`'s post is still written, but the activity stays `cancelled`. If no `finish()` was posted, leaving the block posts `failed` once, with the claim's `request` and `metadata.cancelled` set to `true`: that is how the platform learns the run saw the stop. The activity stays `cancelled`, and the server's `cancelled` warning on that post is expected, so it is neither raised nor logged. Otherwise leaving the block posts and releases nothing. A `claim()` on an activity that is already cancelled comes back `finished`, with `claim.activity.status` `cancelled`, and is not `ok`.
+- **If the agent is stopped from the platform**, a claim is refused: `claim()` raises `AgentStopped` on entering, before the block runs, and posts and releases nothing. It applies to the whole agent, so stop your poll or worker loop there rather than move on to the next ticket; claims work again once the agent is resumed. An agent that never claims before acting can't be stopped this way.
+- **A run in flight when the agent is stopped is cancelled**: its activity becomes `cancelled`, and `renew()` and `finish()` raise `ClaimCancelled`, a `ClaimLost`, so stop the turn as you would for `ClaimLost`. `finish()`'s post is still written, but the activity stays `cancelled`. If no `finish()` was posted, leaving the block posts `failed` once, with the claim's `request` and `metadata.cancelled` set to `true`: that is how the platform learns the run saw the stop. The activity stays `cancelled`, and the server's `cancelled` warning on that post is expected, so it is neither raised nor logged. Otherwise leaving the block posts and releases nothing. A `claim()` on an activity that is already cancelled comes back `finished`, with `claim.activity.status` `cancelled`, and is not `ok`.
 - **`claim.activity`** is the activity after the last claim or renewal, the same as `get_activity` returns.
 
 `AsyncEntrove.claim()` works the same way with `async with`, `await claim.finish(...)`, `await claim.renew()` and `await claim.release()`.
 
-#### Stopping a run from the platform
+#### When the agent is stopped from the platform
 
-A person can stop a run from Entrove while it holds its claim: the activity becomes `cancelled`. Pass `heartbeat=` (seconds, less than `lease_seconds`) to `claim()` and the SDK renews the lease that often in the background, so a long turn keeps its claim without calling `renew()`, and the turn learns of a stop within one beat:
+A person can stop the agent from Entrove: every run in flight then becomes `cancelled`, and new claims raise `AgentStopped` until the agent is resumed. Pass `heartbeat=` (seconds, less than `lease_seconds`) to `claim()` and the SDK renews the lease that often in the background, so a long turn keeps its claim without calling `renew()`, and the turn learns of a stop within one beat:
 
 ```python
 from entrove import ClaimCancelled, ClaimLost
@@ -197,12 +198,12 @@ async def work(client, tickets):
                 if claim.ok:
                     await run_my_turn(claim)
         except ClaimCancelled:
-            continue  # stopped from the platform: on to the next ticket
+            continue  # the agent was stopped: the next claim raises AgentStopped, which ends the loop
         except ClaimLost:
             continue  # another worker took the turn over
 ```
 
-- **Async:** when a beat finds the run cancelled, or the claim taken over by another worker, it cancels the task that entered the `claim()` block, as `asyncio.timeout` does. The block's code gets `CancelledError` at its next `await`, and leaving the block raises `ClaimCancelled` (or `ClaimLost`) in its place, so only this turn stops: a task looping over tickets goes on to its next one. A cancel from anywhere else, such as shutdown, still raises `CancelledError`. Code that must not be cut off halfway should not swallow `CancelledError`.
+- **Async:** when a beat finds the run cancelled (a beat refused with `AgentStopped` counts the same), or the claim taken over by another worker, it cancels the task that entered the `claim()` block, as `asyncio.timeout` does. The block's code gets `CancelledError` at its next `await`, and leaving the block raises `ClaimCancelled` (or `ClaimLost`) in its place, so only this turn stops: a task looping over tickets goes on to its next one (whose claim raises `AgentStopped` while the agent is stopped). A cancel from anywhere else, such as shutdown, still raises `CancelledError`. Code that must not be cut off halfway should not swallow `CancelledError`.
 - **Sync:** sync code can't be interrupted mid-call. The heartbeat runs in a thread and only sets a flag: the next `renew()` raises `ClaimCancelled` (or `ClaimLost`) at once, without a request. Call `renew()` before each write outside Entrove, as above.
 - **A beat that fails** (network, `5xx`, `429`) is logged by type on the `entrove` logger and tried again at the next beat; the turn goes on. The lease is still `lease_seconds` from the last beat that got through, so choose a `heartbeat` that fits a few beats into it. A beat is an ordinary `claim_activity` call, so the client's own retries apply first: on a `429` it can wait out `Retry-After` (up to 60 s per retry, `max_retries` times) before the beat counts as failed, and a `finish()`, a `release()` or leaving the block waits for a beat already in flight. Keep `lease_seconds` well above that, or build the client with fewer retries.
 - **The heartbeat stops for good** once `finish()` or `release()` is tried, even one that fails, and always when the block exits.
@@ -516,7 +517,7 @@ await handle(AsyncEntrove(), "zendesk:4822:1", "My gift card never arrived.", mo
 | `usage_limits` | Pydantic AI `UsageLimits` for the loop. Reaching them ends the turn as `fallback_action("step_cap")`. |
 | `summary_model`, `summary_timeout`, `summary_failure_timeout`, `summary_max_tokens` | Optional. A Pydantic AI model that writes the activity's `step_summaries` (see below), within a timeout (20 s by default, 5 s on a failed turn) and an output token cap (1024). Left `None`, no summary is written. |
 
-**Stopped turns.** When `run_turn` runs inside `claim(..., heartbeat=...)` and the run is stopped from the platform, the turn stops where it is, except in `commit`: the heartbeat's cancel waits for `commit` to return, so the turn's writes are never cut in half, and then stops the turn. With the sync heartbeat, the engine checks its flag before `commit` and makes no writes after a stop. A `ClaimCancelled` raised before `commit` returned, such as by the agent's own `renew()` before a write, stops the turn the same way (a `ClaimLost` for a takeover is still a failed turn, raised as `TurnFailed`). The engine then calls `record` with `metadata.cancelled` set to `true`, the step reached and the calls traced so far (no step summary), and status `failed` if `commit` hadn't returned. The `ClaimCancelled` that record's `finish()` raises is expected, and any other failure to record is only logged. Then `run_turn` raises the cancel (async) or the `ClaimCancelled`, and leaving the claim block raises `ClaimCancelled`. A turn whose task is cancelled from anywhere else, such as shutdown or a caller's `asyncio.timeout`, is recorded the same way, `metadata.cancelled` included, before the `CancelledError` goes on: the stored status (`cancelled` only for a platform stop) tells them apart.
+**Stopped turns.** When `run_turn` runs inside `claim(..., heartbeat=...)` and its agent is stopped from the platform, the turn stops where it is, except in `commit`: the heartbeat's cancel waits for `commit` to return, so the turn's writes are never cut in half, and then stops the turn. With the sync heartbeat, the engine checks its flag before `commit` and makes no writes after a stop. A `ClaimCancelled` raised before `commit` returned, such as by the agent's own `renew()` before a write, stops the turn the same way (a `ClaimLost` for a takeover is still a failed turn, raised as `TurnFailed`). The engine then calls `record` with `metadata.cancelled` set to `true`, the step reached and the calls traced so far (no step summary), and status `failed` if `commit` hadn't returned. The `ClaimCancelled` that record's `finish()` raises is expected, and any other failure to record is only logged. Then `run_turn` raises the cancel (async) or the `ClaimCancelled`, and leaving the claim block raises `ClaimCancelled`. A turn whose task is cancelled from anywhere else, such as shutdown or a caller's `asyncio.timeout`, is recorded the same way, `metadata.cancelled` included, before the `CancelledError` goes on: the stored status (`cancelled` only for a platform stop) tells them apart.
 
 What the hooks decide beyond the final action (proposals, writes made, skips) is the agent's to keep on its deps. `await traced_step(deps, func, *args)` traces one of the agent's own steps that is not a tool, such as an intake step; to run a registered tool that way, pass `HarnessContext(deps)` as its `ctx`.
 
@@ -549,6 +550,7 @@ API, network and configuration errors raise a subclass of `entrove.EntroveError`
 | `PermissionDeniedError` (403) | The key lacks the scope |
 | `NotFoundError` (404) | `activity_not_found`, or an unknown intent, workflow or version; see [Workflow errors](#workflow-errors) |
 | `ConflictError` (409) | `workflow_not_published` |
+| `AgentStopped` (409, a `ConflictError`) | `agent_stopped`: a claim while the agent is stopped from the platform; nothing was claimed or changed |
 | `PayloadTooLargeError` (413) | Body over 1 MB |
 | `RateLimitError` (429) | `.code` is `rate_limited` or `quota_exceeded`; `.retry_after` in seconds |
 | `InternalServerError` (5xx) | Server error, including 503 `intent_search_unavailable` (search is down) and `tool_mapping_unavailable` (the tool mapping failed or took over a minute) |
@@ -612,6 +614,21 @@ fake.clock = lambda: datetime.now(UTC) - timedelta(minutes=10)
 fake.claim_activity("zendesk:4823:1", lease_seconds=300, claim_token="other")  # a claim abandoned 10 minutes ago
 fake.clock = lambda: datetime.now(UTC)
 assert fake.claim_activity("zendesk:4823:1", lease_seconds=300).result == "claimed"
+```
+
+To test what your agent does when it is stopped from the platform, call `fake.stop_agent()`: every `pending` activity becomes `cancelled` (so an in-flight claim's `renew()` raises `ClaimCancelled`), a claim that would be `claimed` or `held` raises `AgentStopped` and changes nothing (one on a final or cancelled activity is still `finished`), and a post that would create an activity is `rejected` with `error.code` `agent_stopped`, while posts to existing activities are written as usual. `fake.resume_agent()` lets claims through again; cancelled activities stay cancelled.
+
+```python
+import pytest
+
+from entrove import AgentStopped
+from entrove.testing import FakeEntrove
+
+fake = FakeEntrove()
+fake.stop_agent()
+with pytest.raises(AgentStopped), fake.claim("zendesk:4822:1", lease_seconds=300):
+    pass  # never runs
+assert fake.posted == [] and fake.releases == []
 ```
 
 Type your own code against the `EntroveClient` protocol (or `AsyncEntroveClient`), so it accepts either the real client or the fake:

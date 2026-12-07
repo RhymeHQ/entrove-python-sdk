@@ -5,6 +5,7 @@ from ._base_client import DEFAULT_MAX_RETRIES, DEFAULT_TIMEOUT, WORKFLOW_TIMEOUT
 from ._claim import AsyncClaim, Claim
 from ._client import Entrove, EntroveClient
 from ._exceptions import (
+    AgentStopped,
     APIConnectionError,
     APIStatusError,
     APITimeoutError,
@@ -68,6 +69,7 @@ from .types import (
 )
 
 __all__ = [
+    "AgentStopped",
     "AsyncClaim",
     "Claim",
     "DEFAULT_MAX_RETRIES",
