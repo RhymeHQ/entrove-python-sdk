@@ -201,7 +201,8 @@ class Entrove(BaseClient):
         block raises in a turn it claimed, or returns after a `finish()` the server rejected, exit posts `failed`; if it
         returns without trying to finish or release, exit releases the claim. Either way the next worker can claim the
         turn at once. `request` is sent with the claim and
-        with that `failed` post, so both can be traced to the ticket.
+        with that `failed` post, so both can be traced to the ticket. After a stop from the platform that no `finish()`
+        posted, exit posts that `failed` once with `metadata.cancelled`, to acknowledge it; after a takeover, nothing.
 
         With `heartbeat=` (seconds, less than `lease_seconds`), a thread renews the lease that often while the block
         runs. Sync code can't be interrupted mid-call: when a renewal finds the run cancelled from the platform or taken

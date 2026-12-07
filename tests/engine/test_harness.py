@@ -283,7 +283,8 @@ def test_a_failure_is_recorded_without_its_message_and_raised(flow, deps, profil
 # A run stopped from the platform: the heartbeat's cancel stops the turn where it is, or, during commit, once the
 # writes return; the sync heartbeat can only flag it, so no writes start after it. Either way the turn is recorded
 # with metadata.cancelled (that post acknowledges the stop) and the claim's exit raises ClaimCancelled. So, too, when
-# the agent's own renew() before a write finds the stop first.
+# the agent's own renew() before a write finds the stop first. A stop that lands inside record, before its post, is
+# not recorded again: the claim's exit acknowledges it instead (no step).
 @pytest.mark.parametrize(
     ("hook", "status", "calls"),
     [
@@ -291,6 +292,7 @@ def test_a_failure_is_recorded_without_its_message_and_raised(flow, deps, profil
         ("commit", "done", ["enforce", "written"]),
         ("sync", "failed", ["written"]),
         ("renew", "failed", ["enforce"]),
+        ("record", "failed", ["enforce", "commit"]),
     ],
 )
 def test_a_run_stopped_from_the_platform_is_recorded_as_cancelled(flow, deps, profile, scripted, hook, status, calls):
@@ -307,11 +309,13 @@ def test_a_run_stopped_from_the_platform_is_recorded_as_cancelled(flow, deps, pr
         deps.calls.append("written")
 
     async def record(deps, result):
+        if hook == "record":
+            await stop_here(deps)
         posted = handle.finish(result.activity)
         if hook != "sync":
             await posted
 
-    hooks = {"commit": stop_here} if hook in ("commit", "renew") else {"enforce": stop_here}
+    hooks = {"commit": stop_here} if hook in ("commit", "renew") else {} if hook == "record" else {"enforce": stop_here}
     profile = dataclasses.replace(profile, record=record, **hooks)
     model = scripted(OK)[0]
 
@@ -327,8 +331,9 @@ def test_a_run_stopped_from_the_platform_is_recorded_as_cancelled(flow, deps, pr
         else:
             asyncio.run(turn())
 
-    (posted,) = entrove.posted  # the record; the claim's exit posts nothing after a stop
-    assert (posted["status"], posted["metadata"], posted["step"]) == (status, {"cancelled": True}, {"key": "act"})
+    (posted,) = entrove.posted  # the record, or else the claim's exit: one post acknowledges the stop
+    step = None if hook == "record" else {"key": "act"}
+    assert (posted["status"], posted["metadata"], posted.get("step")) == (status, {"cancelled": True}, step)
     assert deps.calls == calls and entrove.activities["t:1"].status == "cancelled"
 
 

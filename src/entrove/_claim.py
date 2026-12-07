@@ -7,7 +7,11 @@ lease (or no live lease holds the activity), and answers `not_held` otherwise.
 With `heartbeat=`, a background task (a thread for the sync client) renews the lease every `heartbeat` seconds. When a
 renewal finds the run cancelled from the platform or taken over, the async heartbeat cancels the task that entered the
 claim, as `asyncio.timeout` does, and the claim's exit raises `ClaimCancelled` or `ClaimLost` in place of that
-`CancelledError`; the sync heartbeat can only set a flag, which `renew()` and the engine check."""
+`CancelledError`; the sync heartbeat can only set a flag, which `renew()` and the engine check.
+
+A stop that no `finish()` acknowledged is acknowledged at exit by one `failed` post with `metadata.cancelled`; a
+takeover posts nothing. A finish, a release or the exit's post first waits for a renewal already in flight, so none
+lands after it."""
 
 from __future__ import annotations
 
@@ -163,6 +167,16 @@ class _ClaimHandle:
         self._finish_failed = not result.ok
         return result
 
+    def _exit_item(self, raised: bool) -> dict[str, Any] | None:
+        """What leaving the block posts: `failed`, or nothing (then a held claim is released)."""
+        if self.ok and isinstance(self._stop, ClaimCancelled) and not self._finished and not self._released:
+            # Stopped from the platform and not yet acknowledged: this post is the acknowledgement. The server keeps
+            # `cancelled` and answers with a `cancelled` warning, which is expected. Not after a takeover (`ClaimLost`).
+            return {**self._status_item("failed"), "metadata": {"cancelled": True}}
+        if self._held() and (raised or self._finish_failed):
+            return self._status_item("failed")
+        return None
+
     def _held(self) -> bool:
         # After a lost claim the activity is another worker's, so posting `failed` would clobber its lease.
         return self.ok and not self._finished and not self._lost and not self._released
@@ -179,6 +193,11 @@ class Claim(_ClaimHandle):
     def __init__(self, client: EntroveClient, *args: Any) -> None:
         super().__init__(*args)
         self._client = client
+        self._beat: _ThreadBeat | None = None
+
+    def _settle(self) -> None:
+        if self._beat is not None:
+            self._beat.settle()
 
     def finish(self, activity: ActivityInput) -> ActivityResult:
         """Post the turn's final activity under the claimed external id (a mapping may leave out `externalId`).
@@ -187,6 +206,7 @@ class Claim(_ClaimHandle):
         `ClaimCancelled` if the run was stopped from the platform.
         """
         item = self._finish_item(activity)
+        self._settle()
         return self._after_finish(self._client.post_activity(item))
 
     def renew(self) -> ActivityClaim:
@@ -199,7 +219,9 @@ class Claim(_ClaimHandle):
 
     def release(self) -> ClaimRelease:
         """End the lease without finishing the turn, so another worker can claim it at once; the handle is then done."""
-        return self._after_release(self._client.release_claim(self.external_id, **self._release_args()))
+        args = self._release_args()
+        self._settle()
+        return self._after_release(self._client.release_claim(self.external_id, **args))
 
 
 class AsyncClaim(_ClaimHandle):
@@ -208,6 +230,11 @@ class AsyncClaim(_ClaimHandle):
     def __init__(self, client: AsyncEntroveClient, *args: Any) -> None:
         super().__init__(*args)
         self._client = client
+        self._beat: _TaskBeat | None = None
+
+    async def _settle(self) -> None:
+        if self._beat is not None:
+            await self._beat.settle()
 
     async def finish(self, activity: ActivityInput) -> ActivityResult:
         """Post the turn's final activity under the claimed external id (a mapping may leave out `externalId`).
@@ -216,6 +243,7 @@ class AsyncClaim(_ClaimHandle):
         `ClaimCancelled` if the run was stopped from the platform.
         """
         item = self._finish_item(activity)
+        await self._settle()
         return self._after_finish(await self._client.post_activity(item))
 
     async def renew(self) -> ActivityClaim:
@@ -228,7 +256,9 @@ class AsyncClaim(_ClaimHandle):
 
     async def release(self) -> ClaimRelease:
         """End the lease without finishing the turn, so another worker can claim it at once; the handle is then done."""
-        return self._after_release(await self._client.release_claim(self.external_id, **self._release_args()))
+        args = self._release_args()
+        await self._settle()
+        return self._after_release(await self._client.release_claim(self.external_id, **args))
 
 
 class _Beat:
@@ -262,21 +292,28 @@ class _ThreadBeat(_Beat):
         super().__init__(handle, interval)
         self._client = handle._client
         self._wake = threading.Event()
+        self._busy = threading.Lock()  # held while a renewal is in flight
         self._thread = threading.Thread(target=self._run, name="entrove-claim-heartbeat", daemon=True)
         self._thread.start()
 
     def _run(self) -> None:
         handle = self.handle
         while not self._wake.wait(self.interval):
-            if self.closed or not handle._beating():
-                return
-            try:
-                claim = self._client.claim_activity(handle.external_id, **handle._renew_args())
-            except Exception as err:
-                self._beat_failed(err)
-                continue
+            with self._busy:
+                if self.closed or not handle._beating():
+                    return
+                try:
+                    claim = self._client.claim_activity(handle.external_id, **handle._renew_args())
+                except Exception as err:
+                    self._beat_failed(err)
+                    continue
             if not self._renewed(claim):
                 return
+
+    def settle(self) -> None:
+        """Wait for a renewal already in flight; called once the handle stopped beating, so none starts after."""
+        with self._busy:
+            pass
 
     def close(self) -> None:
         self.closed = True
@@ -295,19 +332,21 @@ class _TaskBeat(_Beat):
         self.task, self._cancelling = task, task.cancelling()
         self.cancelled = False  # whether this heartbeat cancelled the task
         self.protected = 0  # depth of `protected()` blocks running: a stop waits for them
+        self._busy = asyncio.Lock()  # held while a renewal is in flight
         self._beat = asyncio.create_task(self._run(), name="entrove-claim-heartbeat")
 
     async def _run(self) -> None:
         handle = self.handle
         while True:
             await asyncio.sleep(self.interval)
-            if self.closed or not handle._beating():
-                return
-            try:
-                claim = await self._client.claim_activity(handle.external_id, **handle._renew_args())
-            except Exception as err:
-                self._beat_failed(err)
-                continue
+            async with self._busy:
+                if self.closed or not handle._beating():
+                    return
+                try:
+                    claim = await self._client.claim_activity(handle.external_id, **handle._renew_args())
+                except Exception as err:
+                    self._beat_failed(err)
+                    continue
             if not self._renewed(claim):
                 if self.error is not None and not self.protected:
                     self.cancel()
@@ -318,9 +357,18 @@ class _TaskBeat(_Beat):
             self.cancelled = True
             self.task.cancel()
 
+    async def settle(self) -> None:
+        """Wait for a renewal already in flight, so it can't reach the server after the post or release that follows.
+
+        Cancelling it would not recall a request already sent. Called once the handle stopped beating.
+        """
+        async with self._busy:
+            pass
+
     async def close(self) -> bool:
         """Stop beating; return whether this heartbeat's cancel is the only one the task has had since entry."""
         self.closed = True
+        await self.settle()
         self._beat.cancel()
         await asyncio.wait([self._beat])
         return self.cancelled and self.task.uncancel() <= self._cancelling
@@ -389,7 +437,7 @@ def claim_context(
         external_id, lease_seconds=lease_seconds, mode=mode, occurred_at=occurred_at, claim_token=token, request=ticket
     )
     handle = Claim(client, external_id, lease_seconds, mode, token, result, ticket)
-    beat = _ThreadBeat(handle, heartbeat) if heartbeat is not None and handle.ok else None
+    beat = handle._beat = _ThreadBeat(handle, heartbeat) if heartbeat is not None and handle.ok else None
     reset = _current_beat.set(beat)
     try:
         try:
@@ -397,20 +445,18 @@ def claim_context(
         except BaseException:
             if beat is not None:
                 beat.close()
-            # Record the failure; `failed` can be claimed again at once.
-            if handle._held():
+            # Record the failure (`failed` can be claimed again at once), or acknowledge a stop.
+            if (item := handle._exit_item(raised=True)) is not None:
                 try:
-                    _check_failed_post(client.post_activity(handle._status_item("failed")))
+                    _check_failed_post(client.post_activity(item))
                 except Exception as post_err:
                     _log_masked("mark failed", post_err)
             raise
         if beat is not None:
             beat.close()
-            if beat.error is not None:  # the block returned without seeing the stop it flagged
-                raise beat.error
-        if handle._held() and handle._finish_failed:
+        if (item := handle._exit_item(raised=False)) is not None:
             try:
-                _check_failed_post(client.post_activity(handle._status_item("failed")))
+                _check_failed_post(client.post_activity(item))
             except Exception as post_err:
                 _log_masked("mark failed", post_err)
         # Returned without trying to finish: hand the turn back untouched.
@@ -419,6 +465,8 @@ def claim_context(
                 handle.release()
             except Exception as release_err:
                 _log_masked("release", release_err)
+        if beat is not None and beat.error is not None:  # the block returned without seeing the stop it flagged
+            raise beat.error
     finally:
         _current_beat.reset(reset)
 
@@ -443,7 +491,7 @@ async def aclaim_context(
         external_id, lease_seconds=lease_seconds, mode=mode, occurred_at=occurred_at, claim_token=token, request=ticket
     )
     handle = AsyncClaim(client, external_id, lease_seconds, mode, token, result, ticket)
-    beat = _TaskBeat(handle, heartbeat) if heartbeat is not None and handle.ok else None
+    beat = handle._beat = _TaskBeat(handle, heartbeat) if heartbeat is not None and handle.ok else None
     reset = _current_beat.set(beat)
     try:
         try:
@@ -451,10 +499,10 @@ async def aclaim_context(
         except BaseException as exc:
             # Only this turn stops: the heartbeat's own cancel becomes its error, an outside cancel goes on as it is.
             ours = beat is not None and await beat.close()
-            # Record the failure; `failed` can be claimed again at once.
-            if handle._held():
+            # Record the failure (`failed` can be claimed again at once), or acknowledge a stop.
+            if (item := handle._exit_item(raised=True)) is not None:
                 try:
-                    _check_failed_post(await client.post_activity(handle._status_item("failed")))
+                    _check_failed_post(await client.post_activity(item))
                 except Exception as post_err:
                     _log_masked("mark failed", post_err)
             if ours and isinstance(exc, asyncio.CancelledError):
@@ -463,11 +511,9 @@ async def aclaim_context(
             raise
         if beat is not None:
             await beat.close()
-            if beat.error is not None:  # the block caught the stop's cancel and returned
-                raise beat.error
-        if handle._held() and handle._finish_failed:
+        if (item := handle._exit_item(raised=False)) is not None:
             try:
-                _check_failed_post(await client.post_activity(handle._status_item("failed")))
+                _check_failed_post(await client.post_activity(item))
             except Exception as post_err:
                 _log_masked("mark failed", post_err)
         # Returned without trying to finish: hand the turn back untouched.
@@ -476,5 +522,7 @@ async def aclaim_context(
                 await handle.release()
             except Exception as release_err:
                 _log_masked("release", release_err)
+        if beat is not None and beat.error is not None:  # the block caught the stop's cancel and returned
+            raise beat.error
     finally:
         _current_beat.reset(reset)

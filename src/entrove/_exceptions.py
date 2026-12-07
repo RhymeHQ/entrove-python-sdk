@@ -103,7 +103,9 @@ class ClaimCancelled(ClaimLost):
     """The run was stopped from the platform: `Claim.renew()` found the activity `cancelled`, or `Claim.finish()`'s
     post came back with a `cancelled` warning (the post was written, and the activity stays `cancelled`).
 
-    A `ClaimLost`, so code that stops on `ClaimLost` stops here too. Leaving the `claim()` block posts nothing more.
+    A `ClaimLost`, so code that stops on `ClaimLost` stops here too. If no `finish()` was posted, leaving the `claim()`
+    block posts `failed` once, with `metadata.cancelled`, to acknowledge the stop (the activity stays `cancelled`);
+    otherwise it posts nothing more.
     `result` is the server's answer to the call that found it (`finished` from `renew()`, the post's result from
     `finish()`), not a cancel reason.
     """

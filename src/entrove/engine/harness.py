@@ -10,7 +10,7 @@ heartbeat's cancel waits for it to return, so the turn's writes are never cut in
 
 import asyncio
 import logging
-from collections.abc import Sequence
+from collections.abc import Awaitable, Callable, Sequence
 
 from pydantic_ai.models import Model
 
@@ -84,10 +84,16 @@ async def _run[DepsT: EngineDeps](
     Once commit has returned the turn's writes are made: nothing after it makes the turn failed. A failure to
     build the timing is logged and the turn recorded without it; a failure to record it is raised as it is.
     A cancel is recorded as `_stopped` and goes on; so do a stop the sync heartbeat flagged, checked before commit, and
-    a `ClaimCancelled` raised before commit returned.
+    a `ClaimCancelled` raised before commit returned. A cancel that lands inside `record` doesn't record again.
     """
     activity, vetoes, usage = result.activity, list[str](), list[ModelUsage]()
-    committed, stop = False, None
+    committed, stop, recorded = False, None, False
+
+    async def record() -> None:
+        nonlocal recorded
+        recorded = True
+        await profile.record(deps, result)
+
     try:
         try:
             deps.plan = plan
@@ -125,26 +131,32 @@ async def _run[DepsT: EngineDeps](
         except ClaimCancelled as e:  # the agent's own `renew()` found the stop before the heartbeat did
             stop = e
         except Exception as e:
-            raise await _failed(e, deps, result, profile, usage) from e
+            raise await _failed(e, deps, result, profile, usage, record) from e
         if stop is not None:
-            await _stopped(deps, result, profile, usage, committed=False)
+            await _stopped(deps, result, record, usage, committed=False)
             raise stop
         duration_ms = turn_trace(deps).elapsed_ms()  # the turn, up to the summary: that is timed on its own
         await _summarize(deps, activity, profile, profile.summary_timeout)  # never raises
         _finish(result, deps, duration_ms)
         try:
-            await profile.record(deps, result)
+            await record()
         except Exception as e:
             logger.warning("turn record failed: %s", type(e).__name__)
             raise
         return result
     except asyncio.CancelledError:
-        await _stopped(deps, result, profile, usage, committed=committed)
+        if not recorded:
+            await _stopped(deps, result, record, usage, committed=committed)
         raise
 
 
-async def _stopped[DepsT: EngineDeps](
-    deps: DepsT, result: TurnResult, profile: AgentProfile[DepsT], usage: list[ModelUsage], *, committed: bool
+async def _stopped(
+    deps: EngineDeps,
+    result: TurnResult,
+    record: Callable[[], Awaitable[None]],
+    usage: list[ModelUsage],
+    *,
+    committed: bool,
 ) -> None:
     """Record a turn stopped before it ended, with `metadata.cancelled` and, before commit returned, the step reached.
 
@@ -163,7 +175,7 @@ async def _stopped[DepsT: EngineDeps](
     if activity.duration_ms is None:  # stopped before `_finish` timed it
         _finish(result, deps, turn_trace(deps).elapsed_ms())
     try:
-        await profile.record(deps, result)
+        await record()
     except ClaimLost:
         pass
     except Exception as e:
@@ -176,6 +188,7 @@ async def _failed[DepsT: EngineDeps](
     result: TurnResult,
     profile: AgentProfile[DepsT],
     usage: list[ModelUsage] | None = None,
+    record: Callable[[], Awaitable[None]] | None = None,
 ) -> TurnFailed:
     """Record the turn as failed (type, frames, the step reached, the usage so far; never the message).
 
@@ -193,7 +206,7 @@ async def _failed[DepsT: EngineDeps](
     await _summarize(deps, activity, profile, profile.summary_failure_timeout)
     _finish(result, deps, duration_ms)
     try:
-        await profile.record(deps, result)
+        await (record() if record is not None else profile.record(deps, result))
     # The turn's own failure is the one raised; a failure to record it is only logged.
     except Exception as again:
         logger.warning("failed-turn record failed: %s", type(again).__name__)

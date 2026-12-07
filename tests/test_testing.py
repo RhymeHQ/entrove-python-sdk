@@ -248,7 +248,7 @@ def _turn(handle, fake, block):
         (None, 0, "claimed", "finish-raises", ["failed"], False, "failed"),
         (None, 0, "claimed", "finish-not-held", ["done"], False, "pending"),
         (None, 0, "claimed", "raise-when-taken-over", ["failed"], False, "pending"),
-        (None, 0, "claimed", "renew-cancelled", [], False, "cancelled"),
+        (None, 0, "claimed", "renew-cancelled", ["failed"], False, "cancelled"),
         (None, 0, "claimed", "finish-cancelled", ["done"], False, "cancelled"),
     ],
     ids=[
@@ -267,7 +267,7 @@ def _turn(handle, fake, block):
         "finish-raised",
         "finish-not-held-is-lost",
         "failed-post-not-held-is-ignored",
-        "renew-cancelled",
+        "renew-cancelled-is-acknowledged-at-exit",
         "finish-cancelled-is-written-then-lost",
     ],
 )
@@ -304,6 +304,7 @@ def test_fake_claim_exit_marks_raised_turns_failed_and_releases_unfinished_ones(
             "claimToken": mine["claimToken"],
             "mode": mode,
             "request": TICKET,
+            **({"metadata": {"cancelled": True}} if block == "renew-cancelled" else {}),
         }
     assert fake.get_activity("t1").status == stored
     # One release at most, under the claim's own token; then another worker can claim the turn at once.
@@ -375,6 +376,7 @@ async def _beats(fake, n):
 
 # The heartbeat stops only the turn it beats for: the worker goes on to its next ticket. A cancel from outside still
 # cancels the worker, a renewal that fails is retried while the turn goes on, and a release ends the beats at once.
+# A finish waits for a renewal already in flight, so it can't land after the finish and claim the turn again.
 @pytest.mark.parametrize(
     ("stop", "outcomes", "stored"),
     [
@@ -382,6 +384,7 @@ async def _beats(fake, n):
         ("takeover", ["ClaimLost", "done"], "pending"),
         ("renew-fails", ["done", "done"], "done"),
         ("release", ["released", "done"], "pending"),
+        ("in-flight", ["done", "done"], "done"),
         ("outside", None, "failed"),
     ],
 )
@@ -415,6 +418,22 @@ def test_async_heartbeat_stops_only_the_turn_it_beats_for(stop, outcomes, stored
                         assert len(fake.claims) == claims  # no beat once the release was tried
                         done.append("released")
                         continue
+                    elif ticket == "t1" and stop == "in-flight":
+                        landed, sent = [], asyncio.Event()
+
+                        async def slow_renew(*args, landed=landed, sent=sent, **kwargs):
+                            sent.set()
+                            await asyncio.sleep(0.01)
+                            landed.append(len(fake.posted))  # how many posts were made before the renewal landed
+                            return await AsyncFakeEntrove.claim_activity(fake, *args, **kwargs)
+
+                        fake.claim_activity = slow_renew
+                        await sent.wait()
+                        await handle.finish({"status": "done"})
+                        del fake.claim_activity
+                        assert landed == [0]
+                        done.append("done")
+                        continue
                     await _beats(fake, 2)  # the turn's work, over a few beats
                     await handle.finish({"status": "done"})
                 done.append("done")
@@ -435,6 +454,9 @@ def test_async_heartbeat_stops_only_the_turn_it_beats_for(stop, outcomes, stored
     with pytest.raises(asyncio.CancelledError) if outcomes is None else nullcontext():
         assert asyncio.run(run()) == outcomes
     assert fake.activities["t1"].status == stored
+    if stop in ("cancel", "takeover"):  # a stop is acknowledged by the exit's one post; a takeover gets none
+        t1 = [(p["status"], p.get("metadata")) for p in fake.posted if p["externalId"] == "t1"]
+        assert t1 == ([("failed", {"cancelled": True})] if stop == "cancel" else [])
     if stop == "release":  # handed back with no lease: another worker claims it at once
         assert asyncio.run(fake.claim_activity("t1", lease_seconds=60)).result == "claimed"
 
@@ -449,7 +471,8 @@ def test_sync_heartbeat_flags_a_stop_that_renew_raises_without_a_request():
                 time.sleep(0.001)
             claims = len(fake.claims)
             handle.renew()
-    assert len(fake.claims) == claims and fake.posted == []
+    # No request for the renew; the exit's one post acknowledges the stop.
+    assert len(fake.claims) == claims and [p["metadata"] for p in fake.posted] == [{"cancelled": True}]
 
 
 def test_fake_returns_a_scripted_result_once():
