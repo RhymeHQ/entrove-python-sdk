@@ -388,8 +388,8 @@ class _Recorder:
         """The step keys of a turn's workflow version, from the `workflows` entry serving it; none if no entry does."""
         if not isinstance(workflow, dict):
             return set()
-        version = (workflow.get("key"), workflow.get("version"))
-        served = (w for w in self.workflows.values() if (w.workflow.key, w.workflow.version) == version)
+        key, version = workflow.get("key"), workflow.get("version")  # a post without a version: the one served
+        served = (w for w in self.workflows.values() if w.workflow.key == key and version in (None, w.workflow.version))
         return {s.key for w in served for s in w.graph.steps}
 
     def _search_intents(self, summary: str, limit: int | None) -> IntentSearchResult:

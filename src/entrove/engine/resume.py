@@ -147,7 +147,7 @@ def start_point(resume: Resume | None, workflow: WorkflowPrompt, tools: Collecti
     if resume.start == "reenter":
         text = f"{done} Carry on in that step with the new input."
         # A call that succeeded once in this stay at the step is done, even if a later attempt failed; one that only
-        # failed may be retried.
+        # failed may be retried. A stay the run left or completed doesn't count.
         ran = [c for c in _calls_in(earlier, node.key) if c.name in tools]
         done_calls = list(dict.fromkeys(c.name for c in ran if c.ok is not False))
         failed = [n for n in dict.fromkeys(c.name for c in ran if c.ok is False) if n not in done_calls]
@@ -173,14 +173,21 @@ def start_point(resume: Resume | None, workflow: WorkflowPrompt, tools: Collecti
 
 
 def _calls_in(earlier: LatestActivity, key: str) -> list[StepCallRef]:
-    """The calls made in step `key` since the run last came to it: the latest turn's, and those of the turns before it
-    that also ended there (the run's trailing turns at that step), so a call done in an earlier of them is done."""
-    calls = list(earlier.step_calls)
+    """The calls made in step `key` in the run's current stay there: walking back from the latest turn, each turn's
+    calls after its last call at another step, stopping at a turn that came to the step itself (it has such a call) or
+    before one that ended elsewhere or completed it. Without the run (or one not ending at the latest turn): the latest
+    turn's `step_calls`."""
     turns = earlier.run.turns if earlier.run else []
-    for turn in reversed(turns):
-        if turn.step is None or turn.step.key != key:
+    if not turns or turns[-1].external_id != earlier.external_id:
+        return list(earlier.step_calls)
+    calls: list[StepCallRef] = []
+    for n, turn in enumerate(reversed(turns)):
+        if turn.step is None or turn.step.key != key or (n and turn.step.completed):
             break
-        calls += [c for c in turn.calls if c.step == key]
+        left = max((i for i, c in enumerate(turn.calls) if c.step != key), default=-1)
+        calls = turn.calls[left + 1 :] + calls
+        if left >= 0:
+            break
     return calls
 
 
@@ -260,4 +267,4 @@ def _names(names: list[str]) -> str:
 
 def _code(value: str) -> str:
     """An id or code from the earlier activity, quoted as code, keeping only the characters ids and keys use."""
-    return "`" + re.sub(r"[^A-Za-z0-9._:/ -]", "", value)[:200] + "`"
+    return "`" + re.sub(r"[^A-Za-z0-9._:/-]", "", value)[:200] + "`"

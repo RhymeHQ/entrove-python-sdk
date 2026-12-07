@@ -7,7 +7,16 @@ from datetime import date, datetime
 from enum import StrEnum
 from typing import TYPE_CHECKING, Annotated, Any, Literal, Self
 
-from pydantic import AwareDatetime, BaseModel, ConfigDict, Field, field_validator, model_validator
+from pydantic import (
+    AwareDatetime,
+    BaseModel,
+    ConfigDict,
+    Field,
+    ValidationError,
+    ValidatorFunctionWrapHandler,
+    field_validator,
+    model_validator,
+)
 from pydantic.alias_generators import to_camel
 from pydantic_core import to_json
 
@@ -732,6 +741,15 @@ class LatestActivity(_Response):
     resumable: bool = False
     step_calls: list[StepCallRef] = Field(default_factory=list)
     run: RunTrace | None = None
+
+    @field_validator("run", mode="wrap")
+    @classmethod
+    def _lenient_run(cls, value: Any, handler: ValidatorFunctionWrapHandler) -> RunTrace | None:
+        """A run that doesn't parse (say, a turn with a status this SDK doesn't know) is dropped, not the read."""
+        try:
+            return handler(value)
+        except ValidationError:
+            return None
 
     @property
     def pinned_workflow(self) -> tuple[str, int] | None:
