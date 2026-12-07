@@ -473,6 +473,8 @@ def test_async_heartbeat_stops_only_the_turn_it_beats_for(stop, outcomes, stored
         nonlocal now
         done = []
         for ticket in ("t1", "t2"):
+            if ticket == "t2" and stop == "agent-stopped":
+                fake.resume_agent()
             try:
                 async with fake.claim(ticket, lease_seconds=60, heartbeat=0.001) as handle:
                     if ticket == "t1" and stop == "cancel":
@@ -480,8 +482,9 @@ def test_async_heartbeat_stops_only_the_turn_it_beats_for(stop, outcomes, stored
                     elif ticket == "t1" and stop == "takeover":
                         now = T0 + timedelta(seconds=60)
                         assert (await fake.claim_activity("t1", lease_seconds=60)).result == "claimed"
-                    elif ticket == "t1" and stop == "agent-stopped":
-                        fake.error = AgentStopped("stopped", status_code=409, code="agent_stopped")
+                    elif ticket == "t1" and stop == "agent-stopped":  # the lease ran out, so the stop left it pending
+                        now = T0 + timedelta(seconds=60)
+                        fake.stop_agent()
                     elif ticket == "t1" and stop == "renew-fails":
                         fake.error = InternalServerError("boom", status_code=503)
                     elif ticket == "t1" and stop == "release":
@@ -546,13 +549,17 @@ def test_async_heartbeat_stops_only_the_turn_it_beats_for(stop, outcomes, stored
 
 @pytest.mark.parametrize("stop", ["cancel", "agent-stopped"])
 def test_sync_heartbeat_flags_a_stop_that_renew_raises_without_a_request(stop):
-    fake, claims = FakeEntrove(), 0
+    now = T0
+    fake, claims = FakeEntrove(clock=lambda: now), 0
     with pytest.raises(ClaimCancelled):
         with fake.claim("t1", lease_seconds=60, heartbeat=0.001) as handle:
             if stop == "cancel":
                 fake.cancel("t1")
-            else:  # a refused beat
-                fake.error = AgentStopped("stopped", status_code=409, code="agent_stopped")
+            else:  # the lease ran out, so the stop leaves the run pending and the next beat is refused
+                assert handle._beat is not None
+                with handle._beat._busy:  # no beat renews the lease in between
+                    now = T0 + timedelta(seconds=60)
+                    fake.stop_agent()
             deadline = time.monotonic() + 5  # a regression fails the test instead of hanging it
             while handle._stop is None and time.monotonic() < deadline:  # the heartbeat thread only sets the flag
                 time.sleep(0.001)
