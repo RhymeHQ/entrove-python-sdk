@@ -19,7 +19,7 @@ against the same store and `clock`:
   `cancelled`, its lease ended. A `pending` activity with no lease, or one that ran out, stays `pending`. Until
   `resume_agent()`, a claim that would be `claimed` or `held` raises `AgentStopped` and changes nothing (also a renew
   under its own token; one on a final or cancelled activity is still `finished`). A post that would create an activity
-  is `rejected` with code `agent_stopped` if its status is `pending`; with a final status it is created, with an
+  is `rejected` with code `agent_stopped` if its status is `pending`; with any other status it is created, with an
   `agent_stopped` warning. Posts to existing activities are written as usual. After
   `resume_agent()` cancelled activities stay cancelled, and the ones left `pending` can be claimed again.
 
@@ -190,7 +190,7 @@ class _Recorder:
         if stored is None and self._stopped and status == ActivityStatus.PENDING:
             error = ItemError(code="agent_stopped", message="The agent is stopped")
             return ActivityResult(index=index, external_id=external_id, result="rejected", error=error)
-        # A new item with a final status, while stopped: the work is done, so it is written, with a warning.
+        # A new item with any status but `pending`, while stopped: the work is done, so it is written, with a warning.
         created_stopped = stored is None and self._stopped
         if stored is None:
             occurred_at = item.get("occurredAt")
