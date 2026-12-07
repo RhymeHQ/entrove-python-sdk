@@ -282,10 +282,16 @@ def test_a_failure_is_recorded_without_its_message_and_raised(flow, deps, profil
 
 # A run stopped from the platform: the heartbeat's cancel stops the turn where it is, or, during commit, once the
 # writes return; the sync heartbeat can only flag it, so no writes start after it. Either way the turn is recorded
-# with metadata.cancelled (that post acknowledges the stop) and the claim's exit raises ClaimCancelled.
+# with metadata.cancelled (that post acknowledges the stop) and the claim's exit raises ClaimCancelled. So, too, when
+# the agent's own renew() before a write finds the stop first.
 @pytest.mark.parametrize(
     ("hook", "status", "calls"),
-    [("enforce", "failed", []), ("commit", "done", ["enforce", "written"]), ("sync", "failed", ["written"])],
+    [
+        ("enforce", "failed", []),
+        ("commit", "done", ["enforce", "written"]),
+        ("sync", "failed", ["written"]),
+        ("renew", "failed", ["enforce"]),
+    ],
 )
 def test_a_run_stopped_from_the_platform_is_recorded_as_cancelled(flow, deps, profile, scripted, hook, status, calls):
     entrove: Any = FakeEntrove() if hook == "sync" else AsyncFakeEntrove()
@@ -293,7 +299,10 @@ def test_a_run_stopped_from_the_platform_is_recorded_as_cancelled(flow, deps, pr
 
     async def stop_here(deps, *args):
         entrove.cancel("t:1")
-        await asyncio.sleep(0.05)  # the heartbeat finds the stop meanwhile
+        if hook == "renew":
+            await handle.renew()  # before the write, ahead of the next beat
+        while handle._stop is None:  # the heartbeat finds the stop meanwhile
+            await asyncio.sleep(0.001)
         deps.calls.append("written")
 
     async def record(deps, result):
@@ -301,18 +310,18 @@ def test_a_run_stopped_from_the_platform_is_recorded_as_cancelled(flow, deps, pr
         if hook != "sync":
             await posted
 
-    hooks = {"commit": stop_here} if hook == "commit" else {"enforce": stop_here}
+    hooks = {"commit": stop_here} if hook in ("commit", "renew") else {"enforce": stop_here}
     profile = dataclasses.replace(profile, record=record, **hooks)
     model = scripted(OK)[0]
 
     async def turn():
         nonlocal handle
-        async with entrove.claim("t:1", lease_seconds=60, heartbeat=0.01) as handle:
+        async with entrove.claim("t:1", lease_seconds=60, heartbeat=10 if hook == "renew" else 0.001) as handle:
             await run_turn(flow, deps, external_id="t:1", profile=profile, model=model)
 
     with pytest.raises(ClaimCancelled):
         if hook == "sync":
-            with entrove.claim("t:1", lease_seconds=60, heartbeat=0.01) as handle:
+            with entrove.claim("t:1", lease_seconds=60, heartbeat=0.001) as handle:
                 _turn(flow, deps, model, profile)
         else:
             asyncio.run(turn())

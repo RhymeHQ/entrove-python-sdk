@@ -67,6 +67,7 @@ class _ClaimHandle:
         # posts `failed`, not a release. Set before the post, cleared once it succeeds.
         self._finish_failed = False
         self._released = False
+        self._release_tried = False  # the heartbeat stops once a release is tried, as for a finish
         # The ticket, in API names, for the exit's `failed` post; `finish()` posts the caller's own activity instead.
         self._ticket = None if request is None else request.to_api()
 
@@ -95,12 +96,14 @@ class _ClaimHandle:
             raise RuntimeError(f"cannot {action} a finished claim")
         if self._released:
             raise RuntimeError(f"cannot {action} a released claim")
+        # `_lost` before `_stop`, the reverse of the heartbeat thread's writes: lost means the stop is already set.
+        lost = self._lost
         if (stop := self._stop) is not None:
             # A cancelled run's final post is still written: it is how the platform learns the run saw the stop.
             if action == "finish" and isinstance(stop, ClaimCancelled):
                 return
             raise type(stop)(self.external_id, stop.result)
-        if self._lost:
+        if lost:
             raise RuntimeError(f"cannot {action} a lost claim")
 
     def _renew_args(self) -> dict[str, Any]:
@@ -119,6 +122,7 @@ class _ClaimHandle:
 
     def _release_args(self) -> dict[str, Any]:
         self._check_open("release")
+        self._release_tried = True
         return {"claim_token": self._token}
 
     def _after_release(self, release: ClaimRelease) -> ClaimRelease:
@@ -164,8 +168,9 @@ class _ClaimHandle:
         return self.ok and not self._finished and not self._lost and not self._released
 
     def _beating(self) -> bool:
-        # Once a finish is tried the heartbeat stops: a renewal racing it would read the turn's own `done` as lost.
-        return self._held() and not self._finish_failed
+        # Once a finish or release is tried the heartbeat stops for good: a renewal racing a finish would read the
+        # turn's own `done` as lost, and one landing after a release would claim the turn again.
+        return self._held() and not self._finish_failed and not self._release_tried
 
 
 class Claim(_ClaimHandle):

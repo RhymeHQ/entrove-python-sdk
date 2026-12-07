@@ -15,7 +15,7 @@ from collections.abc import Sequence
 from pydantic_ai.models import Model
 
 from .._claim import claim_stopped, protected
-from .._exceptions import ClaimLost
+from .._exceptions import ClaimCancelled, ClaimLost
 from ..types import Activity, ActivityStatus, MetadataScalar, ModelCall, ModelUsage, StepRef, ToolCall, WorkflowPrompt
 from .loop import final_action_name, model_usage, run_final_action_checks, run_plan
 from .plan import ExecutionPlan, interpret
@@ -83,7 +83,8 @@ async def _run[DepsT: EngineDeps](
 
     Once commit has returned the turn's writes are made: nothing after it makes the turn failed. A failure to
     build the timing is logged and the turn recorded without it; a failure to record it is raised as it is.
-    A cancel is recorded as `_stopped` and goes on; so does a stop the sync heartbeat flagged, checked before commit.
+    A cancel is recorded as `_stopped` and goes on; so do a stop the sync heartbeat flagged, checked before commit, and
+    a `ClaimCancelled` raised before commit returned.
     """
     activity, vetoes, usage = result.activity, list[str](), list[ModelUsage]()
     committed, stop = False, None
@@ -121,6 +122,8 @@ async def _run[DepsT: EngineDeps](
                     async with _Traced(deps, "commit", None):
                         await profile.commit(deps, plan, result)
                     committed = True
+        except ClaimCancelled as e:  # the agent's own `renew()` found the stop before the heartbeat did
+            stop = e
         except Exception as e:
             raise await _failed(e, deps, result, profile, usage) from e
         if stop is not None:
