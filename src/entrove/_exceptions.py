@@ -119,7 +119,8 @@ class ClaimCancelled(ClaimLost):
     block posts `failed` once, with `metadata.cancelled`, to acknowledge the stop (the activity stays `cancelled`);
     otherwise it posts nothing more.
     `result` is the server's answer to the call that found it (`finished` from `renew()`, the post's result from
-    `finish()`), not a cancel reason.
+    `finish()`), or `agent_stopped` when a renewal was refused with `AgentStopped` (its `__cause__` where it was
+    raised); then nothing more is posted, not even the acknowledgement or a `finish()`.
     """
 
     def __init__(self, external_id: str, result: str) -> None:

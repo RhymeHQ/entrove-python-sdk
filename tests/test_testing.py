@@ -187,7 +187,7 @@ def test_fake_release_ends_only_the_live_holders_lease(status, age, token, resul
         assert fake.claim_activity("t1", lease_seconds=300, claim_token="b").result == "claimed"
 
 
-_ACKED = ("renew-cancelled", "agent-stopped-mid-turn", "renew-agent-stopped")  # exit acknowledges the stop
+_ACKED = ("renew-cancelled", "agent-stopped-mid-turn")  # exit acknowledges the stop
 
 
 def _turn(handle, fake, block):
@@ -215,7 +215,7 @@ def _turn(handle, fake, block):
         fake.stop_agent()  # the platform cancels the in-flight run
         with pytest.raises(ClaimCancelled):
             handle.renew()
-    elif block == "renew-agent-stopped":  # should a renew be refused outright, it counts as a cancel
+    elif block == "renew-agent-stopped":  # should a renew be refused outright, it stops the turn as a cancel
         fake.error = AgentStopped("stopped", status_code=409, code="agent_stopped")
         with pytest.raises(ClaimCancelled) as exc:
             handle.renew()
@@ -264,7 +264,7 @@ def _turn(handle, fake, block):
         (None, 0, "claimed", "renew-cancelled", ["failed"], False, "cancelled"),
         (None, 0, "claimed", "finish-cancelled", ["done"], False, "cancelled"),
         (None, 0, "claimed", "agent-stopped-mid-turn", ["failed"], False, "cancelled"),
-        (None, 0, "claimed", "renew-agent-stopped", ["failed"], False, "failed"),
+        (None, 0, "claimed", "renew-agent-stopped", [], False, "pending"),  # not seen cancelled: post nothing
     ],
     ids=[
         "new",
@@ -438,7 +438,7 @@ async def _beats(fake, n):
     ("stop", "outcomes", "stored"),
     [
         ("cancel", ["ClaimCancelled", "done"], "cancelled"),
-        ("agent-stopped", ["ClaimCancelled", "done"], "failed"),  # a refused beat counts as a cancel
+        ("agent-stopped", ["ClaimCancelled", "done"], "pending"),  # a refused beat stops the turn, posts nothing
         ("takeover", ["ClaimLost", "done"], "pending"),
         ("renew-fails", ["done", "done"], "done"),
         ("release", ["released", "done"], "pending"),
@@ -520,23 +520,28 @@ def test_async_heartbeat_stops_only_the_turn_it_beats_for(stop, outcomes, stored
         "takeover",
     ):  # a stop is acknowledged by the exit's one post; a takeover gets none
         t1 = [(p["status"], p.get("metadata")) for p in fake.posted if p["externalId"] == "t1"]
-        assert t1 == ([] if stop == "takeover" else [("failed", {"cancelled": True})])
+        assert t1 == ([] if stop != "cancel" else [("failed", {"cancelled": True})])
     if stop == "release":  # handed back with no lease: another worker claims it at once
         assert asyncio.run(fake.claim_activity("t1", lease_seconds=60)).result == "claimed"
 
 
-def test_sync_heartbeat_flags_a_stop_that_renew_raises_without_a_request():
+@pytest.mark.parametrize("stop", ["cancel", "agent-stopped"])
+def test_sync_heartbeat_flags_a_stop_that_renew_raises_without_a_request(stop):
     fake, claims = FakeEntrove(), 0
     with pytest.raises(ClaimCancelled):
         with fake.claim("t1", lease_seconds=60, heartbeat=0.001) as handle:
-            fake.cancel("t1")
+            if stop == "cancel":
+                fake.cancel("t1")
+            else:  # a refused beat
+                fake.error = AgentStopped("stopped", status_code=409, code="agent_stopped")
             deadline = time.monotonic() + 5  # a regression fails the test instead of hanging it
             while handle._stop is None and time.monotonic() < deadline:  # the heartbeat thread only sets the flag
                 time.sleep(0.001)
             claims = len(fake.claims)
             handle.renew()
-    # No request for the renew; the exit's one post acknowledges the stop.
-    assert len(fake.claims) == claims and [p["metadata"] for p in fake.posted] == [{"cancelled": True}]
+    # No request for the renew; the exit's one post acknowledges a cancel, and nothing follows a refused beat.
+    acks = [{"cancelled": True}] if stop == "cancel" else []
+    assert len(fake.claims) == claims and [p["metadata"] for p in fake.posted] == acks
 
 
 def test_fake_returns_a_scripted_result_once():

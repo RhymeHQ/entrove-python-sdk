@@ -105,7 +105,7 @@ class _ClaimHandle:
         lost = self._lost
         if (stop := self._stop) is not None:
             # A cancelled run's final post is still written: it is how the platform learns the run saw the stop.
-            if action == "finish" and isinstance(stop, ClaimCancelled):
+            if action == "finish" and _acknowledges(stop):
                 return
             raise type(stop)(self.external_id, stop.result)
         if lost:
@@ -129,8 +129,10 @@ class _ClaimHandle:
         """A renewal refused because the agent is stopped from the platform: the run is over, as for a cancel.
 
         The server answers an in-flight run's renewal `finished` with the activity `cancelled`; this is the safe side.
+        The activity was not seen `cancelled`, so nothing more is posted for it: a `failed` acknowledgement or a final
+        post could land before the platform cancels it and end the run `failed` or `done` instead.
         """
-        self._stop = ClaimCancelled(self.external_id, "agent_stopped")
+        self._stop = ClaimCancelled(self.external_id, _REFUSED)
         self._lost = True
         raise self._stop from err
 
@@ -179,7 +181,7 @@ class _ClaimHandle:
 
     def _exit_item(self, raised: bool) -> dict[str, Any] | None:
         """What leaving the block posts: `failed`, or nothing (then a held claim is released)."""
-        if self.ok and isinstance(self._stop, ClaimCancelled) and not self._finished and not self._released:
+        if self.ok and _acknowledges(self._stop) and not self._finished and not self._released:
             # Stopped from the platform and not yet acknowledged: this post is the acknowledgement. The server keeps
             # `cancelled` and answers with a `cancelled` warning, which is expected. Not after a takeover (`ClaimLost`).
             return {**self._status_item("failed"), "metadata": {"cancelled": True}}
@@ -429,6 +431,14 @@ def claim_stopped() -> ClaimLost | None:
     """What stopped the current claim's run, once its heartbeat found it; the sync heartbeat's flag."""
     beat = _current_beat.get()
     return None if beat is None else beat.error
+
+
+_REFUSED = "agent_stopped"  # `ClaimCancelled.result` for a renewal refused with `AgentStopped`
+
+
+def _acknowledges(stop: ClaimLost | None) -> bool:
+    """Whether a stop is acknowledged by a post: a cancel the server reported, not a takeover or a refused renewal."""
+    return isinstance(stop, ClaimCancelled) and stop.result != _REFUSED
 
 
 def _check_heartbeat(heartbeat: float | None, lease_seconds: int) -> None:
