@@ -505,6 +505,60 @@ The engine fills in the activity: `status` and `action` from the final action (`
 
 **Tool docstrings.** A tool's docstring and parameter descriptions are what the model reads and what Entrove maps workflow steps against, so write them for the model, as `get_order` above does: one sentence on what it does, then `Returns:` (the format and every outcome value), `Side effects:` (turn state it records, whether it proposes a write sent at commit or ends the turn, or `none`), `Constraints:` (the rules a call must follow, or `none`) and `Args:` (every parameter is required to have a description; for an enum, describe every value with a `oneOf` of `const` and `description`). Don't say when to use the tool: that is the workflow's job. A tool's code checks its declared rules and refuses with `ModelRetry`, or with `Refusal(code, reason)` when running out of retries should end the turn as `fallback_action(code)` rather than fail it. Anything the model must never choose is a plain function, not a tool: every registered tool is in the manifest.
 
+## Local test bench
+
+`entrove.bench` is a **local testing tool** for agents built on `entrove.engine`: write a toolset for your agent, register it, and chat with the agent in a localhost web UI with a live trace of each turn (its claim, intake, workflow, tool calls and final action), on a dataset of made-up tickets and records. It is never a hosted service and never a production runtime. It is an optional extra, and `import entrove` and `import entrove.engine` never load it:
+
+```sh
+pip install 'entrove-sdk[engine,bench]'   # or: uv add 'entrove-sdk[engine,bench]'
+```
+
+A toolset is a subclass of `entrove.bench.Toolset`: your `ToolRegistry`, the agents it serves, how to build your deps, how to commit through the bench's dry-run sink, and your data. The bench owns the rest: the claim, intake (by default), `get_workflow`, `run_turn`, redaction and posting.
+
+```python
+from entrove.bench import AgentSpec, Toolset, Turn
+from entrove.engine import ExecutionPlan, ToolRegistry, TurnResult
+
+
+class Library(Toolset):
+    name = "library"
+    agents = {"librarian": AgentSpec(key_env="LIBRARY_AGENT_KEY", dataset="members")}
+    registry = ToolRegistry()  # your tools and final actions
+    supports_dry_run = True  # commit writes only through turn.sink
+
+    def make_deps(self, turn: Turn) -> object: ...  # your deps, with `plan` and `trace` attributes
+    def fallback_action(self, code: str): ...  # the final action a turn ends on when it can't finish
+
+    async def commit(self, deps: object, plan: ExecutionPlan, result: TurnResult, turn: Turn) -> None:
+        turn.sink.comment(turn.ticket.number, "the reply")  # to the bench's local help desk, never a real one
+        turn.sink.write({"system": "Loans", "action": "renew"})  # logged to writes.jsonl instead of made
+```
+
+Register it as an entry point of your package, install the package next to the bench, and run it:
+
+```toml
+[project.entry-points."entrove.toolsets"]
+library = "library_agent.bench:TOOLSET"
+```
+
+```sh
+entrove-bench                      # the web chat on http://127.0.0.1:8765
+entrove-bench chat                 # the same in the terminal
+entrove-bench run --out run.json   # every dataset ticket for the agent, one row each
+```
+
+The bench reads `OPENROUTER_API_KEY` for its models, `ENTROVE_BASE_URL` and each agent's `key_env` for an agent on Entrove, from the shell or a `.env` in the working directory. An agent with `key_env=None` runs offline on the toolset's recorded intents and workflows instead. [`examples/hello_toolset`](examples/hello_toolset) is a complete toolset that runs offline, and [docs/bench.md](docs/bench.md) is the whole contract: every `Toolset` hook, the dataset format, and how a turn runs.
+
+What the bench guarantees, for every toolset:
+
+- **Local only.** The web chat binds 127.0.0.1 and has no option to bind anything else, and it answers a turn only from its own page (a JSON body from its own origin) and answers only requests to a local host, so another website can't start a turn or read its data.
+- **Writes are a dry run.** `commit` writes through `turn.sink`, to a local help desk and a write log under `./.entrove-bench/`. A toolset that doesn't set `supports_dry_run = True` is refused.
+- **Models where they must run.** A toolset whose `ModelSpec` needs a provider or region the bench can't build is refused, unless it builds its own models with `build_models`.
+- **Redacted at one posting point.** The toolset never holds the claim: the bench posts every activity, through `redact_activity`, then `claim.finish`, and redacts the ticket the claim sends.
+- **No keys shown.** Errors show as one line on the page, in the trace and in the terminal, never with a stack trace or a key.
+
+What it is not: a way to serve customers, a load tester, or an evaluation of real tickets. An agent with a key posts real activities to that agent on Entrove, so point it at a test agent.
+
 ## Errors and retries
 
 API, network and configuration errors raise a subclass of `entrove.EntroveError`. Invalid arguments, such as a malformed `Activity` or an empty batch, raise `ValueError` (pydantic's `ValidationError` is one).
