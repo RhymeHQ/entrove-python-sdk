@@ -569,8 +569,10 @@ def test_a_turn_resumes_where_the_earlier_one_stopped(
     resumed = (earlier.run_id or "t:0", "t:0") if resume.resumes else ("t:1", None)
     assert (activity.run_id, activity.resumed_from) == resumed
     # The step summary reads each call under the step it ran in.
-    for name, key in trace[:-1]:
+    for name, key in (c for c in trace if c[0] != "validate"):
         assert re.search(f"Step \\d: {key}\n(.|\n)*called {name}", summaries[0])
+    if trace and "I can help." in calls and not step.completed:  # and its text under the step the turn stopped at
+        assert re.search(f"Step \\d: {step.key}\n((?!Step \\d).|\n)*agent: I can help", summaries[0])
     if resume.resumes:  # a resumed turn runs only the version its run is pinned to
         newer = workflow.model_copy(update={"workflow": workflow.workflow.model_copy(update={"version": 4})})
         with pytest.raises(ValueError, match="pinned"):
