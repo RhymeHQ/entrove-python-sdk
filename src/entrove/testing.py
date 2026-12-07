@@ -15,11 +15,12 @@ against the same store and `clock`:
 - A `cancelled` activity (its agent was stopped) stays `cancelled`: a claim is `finished`, and a post is written
   (`updated`) without changing the status, with a `cancelled` warning. `cancel(external_id)` cancels one run as the
   platform does when it stops the agent.
-- `stop_agent()` stops the agent from the platform, as Entrove does: every `pending` activity becomes `cancelled`, its
-  lease ended. Until `resume_agent()`, a claim that would be `claimed` or `held` raises `AgentStopped` and changes
-  nothing (one on a final or cancelled activity is still `finished`), and a post that would create an activity is
-  `rejected` with code `agent_stopped`; posts to existing activities are written as usual. Cancelled activities stay
-  cancelled after `resume_agent()`.
+- `stop_agent()` stops the agent from the platform, as Entrove does: every `pending` activity under a live lease becomes
+  `cancelled`, its lease ended. A `pending` activity with no lease, or one that ran out, stays `pending`. Until
+  `resume_agent()`, a claim that would be `claimed` or `held` raises `AgentStopped` and changes nothing (also a renew
+  under its own token; one on a final or cancelled activity is still `finished`), and a post that would create an
+  activity is `rejected` with code `agent_stopped`; posts to existing activities are written as usual. After
+  `resume_agent()` cancelled activities stay cancelled, and the ones left `pending` can be claimed again.
 
 A claim that creates an activity keeps its `request`. Nothing else is modelled: no other field is stored or merged
 (so a takeover of a `failed` activity has no per-run fields to reset), `search_intents` returns all of `intents`, and
@@ -285,8 +286,9 @@ class _Recorder:
         return ClaimRelease(request_id=self._request_id(), result=result)
 
     def cancel(self, external_id: str) -> str:
-        """Cancel one run, as Entrove does to each run in flight when the agent is stopped: a `pending` activity becomes
-        `cancelled`, its lease ended. A test helper: the platform itself cancels runs only by stopping the agent.
+        """Cancel one run, as Entrove does to each run under a live lease when the agent is stopped: a `pending`
+        activity becomes `cancelled`, its lease ended. A test helper: the platform itself cancels runs only by stopping
+        the agent.
 
         Returns `cancelled`, `finished` if the activity isn't `pending`, or `not_found`.
         """
@@ -302,14 +304,18 @@ class _Recorder:
         return "cancelled"
 
     def stop_agent(self) -> None:
-        """Stop the agent from the platform, as Entrove does: every `pending` activity becomes `cancelled`, its lease
-        ended, and claims and posts that would create an activity are refused until `resume_agent()`."""
+        """Stop the agent from the platform, as Entrove does: every `pending` activity under a live lease becomes
+        `cancelled`, its lease ended (the others stay `pending`), and claims and posts that would create an activity
+        are refused until `resume_agent()`."""
         self._stopped = True
+        now = self.clock()
         for external_id in list(self.activities):
-            self.cancel(external_id)
+            if self._live_lease(external_id, now) is not None:
+                self.cancel(external_id)
 
     def resume_agent(self) -> None:
-        """Resume the agent: claims and posts work again. Activities `stop_agent()` cancelled stay `cancelled`."""
+        """Resume the agent: claims and posts work again. Activities `stop_agent()` cancelled stay `cancelled`; the
+        `pending` ones it left can be claimed again."""
         self._stopped = False
 
     def _live_lease(self, external_id: str, now: datetime) -> str | None:

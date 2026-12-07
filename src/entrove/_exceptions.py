@@ -76,8 +76,8 @@ class AgentStopped(ConflictError):
 
     Raised by `claim_activity` and on entering `claim()`, which then posts and releases nothing (the API answers it
     only to claims; any call answered 409 `agent_stopped` raises it). Stop claiming until the agent is resumed: it
-    applies to every activity, not just this one. Runs that were in flight when the agent was stopped are cancelled,
-    and learn it as `ClaimCancelled`.
+    applies to every activity, not just this one. Runs in flight under a live lease when the agent was stopped are
+    cancelled, and learn it as `ClaimCancelled`; one whose lease had run out stays `pending`, and its renew raises this.
     """
 
 
