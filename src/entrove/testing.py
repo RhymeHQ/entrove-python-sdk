@@ -18,8 +18,9 @@ against the same store and `clock`:
 - `stop_agent()` stops the agent from the platform, as Entrove does: every `pending` activity under a live lease becomes
   `cancelled`, its lease ended. A `pending` activity with no lease, or one that ran out, stays `pending`. Until
   `resume_agent()`, a claim that would be `claimed` or `held` raises `AgentStopped` and changes nothing (also a renew
-  under its own token; one on a final or cancelled activity is still `finished`), and a post that would create an
-  activity is `rejected` with code `agent_stopped`; posts to existing activities are written as usual. After
+  under its own token; one on a final or cancelled activity is still `finished`). A post that would create an activity
+  is `rejected` with code `agent_stopped` if its status is `pending`; with a final status it is created, with an
+  `agent_stopped` warning. Posts to existing activities are written as usual. After
   `resume_agent()` cancelled activities stay cancelled, and the ones left `pending` can be claimed again.
 
 A claim that creates an activity keeps its `request`. Nothing else is modelled: no other field is stored or merged
@@ -186,9 +187,11 @@ class _Recorder:
         stored = self.activities.get(external_id)
         if stored is not None and self._live_lease(external_id, now) not in (None, item.get("claimToken")):
             return ActivityResult(index=index, external_id=external_id, result="not_held")
-        if stored is None and self._stopped:
+        if stored is None and self._stopped and status == ActivityStatus.PENDING:
             error = ItemError(code="agent_stopped", message="The agent is stopped")
             return ActivityResult(index=index, external_id=external_id, result="rejected", error=error)
+        # A new item with a final status, while stopped: the work is done, so it is written, with a warning.
+        created_stopped = stored is None and self._stopped
         if stored is None:
             occurred_at = item.get("occurredAt")
             stored = StoredActivity(
@@ -214,6 +217,8 @@ class _Recorder:
             self._leases.pop(external_id, None)
         self.activities[external_id] = stored
         warnings = [ItemWarning(code="cancelled")] if stored.status == ActivityStatus.CANCELLED else []
+        if created_stopped:
+            warnings.append(ItemWarning(code="agent_stopped"))
         return ActivityResult(
             index=index,
             external_id=external_id,
@@ -305,8 +310,8 @@ class _Recorder:
 
     def stop_agent(self) -> None:
         """Stop the agent from the platform, as Entrove does: every `pending` activity under a live lease becomes
-        `cancelled`, its lease ended (the others stay `pending`), and claims and posts that would create an activity
-        are refused until `resume_agent()`."""
+        `cancelled`, its lease ended (the others stay `pending`), and claims and posts that would create a `pending`
+        activity are refused until `resume_agent()` (a new final one is created, with an `agent_stopped` warning)."""
         self._stopped = True
         now = self.clock()
         for external_id in list(self.activities):
