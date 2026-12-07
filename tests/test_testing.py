@@ -368,17 +368,19 @@ def test_fake_stopped_agent_refuses_every_claim_and_new_activity_until_resumed()
 
     batch = fake.post_activities(
         [
-            {"externalId": "new", "status": "done"},
+            {"externalId": "new", "status": "pending"},
+            {"externalId": "reported", "status": "done"},  # a new final item: the work is done, so it is kept
             {"externalId": "held", "status": "done"},
             {"externalId": "expired", "status": "done", "claimToken": "mine"},
         ]
     )
-    assert [(r.result, r.error and r.error.code) for r in batch.results] == [
-        ("rejected", "agent_stopped"),
-        ("updated", None),
-        ("updated", None),
+    assert [(r.result, r.error and r.error.code, [w.code for w in r.warnings]) for r in batch.results] == [
+        ("rejected", "agent_stopped", []),
+        ("created", None, ["agent_stopped"]),
+        ("updated", None, ["cancelled"]),
+        ("updated", None, []),
     ]
-    assert [str(fake.get_activity(k).status) for k in ("held", "expired")] == ["cancelled", "done"]
+    assert [str(fake.get_activity(k).status) for k in ("held", "expired", "reported")] == ["cancelled", "done", "done"]
     fake.resume_agent()
     assert [fake.claim_activity(k, lease_seconds=300).result for k in ("new", "pending")] == ["claimed"] * 2
     assert fake.get_activity("held").status == "cancelled"  # stays cancelled after resume
