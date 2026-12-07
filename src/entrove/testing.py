@@ -339,7 +339,7 @@ class _Recorder:
                 and newest.status != ActivityStatus.CANCELLED,
                 "stepCalls": [
                     {"name": c.get("name"), "ok": c.get("ok"), "step": c.get("step")}
-                    for c in extra.get("tools") or []
+                    for c in _top_level(extra.get("tools"))
                     if step and c.get("step") == step.get("key")
                 ],
                 "run": self._run(newest, candidates),
@@ -367,7 +367,7 @@ class _Recorder:
         for a in members[-MAX_RUN_TURNS:]:
             extra = a.model_extra or {}
             keys = self._step_keys(extra.get("workflow"))
-            calls = [c for c in extra.get("tools") or [] if c.get("step") in keys]
+            calls = [c for c in _top_level(extra.get("tools")) if c.get("step") in keys]
             truncated |= len(calls) > MAX_RUN_CALLS
             turns.append(
                 {
@@ -423,6 +423,11 @@ class _Recorder:
         if self.error is not None:
             err, self.error = self.error, None
             raise err
+
+
+def _top_level(tools: Any) -> list[dict[str, Any]]:
+    """A post's tool calls without those nested in another (with a `parentId`), as the server reads a run's calls."""
+    return [c for c in tools or [] if c.get("parentId") is None]
 
 
 def _kept(stored: StoredActivity, item: dict[str, Any]) -> dict[str, Any]:

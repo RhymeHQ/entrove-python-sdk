@@ -522,6 +522,9 @@ def test_fake_latest_activity_serves_the_newest_turn_on_the_request_like_the_api
         )
         tools = [{"name": "get_order", "ok": True, "step": step["key"]}, {"name": "triage", "ok": True}]
         tools.append({"name": "lookup", "ok": minute != 1, "step": "find-order"})
+        # A check nested in a call is never listed, at the end step nor in the run, as on the server.
+        tools.append({"name": "validate", "ok": True, "id": "v"})
+        tools += [{"name": "get_order", "ok": False, "step": s, "parentId": "v"} for s in (step["key"], "find-order")]
         # zd:1:c resumes zd:1:a's run; zd:1:a, the run's first turn, has no run id of its own.
         run = (
             {"runId": "zd:1:a"}
