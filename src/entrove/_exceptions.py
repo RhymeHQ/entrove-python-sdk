@@ -74,9 +74,10 @@ class AgentStopped(ConflictError):
     """409 `agent_stopped`: the agent is stopped from the platform, so the claim was refused and nothing was claimed,
     created or changed.
 
-    Raised by `claim_activity` and on entering `claim()`, which then posts and releases nothing. Stop claiming until the
-    agent is resumed: it applies to every activity, not just this one. Runs that were in flight when the agent was
-    stopped are cancelled, and learn it as `ClaimCancelled`.
+    Raised by `claim_activity` and on entering `claim()`, which then posts and releases nothing (the API answers it
+    only to claims; any call answered 409 `agent_stopped` raises it). Stop claiming until the agent is resumed: it
+    applies to every activity, not just this one. Runs that were in flight when the agent was stopped are cancelled,
+    and learn it as `ClaimCancelled`.
     """
 
 
