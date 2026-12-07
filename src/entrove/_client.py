@@ -82,6 +82,7 @@ class EntroveClient(Protocol):
         mode: ActivityMode | ActivityModeName | None = None,
         occurred_at: datetime | None = None,
         request: RequestInput | None = None,
+        heartbeat: float | None = None,
     ) -> AbstractContextManager[Claim]: ...
 
     def search_intents(self, summary: str, *, limit: int | None = None) -> IntentSearchResult: ...
@@ -192,6 +193,7 @@ class Entrove(BaseClient):
         mode: ActivityMode | ActivityModeName | None = None,
         occurred_at: datetime | None = None,
         request: RequestInput | None = None,
+        heartbeat: float | None = None,
     ) -> AbstractContextManager[Claim]:
         """Claim the turn for the `with` block; see `Claim`.
 
@@ -200,8 +202,14 @@ class Entrove(BaseClient):
         returns without trying to finish or release, exit releases the claim. Either way the next worker can claim the
         turn at once. `request` is sent with the claim and
         with that `failed` post, so both can be traced to the ticket.
+
+        With `heartbeat=` (seconds, less than `lease_seconds`), a thread renews the lease that often while the block
+        runs. Sync code can't be interrupted mid-call: when a renewal finds the run cancelled from the platform or taken
+        over, it only sets a flag, and the next `renew()` raises `ClaimCancelled` or `ClaimLost` without a request (as
+        the engine does before its writes). A renewal that fails (network, 5xx, 429) is logged and tried at the next
+        beat; the turn goes on. The thread stops when the block exits.
         """
-        return claim_context(self, external_id, lease_seconds, mode, occurred_at, request)
+        return claim_context(self, external_id, lease_seconds, mode, occurred_at, request, heartbeat)
 
     def search_intents(self, summary: str, *, limit: int | None = None) -> IntentSearchResult:
         """The intents to choose from for a request summary (`workflows:read`).

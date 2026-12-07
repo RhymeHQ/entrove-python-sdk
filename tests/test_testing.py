@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import asyncio
+import time
 from contextlib import nullcontext
 from datetime import UTC, datetime, timedelta
 
@@ -12,7 +13,6 @@ from entrove import (
     ActivityBatchResult,
     ActivityRequest,
     ActivityResult,
-    ActivityStatus,
     BatchCounts,
     ClaimCancelled,
     ClaimLost,
@@ -186,11 +186,6 @@ def test_fake_release_ends_only_the_live_holders_lease(status, age, token, resul
         assert fake.claim_activity("t1", lease_seconds=300, claim_token="b").result == "claimed"
 
 
-def _cancel(fake, external_id="t1"):
-    """Stop the run from the platform, as Entrove does: the activity becomes `cancelled` (its lease no longer counts)."""
-    fake.activities[external_id] = fake.activities[external_id].model_copy(update={"status": ActivityStatus.CANCELLED})
-
-
 def _turn(handle, fake, block):
     """What an agent's `with` block does with its claim."""
     if not handle.ok:
@@ -209,7 +204,7 @@ def _turn(handle, fake, block):
         with pytest.raises(ClaimLost):
             handle.renew() if block == "lost" else handle.finish({"status": "done"})
     elif block in ("renew-cancelled", "finish-cancelled"):
-        _cancel(fake)
+        assert fake.cancel("t1") == "cancelled"
         with pytest.raises(ClaimCancelled):
             handle.renew() if block == "renew-cancelled" else handle.finish({"status": "done"})
     elif block == "finish-raises":
@@ -285,7 +280,7 @@ def test_fake_claim_exit_marks_raised_turns_failed_and_releases_unfinished_ones(
         fake.claim_activity("t1", lease_seconds=300, claim_token="other")  # another worker's lease
     elif before == "cancelled":
         fake.post_activity({"externalId": "t1", "status": "pending"})
-        _cancel(fake)
+        fake.cancel("t1")
     elif before is not None:
         fake.post_activity({"externalId": "t1", "status": before})
     now = T0 + timedelta(seconds=age)
@@ -369,6 +364,68 @@ def test_async_fake_claim_marks_a_raised_turn_failed_and_releases_a_returned_one
         asyncio.run(run())
     assert [(p["status"], p["mode"]) for p in fake.posted] == ([("failed", "live")] if raises else [])
     assert [r["externalId"] for r in fake.releases] == ([] if raises else ["t1"])
+
+
+# The heartbeat stops only the turn it beats for: the worker goes on to its next ticket. A cancel from outside still
+# cancels the worker, and a renewal that fails is retried while the turn goes on.
+@pytest.mark.parametrize(
+    ("stop", "outcomes", "stored"),
+    [
+        ("cancel", ["ClaimCancelled", "done"], "cancelled"),
+        ("takeover", ["ClaimLost", "done"], "pending"),
+        ("renew-fails", ["done", "done"], "done"),
+        ("outside", None, "failed"),
+    ],
+)
+def test_async_heartbeat_stops_only_the_turn_it_beats_for(stop, outcomes, stored):
+    now = T0
+    fake = AsyncFakeEntrove(clock=lambda: now)
+
+    async def worker() -> list[str]:
+        nonlocal now
+        done = []
+        for ticket in ("t1", "t2"):
+            try:
+                async with fake.claim(ticket, lease_seconds=60, heartbeat=0.01) as handle:
+                    if ticket == "t1" and stop == "cancel":
+                        assert fake.cancel("t1") == "cancelled"
+                    elif ticket == "t1" and stop == "takeover":
+                        now = T0 + timedelta(seconds=60)
+                        assert (await fake.claim_activity("t1", lease_seconds=60)).result == "claimed"
+                    elif ticket == "t1" and stop == "renew-fails":
+                        fake.error = InternalServerError("boom", status_code=503)
+                    await asyncio.sleep(0.05)  # the turn's work, over a few beats
+                    await handle.finish({"status": "done"})
+                done.append("done")
+            except ClaimLost as e:
+                done.append(type(e).__name__)
+        # Every heartbeat stopped at its claim's exit, and its cancel was taken back, as asyncio.timeout does.
+        assert not [t for t in asyncio.all_tasks() if t.get_name() == "entrove-claim-heartbeat"]
+        assert (task := asyncio.current_task()) is not None and task.cancelling() == 0
+        return done
+
+    async def run() -> list[str]:
+        task = asyncio.create_task(worker())
+        if stop == "outside":
+            await asyncio.sleep(0.02)
+            task.cancel()
+        return await task
+
+    with pytest.raises(asyncio.CancelledError) if outcomes is None else nullcontext():
+        assert asyncio.run(run()) == outcomes
+    assert fake.activities["t1"].status == stored
+    assert len([c for c in fake.claims if c["externalId"] == "t1"]) > 1  # the beats renewed the lease
+
+
+def test_sync_heartbeat_flags_a_stop_that_renew_raises_without_a_request():
+    fake, claims = FakeEntrove(), 0
+    with pytest.raises(ClaimCancelled):
+        with fake.claim("t1", lease_seconds=60, heartbeat=0.01) as handle:
+            fake.cancel("t1")
+            time.sleep(0.05)  # sync code can't be interrupted: the heartbeat thread only sets the flag
+            claims = len(fake.claims)
+            handle.renew()
+    assert len(fake.claims) == claims and fake.posted == []
 
 
 def test_fake_returns_a_scripted_result_once():

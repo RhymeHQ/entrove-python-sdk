@@ -4,6 +4,7 @@ import dataclasses
 import re
 import time
 from datetime import UTC, datetime, timedelta
+from typing import Any
 
 import pytest
 from pydantic_ai import ModelRequest, ModelResponse, ToolCallPart
@@ -11,10 +12,10 @@ from pydantic_ai.exceptions import ContentFilterError
 from pydantic_ai.models import ModelRequestParameters
 from pydantic_ai.models.function import FunctionModel
 
-from entrove import ModelUsage, StepRef, ToolCall
+from entrove import ClaimCancelled, ModelUsage, StepRef, ToolCall
 from entrove.engine import TurnFailed, harness, run_turn, stop_turn, traced_model, traced_step, turn_model_calls
 from entrove.engine.registry import call_step
-from entrove.testing import AsyncFakeEntrove
+from entrove.testing import AsyncFakeEntrove, FakeEntrove
 
 OK = ("reply", {"body": "Here is how to fix it."})
 REFUND = ("reply", {"body": "We will refund you."})
@@ -277,6 +278,48 @@ def test_a_failure_is_recorded_without_its_message_and_raised(flow, deps, profil
     assert [c.ok for c in activity.tools or [] if c.name == "commit"] == commits
     assert "text from the unit" not in repr(activity)
     assert activity.usage  # the tokens the failed turn spent
+
+
+# A run stopped from the platform: the heartbeat's cancel stops the turn where it is, or, during commit, once the
+# writes return; the sync heartbeat can only flag it, so no writes start after it. Either way the turn is recorded
+# with metadata.cancelled (that post acknowledges the stop) and the claim's exit raises ClaimCancelled.
+@pytest.mark.parametrize(
+    ("hook", "status", "calls"),
+    [("enforce", "failed", []), ("commit", "done", ["enforce", "written"]), ("sync", "failed", ["written"])],
+)
+def test_a_run_stopped_from_the_platform_is_recorded_as_cancelled(flow, deps, profile, scripted, hook, status, calls):
+    entrove: Any = FakeEntrove() if hook == "sync" else AsyncFakeEntrove()
+    handle: Any = None
+
+    async def stop_here(deps, *args):
+        entrove.cancel("t:1")
+        await asyncio.sleep(0.05)  # the heartbeat finds the stop meanwhile
+        deps.calls.append("written")
+
+    async def record(deps, result):
+        posted = handle.finish(result.activity)
+        if hook != "sync":
+            await posted
+
+    hooks = {"commit": stop_here} if hook == "commit" else {"enforce": stop_here}
+    profile = dataclasses.replace(profile, record=record, **hooks)
+    model = scripted(OK)[0]
+
+    async def turn():
+        nonlocal handle
+        async with entrove.claim("t:1", lease_seconds=60, heartbeat=0.01) as handle:
+            await run_turn(flow, deps, external_id="t:1", profile=profile, model=model)
+
+    with pytest.raises(ClaimCancelled):
+        if hook == "sync":
+            with entrove.claim("t:1", lease_seconds=60, heartbeat=0.01) as handle:
+                _turn(flow, deps, model, profile)
+        else:
+            asyncio.run(turn())
+
+    (posted,) = entrove.posted  # the record; the claim's exit posts nothing after a stop
+    assert (posted["status"], posted["metadata"], posted["step"]) == (status, {"cancelled": True}, {"key": "act"})
+    assert deps.calls == calls and entrove.activities["t:1"].status == "cancelled"
 
 
 # A record failure is raised as it is; a failure to build the timing is logged, the turn recorded without it.

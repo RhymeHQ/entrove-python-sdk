@@ -2,6 +2,10 @@
 
 Nothing runs before the loop: every tool is the loop's to call. An exception anywhere in a turn,
 interpretation included, is recorded as a failed turn and raised as TurnFailed.
+
+A turn stopped from outside (its task cancelled, as a claim's heartbeat does when the run is cancelled from the
+platform) is recorded with `metadata.cancelled` and the step reached, and the cancel goes on. Commit is protected: a
+heartbeat's cancel waits for it to return, so the turn's writes are never cut in half.
 """
 
 import asyncio
@@ -10,6 +14,8 @@ from collections.abc import Sequence
 
 from pydantic_ai.models import Model
 
+from .._claim import claim_stopped, protected
+from .._exceptions import ClaimLost
 from ..types import Activity, ActivityStatus, MetadataScalar, ModelCall, ModelUsage, StepRef, ToolCall, WorkflowPrompt
 from .loop import final_action_name, model_usage, run_final_action_checks, run_plan
 from .plan import ExecutionPlan, interpret
@@ -77,45 +83,88 @@ async def _run[DepsT: EngineDeps](
 
     Once commit has returned the turn's writes are made: nothing after it makes the turn failed. A failure to
     build the timing is logged and the turn recorded without it; a failure to record it is raised as it is.
+    A cancel is recorded as `_stopped` and goes on; so does a stop the sync heartbeat flagged, checked before commit.
     """
     activity, vetoes, usage = result.activity, list[str](), list[ModelUsage]()
+    committed, stop = False, None
     try:
-        deps.plan = plan
-        if plan.stop_reason is None:
-            assert model is not None
-            result.terminal = await run_plan(plan, deps, vetoes, usage, profile=profile, model=model)
-            if usage:
-                activity.usage = usage
-            # Where the loop was when it ended: a fallback's mapped step may be one it never reached.
-            name = final_action_name(profile, result.terminal)
-            if step := step_reached(deps) or plan.step_for(name or "", None):
-                activity.step = StepRef(key=step)
-        else:
-            result.terminal = profile.fallback_action(plan.stop_reason)
-            # No model to revise it: checked once.
-            if failed := await run_final_action_checks(profile, HarnessContext(deps), plan, result.terminal, vetoes):
-                result.terminal = profile.fallback_action(",".join(c.code or "" for c in failed))
-        _note(activity, "vetoes", vetoes)
-        await profile.enforce(deps, plan, result)
-        # A final action the registry doesn't name (only enforce or fallback_action can return one) is no action.
-        if name := final_action_name(profile, result.terminal):
-            activity.action = name
-        activity.status = profile.registry.statuses[name] if name else ActivityStatus.NO_ACTION
-        # Traced as `commit`, with no step: the writes, and any traced calls inside them as its children. The last
-        # statement that can fail the turn.
-        async with _Traced(deps, "commit", None):
-            await profile.commit(deps, plan, result)
-    except Exception as e:
-        raise await _failed(e, deps, result, profile, usage) from e
-    duration_ms = turn_trace(deps).elapsed_ms()  # the turn, up to the summary: that is timed on its own
-    await _summarize(deps, activity, profile, profile.summary_timeout)  # never raises
-    _finish(result, deps, duration_ms)
+        try:
+            deps.plan = plan
+            if plan.stop_reason is None:
+                assert model is not None
+                result.terminal = await run_plan(plan, deps, vetoes, usage, profile=profile, model=model)
+                if usage:
+                    activity.usage = usage
+                # Where the loop was when it ended: a fallback's mapped step may be one it never reached.
+                name = final_action_name(profile, result.terminal)
+                if step := step_reached(deps) or plan.step_for(name or "", None):
+                    activity.step = StepRef(key=step)
+            else:
+                result.terminal = profile.fallback_action(plan.stop_reason)
+                # No model to revise it: checked once.
+                if failed := await run_final_action_checks(
+                    profile, HarnessContext(deps), plan, result.terminal, vetoes
+                ):
+                    result.terminal = profile.fallback_action(",".join(c.code or "" for c in failed))
+            _note(activity, "vetoes", vetoes)
+            await profile.enforce(deps, plan, result)
+            # A final action the registry doesn't name (only enforce or fallback_action can return one) is no action.
+            if name := final_action_name(profile, result.terminal):
+                activity.action = name
+            activity.status = profile.registry.statuses[name] if name else ActivityStatus.NO_ACTION
+            # The sync heartbeat can't interrupt the turn, only flag a stop: no writes after one.
+            if (stop := claim_stopped()) is None:
+                # Protected from the heartbeat's cancel, which waits for the writes to return. Traced as `commit`,
+                # with no step: the writes, and any traced calls inside them as its children. The last statement
+                # that can fail the turn.
+                async with protected():
+                    async with _Traced(deps, "commit", None):
+                        await profile.commit(deps, plan, result)
+                    committed = True
+        except Exception as e:
+            raise await _failed(e, deps, result, profile, usage) from e
+        if stop is not None:
+            await _stopped(deps, result, profile, usage, committed=False)
+            raise stop
+        duration_ms = turn_trace(deps).elapsed_ms()  # the turn, up to the summary: that is timed on its own
+        await _summarize(deps, activity, profile, profile.summary_timeout)  # never raises
+        _finish(result, deps, duration_ms)
+        try:
+            await profile.record(deps, result)
+        except Exception as e:
+            logger.warning("turn record failed: %s", type(e).__name__)
+            raise
+        return result
+    except asyncio.CancelledError:
+        await _stopped(deps, result, profile, usage, committed=committed)
+        raise
+
+
+async def _stopped[DepsT: EngineDeps](
+    deps: DepsT, result: TurnResult, profile: AgentProfile[DepsT], usage: list[ModelUsage], *, committed: bool
+) -> None:
+    """Record a turn stopped before it ended, with `metadata.cancelled` and, before commit returned, the step reached.
+
+    Its status is `failed` unless commit had returned and made its writes. No step summary, so the stop isn't held up.
+    The record's `ClaimCancelled` (or `ClaimLost`) is expected: that post is how the platform learns the run saw the
+    stop. Any other failure to record is logged.
+    """
+    activity = result.activity
+    if not committed:
+        activity.status = ActivityStatus.FAILED
+        if usage:
+            activity.usage = usage
+        if step := step_reached(deps):
+            activity.step = StepRef(key=step)
+    activity.metadata = {**(activity.metadata or {}), "cancelled": True}
+    if activity.duration_ms is None:  # stopped before `_finish` timed it
+        _finish(result, deps, turn_trace(deps).elapsed_ms())
     try:
         await profile.record(deps, result)
+    except ClaimLost:
+        pass
     except Exception as e:
-        logger.warning("turn record failed: %s", type(e).__name__)
-        raise
-    return result
+        logger.warning("stopped-turn record failed: %s", type(e).__name__)
 
 
 async def _failed[DepsT: EngineDeps](

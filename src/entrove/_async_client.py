@@ -82,6 +82,7 @@ class AsyncEntroveClient(Protocol):
         mode: ActivityMode | ActivityModeName | None = None,
         occurred_at: datetime | None = None,
         request: RequestInput | None = None,
+        heartbeat: float | None = None,
     ) -> AbstractAsyncContextManager[AsyncClaim]: ...
 
     async def search_intents(self, summary: str, *, limit: int | None = None) -> IntentSearchResult: ...
@@ -192,6 +193,7 @@ class AsyncEntrove(BaseClient):
         mode: ActivityMode | ActivityModeName | None = None,
         occurred_at: datetime | None = None,
         request: RequestInput | None = None,
+        heartbeat: float | None = None,
     ) -> AbstractAsyncContextManager[AsyncClaim]:
         """Claim the turn for the `async with` block; see `AsyncClaim`.
 
@@ -200,8 +202,15 @@ class AsyncEntrove(BaseClient):
         returns without trying to finish or release, exit releases the claim. Either way the next worker can claim the
         turn at once. `request` is sent with the claim and
         with that `failed` post, so both can be traced to the ticket.
+
+        With `heartbeat=` (seconds, less than `lease_seconds`), a task renews the lease that often while the block runs.
+        When a renewal finds the run cancelled from the platform or taken over, it cancels the task that entered the
+        block, as `asyncio.timeout` does, and the block exits with `ClaimCancelled` or `ClaimLost` instead of
+        `CancelledError`: only this turn stops, and a task looping over turns goes on to the next. A cancel from
+        anywhere else still raises `CancelledError`. A renewal that fails (network, 5xx, 429) is logged and tried at the
+        next beat; the turn goes on. The heartbeat stops when the block exits.
         """
-        return aclaim_context(self, external_id, lease_seconds, mode, occurred_at, request)
+        return aclaim_context(self, external_id, lease_seconds, mode, occurred_at, request, heartbeat)
 
     async def search_intents(self, summary: str, *, limit: int | None = None) -> IntentSearchResult:
         """The intents to choose from for a request summary (`workflows:read`).

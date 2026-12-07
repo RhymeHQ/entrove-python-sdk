@@ -13,7 +13,8 @@ against the same store and `clock`:
 - `release_claim` ends the live lease of the token that holds it (`released`); otherwise it is `not_held`, or
   `finished` for a done, handed_over, no_action or cancelled activity.
 - A `cancelled` activity (stopped from the platform) stays `cancelled`: a claim is `finished`, and a post is written
-  (`updated`) without changing the status, with a `cancelled` warning.
+  (`updated`) without changing the status, with a `cancelled` warning. `cancel(external_id)` stops a run as the
+  platform does.
 
 A claim that creates an activity keeps its `request`. Nothing else is modelled: no other field is stored or merged
 (so a takeover of a `failed` activity has no per-run fields to reset), `search_intents` returns all of `intents`, and
@@ -268,6 +269,22 @@ class _Recorder:
             result = "not_held"
         return ClaimRelease(request_id=self._request_id(), result=result)
 
+    def cancel(self, external_id: str) -> str:
+        """Stop the run from the platform, as Entrove does: a `pending` activity becomes `cancelled`, its lease ended.
+
+        Returns `cancelled`, `finished` if the activity isn't `pending`, or `not_found`.
+        """
+        stored = self.activities.get(external_id)
+        if stored is None:
+            return "not_found"
+        if stored.status != ActivityStatus.PENDING:
+            return "finished"
+        self.activities[external_id] = stored.model_copy(
+            update={"status": ActivityStatus.CANCELLED, "updated_at": self.clock()}
+        )
+        self._leases.pop(external_id, None)
+        return "cancelled"
+
     def _live_lease(self, external_id: str, now: datetime) -> str | None:
         """The claim token of the `pending` activity's lease, if it hasn't run out."""
         stored = self.activities.get(external_id)
@@ -377,8 +394,9 @@ class FakeEntrove(_Recorder):
         mode: ActivityMode | ActivityModeName | None = None,
         occurred_at: datetime | None = None,
         request: RequestInput | None = None,
+        heartbeat: float | None = None,
     ) -> AbstractContextManager[Claim]:
-        return claim_context(self, external_id, lease_seconds, mode, occurred_at, request)
+        return claim_context(self, external_id, lease_seconds, mode, occurred_at, request, heartbeat)
 
     def search_intents(self, summary: str, *, limit: int | None = None) -> IntentSearchResult:
         return self._search_intents(summary, limit)
@@ -449,8 +467,9 @@ class AsyncFakeEntrove(_Recorder):
         mode: ActivityMode | ActivityModeName | None = None,
         occurred_at: datetime | None = None,
         request: RequestInput | None = None,
+        heartbeat: float | None = None,
     ) -> AbstractAsyncContextManager[AsyncClaim]:
-        return aclaim_context(self, external_id, lease_seconds, mode, occurred_at, request)
+        return aclaim_context(self, external_id, lease_seconds, mode, occurred_at, request, heartbeat)
 
     async def search_intents(self, summary: str, *, limit: int | None = None) -> IntentSearchResult:
         return self._search_intents(summary, limit)

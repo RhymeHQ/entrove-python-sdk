@@ -1,5 +1,12 @@
 # Changelog
 
+## 0.3.2 (unreleased)
+
+- `claim(..., heartbeat=seconds)` on both clients renews the lease in the background every `heartbeat` seconds (less than `lease_seconds`, else `ValueError`) until the block exits, or a `finish()` or `release()` is tried. When a beat finds the run cancelled from the platform or taken over, the async heartbeat cancels the task that entered the block, as `asyncio.timeout` does, and leaving the block raises `ClaimCancelled` or `ClaimLost` instead of `CancelledError`, so only that turn stops; an outside cancel still raises `CancelledError`. The sync heartbeat, a thread, only sets a flag that the next `renew()` raises at once. A beat that fails (network, 5xx, 429) is logged and retried at the next beat; the turn goes on.
+- After `renew()` (or a beat) finds the run cancelled, `finish()` still posts, so the platform learns the run saw the stop, and raises `ClaimCancelled`; `renew()` and `release()` raise the stop's `ClaimCancelled` or `ClaimLost` again instead of `RuntimeError`.
+- `entrove.engine`: `commit` is protected from the heartbeat's cancel, which waits for it to return. A turn stopped by a cancel (the heartbeat's or any other), or by the sync heartbeat's flag (checked before `commit`), is recorded with `metadata.cancelled = true`, the step reached and status `failed` (unless `commit` had returned), without a step summary; `record`'s `ClaimCancelled` is expected and not logged. `run_turn` then raises the cancel, or the sync flag's `ClaimCancelled`.
+- `FakeEntrove.cancel(external_id)` and `AsyncFakeEntrove.cancel(external_id)` stop a run as the platform does: `cancelled`, `finished` (not `pending`) or `not_found`.
+
 ## 0.3.1 (unreleased)
 
 - New activity status `cancelled` (`ActivityStatus.CANCELLED`), which Entrove sets when a run is stopped from the platform. An agent can't post it: `Activity(status="cancelled")` and `register_terminal(..., status="cancelled")` raise `ValueError`, and the fakes reject it as the API does. `StoredActivity`, `get_activity` and `claim_activity` now parse it: 0.3.0 and earlier raise on a cancelled activity, so upgrade before the platform can cancel runs. A claim on a cancelled activity comes back `finished` (tell it from a done turn by `activity.status`), and a release `finished`.

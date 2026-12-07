@@ -182,6 +182,34 @@ with client.claim("zendesk:4822:1", lease_seconds=300) as claim:  # a lease long
 
 `AsyncEntrove.claim()` works the same way with `async with`, `await claim.finish(...)`, `await claim.renew()` and `await claim.release()`.
 
+#### Stopping a run from the platform
+
+A person can stop a run from Entrove while it holds its claim: the activity becomes `cancelled`. Pass `heartbeat=` (seconds, less than `lease_seconds`) to `claim()` and the SDK renews the lease that often in the background, so a long turn keeps its claim without calling `renew()`, and the turn learns of a stop within one beat:
+
+```python
+from entrove import ClaimCancelled, ClaimLost
+
+
+async def work(client, tickets):
+    for external_id in tickets:
+        try:
+            async with client.claim(external_id, lease_seconds=600, heartbeat=10) as claim:
+                if claim.ok:
+                    await run_my_turn(claim)
+        except ClaimCancelled:
+            continue  # stopped from the platform: on to the next ticket
+        except ClaimLost:
+            continue  # another worker took the turn over
+```
+
+- **Async:** when a beat finds the run cancelled, or the claim taken over by another worker, it cancels the task that entered the `claim()` block, as `asyncio.timeout` does. The block's code gets `CancelledError` at its next `await`, and leaving the block raises `ClaimCancelled` (or `ClaimLost`) in its place, so only this turn stops: a task looping over tickets goes on to its next one. A cancel from anywhere else, such as shutdown, still raises `CancelledError`. Code that must not be cut off halfway should not swallow `CancelledError`.
+- **Sync:** sync code can't be interrupted mid-call. The heartbeat runs in a thread and only sets a flag: the next `renew()` raises `ClaimCancelled` (or `ClaimLost`) at once, without a request. Call `renew()` before each write outside Entrove, as above.
+- **A beat that fails** (network, `5xx`, `429`) is logged by type on the `entrove` logger and tried again at the next beat; the turn goes on. The lease is still `lease_seconds` from the last beat that got through, so choose a `heartbeat` that fits a few beats into it.
+- The heartbeat stops once `finish()` or `release()` is tried, and always when the block exits.
+- **After a stop, `finish()` still posts:** the activity stays `cancelled` and `finish()` raises `ClaimCancelled`, but its post is written, and that is how the platform learns the run saw the stop. `renew()` and `release()` raise the stop's error again. Leaving the block posts nothing.
+
+[`entrove.engine`](#running-workflows-with-entroveengine) handles a stop for you: see [Stopped turns](#stopped-turns).
+
 A turn is `claimed` when its activity is new, `failed`, or `pending` with no live lease (posted as `pending`, released, or its holder's lease ran out); it is then `pending` under a lease of this claim's `lease_seconds` from now. Another worker's claim is `held` until that lease runs out, however short its own `lease_seconds`. A post never sets or renews the lease: only `renew()` does. `mode=` and `occurred_at=` set those fields when the claim creates the activity, as on a post. Pass the ticket as `request=` (an `ActivityRequest` or a dict, as on an activity) so the claim can be traced to its ticket: `claim()` and `claim_activity()` send it with the claim, and `claim()` also sends it with the `failed` post on exit. Each `claim()` sends its own claim token, which it never exposes, and `renew()` reuses it, so a [retry](#errors-and-retries) after a lost response is still `claimed`.
 
 #### Manual claims
@@ -486,6 +514,8 @@ await handle(AsyncEntrove(), "zendesk:4822:1", "My gift card never arrived.", mo
 | `fallback_action(code)` | The final action when the run can't end on its own. `code` is `step_cap`, a `Refusal`'s code, the last rejected response's failed checks' codes joined by commas, `output_retries` (the model kept replying in plain text or with arguments no final action accepts), `content_filter`, `output_token_limit`, or the reason `stop_turn` was given. |
 | `usage_limits` | Pydantic AI `UsageLimits` for the loop. Reaching them ends the turn as `fallback_action("step_cap")`. |
 | `summary_model`, `summary_timeout`, `summary_failure_timeout`, `summary_max_tokens` | Optional. A Pydantic AI model that writes the activity's `step_summaries` (see below), within a timeout (20 s by default, 5 s on a failed turn) and an output token cap (1024). Left `None`, no summary is written. |
+
+**Stopped turns.** When `run_turn` runs inside `claim(..., heartbeat=...)` and the run is stopped from the platform, the turn stops where it is, except in `commit`: the heartbeat's cancel waits for `commit` to return, so the turn's writes are never cut in half, and then stops the turn. With the sync heartbeat, the engine checks its flag before `commit` and makes no writes after a stop. The engine then calls `record` with `metadata.cancelled` set to `true`, the step reached and the calls traced so far (no step summary), and status `failed` if `commit` hadn't returned. The `ClaimCancelled` that record's `finish()` raises is expected, and any other failure to record is only logged. Then `run_turn` raises the cancel (async) or the `ClaimCancelled` (sync), and leaving the claim block raises `ClaimCancelled`. A turn whose task is cancelled from anywhere else, such as shutdown, is recorded the same way before the `CancelledError` goes on.
 
 What the hooks decide beyond the final action (proposals, writes made, skips) is the agent's to keep on its deps. `await traced_step(deps, func, *args)` traces one of the agent's own steps that is not a tool, such as an intake step; to run a registered tool that way, pass `HarnessContext(deps)` as its `ctx`.
 
