@@ -2,8 +2,8 @@
 
 The earlier turn's end step, whether it was completed and agent-forge's `resumable` decide, not its status (except that
 a `pending` turn is in flight and a `cancelled` one is never resumed). The text added to the model's instructions is the
-SDK's own and holds only ids and codes from the earlier activity (step keys, tool and action names, stop reasons), never
-stored text.
+SDK's own and holds only ids and codes from the earlier activity and its run's trace (step keys, tool and action names,
+statuses, stop reasons, call outcomes), never stored text.
 """
 
 from __future__ import annotations
@@ -18,12 +18,17 @@ from ..types import (
     ActivityModeName,
     ActivityStatus,
     LatestActivity,
+    RunTrace,
+    RunTurn,
+    StepCallRef,
     StepRef,
     WorkflowPrompt,
     WorkflowStep,
 )
 
 MAX_DONE_CALLS = 50  # the most earlier calls the model is told about by name
+MAX_TRACE_TURNS = 10  # the most turns of the run's trace the model is told about, the newest
+MAX_TRACE_CALLS = 20  # the most (step, tool) outcomes it is told about per turn
 
 
 @dataclass(frozen=True)
@@ -129,7 +134,8 @@ def start_point(resume: Resume | None, workflow: WorkflowPrompt, tools: Collecti
     if resume is None or earlier is None:
         return StartPoint()
     if not resume.resumes:
-        return StartPoint(context=_fresh_context(earlier))
+        intro = "The earlier run on this request, for context only"
+        return StartPoint(context=_joined(_trace(earlier.run, tools, intro), _fresh_context(earlier)))
     pinned, node = earlier.workflow, workflow.graph.step(resume.step or "")
     if pinned is None or (pinned.key, pinned.version) != (workflow.workflow.key, workflow.workflow.version):
         raise ValueError("a resumed turn runs the workflow version its run is pinned to")
@@ -137,30 +143,96 @@ def start_point(resume: Resume | None, workflow: WorkflowPrompt, tools: Collecti
         raise ValueError("the resumed step is not in the workflow")
     done = f"This turn continues a run. Its last turn {'completed' if resume.start == 'after' else 'stopped partway through'}"
     done += f" step {_code(node.key)}{_stop(earlier)}."
+    trace = _trace(earlier.run, tools, "This run's turns so far")
     if resume.start == "reenter":
         text = f"{done} Carry on in that step with the new input."
-        # A call that succeeded once is done, even if a later attempt failed; one that only failed may be retried.
-        ran = [c for c in earlier.step_calls if c.name in tools]
+        # A call that succeeded once in this stay at the step is done, even if a later attempt failed; one that only
+        # failed may be retried.
+        ran = [c for c in _calls_in(earlier, node.key) if c.name in tools]
         done_calls = list(dict.fromkeys(c.name for c in ran if c.ok is not False))
         failed = [n for n in dict.fromkeys(c.name for c in ran if c.ok is False) if n not in done_calls]
         if done_calls:
             text += f" These calls already succeeded in it; don't make them again: {_names(done_calls)}."
         if failed:
             text += f" These failed in it and may be retried if the step still needs them: {_names(failed)}."
-        return StartPoint((node.key,), node.key, context=text)
+        return StartPoint((node.key,), node.key, context=_joined(trace, text))
     targets = _next_steps(workflow, node)
     if not targets:
         raise ValueError("a resumed turn can't start after a step with no outgoing path")
     if len(targets) == 1 and len(node.next) == 1 and node.next[0].condition is None:
         text = f"{done} Carry on at step {_code(targets[0])} with the new input; don't redo the steps before it."
-        return StartPoint((targets[0],), targets[0], context=text)
+        return StartPoint((targets[0],), targets[0], context=_joined(trace, text + _done_note(trace)))
     choices = ", ".join(_code(t) for t in targets)
     text = f"{done} Carry on at the step its paths lead to, choosing as the workflow says: {choices}. Don't redo it."
+    text = _joined(trace, text + _done_note(trace))
     # Until the turn settles on a path, it is still after the earlier, completed step: if it settles none, that step
     # is recorded again as it was, so the next turn chooses again.
     reason = earlier.step.stop_reason if earlier.step else None
     carried = StepRef(key=node.key, completed=True, **({"stop_reason": reason} if reason else {}))
     return StartPoint(tuple(targets), None, carried, text)
+
+
+def _calls_in(earlier: LatestActivity, key: str) -> list[StepCallRef]:
+    """The calls made in step `key` since the run last came to it: the latest turn's, and those of the turns before it
+    that also ended there (the run's trailing turns at that step), so a call done in an earlier of them is done."""
+    calls = list(earlier.step_calls)
+    turns = earlier.run.turns if earlier.run else []
+    for turn in reversed(turns):
+        if turn.step is None or turn.step.key != key:
+            break
+        calls += [c for c in turn.calls if c.step == key]
+    return calls
+
+
+def _trace(run: RunTrace | None, tools: Collection[str], intro: str) -> str:
+    """The run's turns, oldest first, each with its end and its calls to `tools` by step; ids and codes only.
+
+    Only the model's own tools are named: the engine's spans (`validate`, `commit`) and other stepped calls are left
+    out. Empty without a run."""
+    if run is None or not run.turns:
+        return ""
+    shown = run.turns[-MAX_TRACE_TURNS:]
+    lines = [f"{intro}, oldest first, the last one the latest, with their calls to your tools by step:"]
+    if run.truncated or len(shown) < len(run.turns):
+        lines.append("- (older turns or calls are left out)")
+    lines += [f"- {_turn(t, tools)}" for t in shown]
+    return "\n".join(lines)
+
+
+def _turn(turn: RunTurn, tools: Collection[str]) -> str:
+    text = f"A turn with status {_code(turn.status)}"
+    if turn.action:
+        text += f", action {_code(turn.action)}"
+    if turn.step is not None:
+        completed = turn.step.completed
+        state = "" if completed is None else ", completed" if completed else ", not completed"
+        reason = f" (stop reason {_code(turn.step.stop_reason)})" if turn.step.stop_reason else ""
+        text += f", ended at step {_code(turn.step.key)}{state}{reason}"
+    # Per step and tool: succeeded if any call did, as `reenter` counts a call done.
+    outcomes: dict[tuple[str, str], bool] = {}
+    for c in turn.calls:
+        if c.step and c.name in tools:
+            outcomes[c.step, c.name] = outcomes.get((c.step, c.name), False) or c.ok is not False
+    if not outcomes:
+        return f"{text}. No calls to your tools."
+    by_step: dict[str, list[str]] = {}
+    for (step, name), ok in list(outcomes.items())[:MAX_TRACE_CALLS]:
+        by_step.setdefault(step, []).append(f"{_code(name)} {'succeeded' if ok else 'failed'}")
+    calls = "; ".join(f"in {_code(step)}: {', '.join(names)}" for step, names in by_step.items())
+    more = f" and {len(outcomes) - MAX_TRACE_CALLS} more" if len(outcomes) > MAX_TRACE_CALLS else ""
+    return f"{text}. Calls: {calls}{more}."
+
+
+def _done_note(trace: str) -> str:
+    return (
+        " Calls that succeeded earlier in the run are done: make one again only if this step needs it anew."
+        if trace
+        else ""
+    )
+
+
+def _joined(*parts: str) -> str:
+    return "\n".join(p for p in parts if p)
 
 
 def _fresh_context(earlier: LatestActivity) -> str:

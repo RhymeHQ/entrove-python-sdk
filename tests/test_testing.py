@@ -505,7 +505,7 @@ def test_fakes_work_as_context_managers_like_the_clients():
 
 
 def test_fake_latest_activity_serves_the_newest_turn_on_the_request_like_the_api():
-    fake = FakeEntrove()
+    fake = FakeEntrove(workflows={"gift-card-not-received": workflow_prompt()})
     ticket = {"source": "zendesk", "id": "1"}
     # Each turn claims with its request, then posts its end; a later post keeps the first step unless it completes one
     # or says why it stopped.
@@ -521,14 +521,24 @@ def test_fake_latest_activity_serves_the_newest_turn_on_the_request_like_the_api
             external_id, lease_seconds=60, mode=mode, occurred_at=occurred, claim_token="t", request=request
         )
         tools = [{"name": "get_order", "ok": True, "step": step["key"]}, {"name": "triage", "ok": True}]
+        tools.append({"name": "lookup", "ok": minute != 1, "step": "find-order"})
+        # zd:1:c resumes zd:1:a's run; zd:1:a, the run's first turn, has no run id of its own.
+        run = (
+            {"runId": "zd:1:a"}
+            if external_id == "zd:1:c"
+            else {}
+            if external_id == "zd:1:a"
+            else {"runId": external_id}
+        )
         fake.post_activity(
             {
                 "externalId": external_id,
                 "status": "done",
                 "step": step,
-                "runId": external_id,
+                "workflow": {"key": "gift-card-not-received", "version": 3},
                 "tools": tools,
                 "claimToken": "t",
+                **run,
             }
         )
     fake.post_activity({"externalId": "zd:1:c", "status": "done", "step": {"key": "other"}, "runId": "zd:1:x"})
@@ -540,12 +550,18 @@ def test_fake_latest_activity_serves_the_newest_turn_on_the_request_like_the_api
 
     latest = fake.latest_activity(ticket)
     assert latest is not None and latest.step is not None
-    assert (latest.external_id, latest.step.key, latest.run_id, latest.resumable) == ("zd:1:c", "act", "zd:1:c", False)
+    assert (latest.external_id, latest.step.key, latest.run_id, latest.resumable) == ("zd:1:c", "act", "zd:1:a", False)
     assert [c.name for c in latest.step_calls] == ["get_order"]  # only the end step's calls
+    # Its run: the same request and mode, oldest first, only calls at a step key of the turn's workflow version.
+    assert latest.run is not None and not latest.run.truncated
+    assert [(t.external_id, [(c.name, c.ok, c.step) for c in t.calls]) for t in latest.run.turns] == [
+        ("zd:1:a", [("lookup", False, "find-order")]),
+        ("zd:1:c", [("lookup", True, "find-order")]),
+    ]
     shadow = fake.latest_activity(ticket, mode="shadow")
     assert shadow is not None and (shadow.external_id, shadow.resumable) == ("zd:1:b", True)
     older = fake.latest_activity(ticket, mode="live", exclude_external_id="zd:1:c")
-    assert older is not None and older.external_id == "zd:1:a"
+    assert older is not None and older.external_id == "zd:1:a" and older.run is None  # no run id of its own
     other = fake.latest_activity({"source": "zendesk", "id": "2"})
     assert other is not None and other.step is not None and (other.step.key, other.resumable) == ("ask", True)
     assert fake.latest_activity({"source": "zendesk", "id": "9"}) is None

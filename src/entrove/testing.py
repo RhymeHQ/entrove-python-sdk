@@ -18,7 +18,7 @@ A claim that creates an activity keeps its `request`. For `latest_activity`, a p
 `completed` or `stopReason` moves it, and `runId` and `resumedFrom` set once), as extra fields of the stored activity.
 The read takes the newest by `occurred_at` on the request, of the same mode when one is given, leaving out
 `exclude_external_id` and `no_action` turns; its `resumable` comes from `RESUMABLE_STOP_REASONS`, the fake's copy of
-agent-forge's list, and is false for a `cancelled` turn. Nothing else is modelled (a takeover of a `failed` activity
+agent-forge's list, and is false for a `cancelled` turn. Its `run` holds the same request's turns of that run and mode (`runId`, or the root turn's own `externalId`) up to it, with the same exclusions, oldest first, capped as on the server; a turn's calls are those at a step key of its workflow version, known only from the `workflows` entry with that key and version (none without one). Nothing else is modelled (a takeover of a `failed` activity
 doesn't reset the per-run fields), `search_intents` returns all of `intents`, and `get_workflow` returns the `workflows` entry as is (it doesn't map
 tools).
 """
@@ -82,6 +82,8 @@ _NOT_FINAL = {ActivityStatus.PENDING, ActivityStatus.FAILED}
 RESUMABLE_STOP_REASONS = frozenset({"awaiting_reply", "handed_over", "error", "output_retries", "output_token_limit"})
 # What a post keeps for `latest_activity`, latest value wins; `step`, `runId` and `resumedFrom` have their own rules.
 _KEPT = ("request", "action", "intent", "workflow", "tools")
+MAX_RUN_TURNS = 20  # the newest turns of a run that `latest_activity` returns, as on the server
+MAX_RUN_CALLS = 50  # the first calls of each of them
 
 
 class _Recorder:
@@ -340,8 +342,55 @@ class _Recorder:
                     for c in extra.get("tools") or []
                     if step and c.get("step") == step.get("key")
                 ],
+                "run": self._run(newest, candidates),
             }
         )
+
+    def _run(self, newest: StoredActivity, candidates: list[StoredActivity]) -> dict[str, Any] | None:
+        """The newest turn's run, as the server reads it: see `RunTrace`."""
+        run_id = (newest.model_extra or {}).get("runId")
+        if not run_id:
+            return None
+
+        def in_run(a: StoredActivity) -> bool:
+            own = (a.model_extra or {}).get("runId")
+            return own == run_id or (own is None and a.external_id == run_id)
+
+        older = [
+            a
+            for a in candidates
+            if a is not newest and a.mode == newest.mode and a.occurred_at <= newest.occurred_at and in_run(a)
+        ]
+        members = [*sorted(older, key=lambda a: a.occurred_at), newest]
+        truncated = len(members) > MAX_RUN_TURNS
+        turns = []
+        for a in members[-MAX_RUN_TURNS:]:
+            extra = a.model_extra or {}
+            keys = self._step_keys(extra.get("workflow"))
+            calls = [c for c in extra.get("tools") or [] if c.get("step") in keys]
+            truncated |= len(calls) > MAX_RUN_CALLS
+            turns.append(
+                {
+                    "externalId": a.external_id,
+                    "status": a.status,
+                    "action": extra.get("action"),
+                    "occurredAt": a.occurred_at,
+                    "step": extra.get("step"),
+                    "resumedFrom": extra.get("resumedFrom"),
+                    "calls": [
+                        {"name": c.get("name"), "ok": c.get("ok"), "step": c.get("step")} for c in calls[:MAX_RUN_CALLS]
+                    ],
+                }
+            )
+        return {"turns": turns, "truncated": truncated}
+
+    def _step_keys(self, workflow: Any) -> set[str]:
+        """The step keys of a turn's workflow version, from the `workflows` entry serving it; none if no entry does."""
+        if not isinstance(workflow, dict):
+            return set()
+        version = (workflow.get("key"), workflow.get("version"))
+        served = (w for w in self.workflows.values() if (w.workflow.key, w.workflow.version) == version)
+        return {s.key for w in served for s in w.graph.steps}
 
     def _search_intents(self, summary: str, limit: int | None) -> IntentSearchResult:
         self._raise_pending_error()

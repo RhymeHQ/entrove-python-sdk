@@ -682,11 +682,40 @@ class StepCallRef(_Response):
     step: str | None = None
 
 
+class RunTurn(_Response):
+    """One turn of a run, from `LatestActivity.run`: where it ended and its calls at known steps, never text.
+
+    `calls` are the turn's tool calls whose `step` is a step key of the turn's workflow version, in the order posted
+    (none for a turn without a workflow).
+    """
+
+    external_id: str
+    status: ActivityStatus
+    action: str | None = None
+    occurred_at: datetime
+    step: LatestStep | None = None
+    resumed_from: str | None = None
+    calls: list[StepCallRef] = Field(default_factory=list)
+
+
+class RunTrace(_Response):
+    """The trace of the latest turn's run: its turns, oldest first, that turn last.
+
+    The same request, mode and run (its turns with that `run_id`, and the run's first turn), without `no_action` turns
+    or `exclude_external_id`. Capped at the newest 20 turns and each turn's first 50 calls; `truncated` says a cap cut
+    something.
+    """
+
+    turns: list[RunTurn] = Field(default_factory=list)
+    truncated: bool = False
+
+
 class LatestActivity(_Response):
     """The agent's newest activity on a request, from `latest_activity`: what a new turn needs to resume its run.
 
     `resumable` is agent-forge's verdict on `step.stop_reason`; the SDK trusts it. `step_calls` are the turn's tool
-    calls in its end step, for "already done in this step".
+    calls in its end step, for "already done in this step". `run` is its run's trace, for the next turn's context;
+    None when the turn has no `run_id`, or from a server that doesn't send it.
     """
 
     request_id: str | None = None
@@ -702,6 +731,7 @@ class LatestActivity(_Response):
     resumed_from: str | None = None
     resumable: bool = False
     step_calls: list[StepCallRef] = Field(default_factory=list)
+    run: RunTrace | None = None
 
     @property
     def pinned_workflow(self) -> tuple[str, int] | None:
