@@ -450,6 +450,20 @@ def test_decide_resume_applies_the_design_table(flow, earlier, workflow, decisio
             [("send", "act"), ("validate", "act")],
             StepRef(key="act", completed=True, stop_reason="awaiting_reply"),
         ),
+        # A call in a step before the start is traced there but never moves the turn back: recorded at its start.
+        # Unless the graph loops back to that step: then the turn is there again.
+        *(
+            (
+                _earlier(ASK),
+                {"find": [("act", None)], **loop},
+                (("send", {"to": "ok"}), ("lookup", {"ref": "a"}), "I can help."),
+                ("`act`",),
+                "act",
+                [("send", "act"), ("lookup", "find")],
+                StepRef(key=at, completed=False, stop_reason="output_retries"),
+            )
+            for loop, at in (({}, "act"), ({"act": [("find", "order not found")]}, "find"))
+        ),
         # Several conditional paths: the model chooses; a final action resolves to the path that lists it.
         (
             _earlier(ASK),
@@ -509,6 +523,8 @@ def test_decide_resume_applies_the_design_table(flow, earlier, workflow, decisio
     ],
     ids=[
         "after_one_path",
+        "after_earlier_call",
+        "after_loop_back",
         "after_branching",
         "after_branching_unsettled",
         "after_branching_unlisted_action",

@@ -72,8 +72,8 @@ def summary_input(plan: ExecutionPlan, trace: list[ToolCall], messages: list[Mod
     graph = plan.workflow.graph
     request: list[str] = []
     lines: dict[str, list[str]] = {s: [] for s in steps}
-    # Each call's step as the engine attributed it: from where the turn was at that point in the messages. A result
-    # goes with its call, and the agent's text with the step it was at.
+    # Each call's step as the engine attributed it: from where the turn was at that point in the messages. A call and
+    # its result go with the call's step, and the agent's text with the step it was at (see `step_reached`).
     reached: str | None = plan.at
     call_steps: dict[str, str | None] = {}
     for message in messages:
@@ -82,9 +82,11 @@ def summary_input(plan: ExecutionPlan, trace: list[ToolCall], messages: list[Mod
                 request.append(_content(part.content))
                 continue
             if isinstance(part, ToolCallPart):
-                reached = call_steps[part.tool_call_id] = plan.step_for(part.tool_name, reached) or reached
+                step = call_steps[part.tool_call_id] = plan.step_for(part.tool_name, reached) or reached
+                if step and plan.in_reach(step):
+                    reached = step
             current = reached or plan.entry or (plan.start or steps)[0]
-            if isinstance(part, ToolReturnPart):
+            if isinstance(part, (ToolCallPart, ToolReturnPart)):
                 current = call_steps.get(part.tool_call_id) or current
             if isinstance(part, ToolCallPart):
                 line = f"called {part.tool_name} {_content(part.args)}"

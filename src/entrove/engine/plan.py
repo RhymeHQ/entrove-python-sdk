@@ -8,6 +8,7 @@ graph gives the steps, in order, with the tools each lists.
 from __future__ import annotations
 
 from dataclasses import dataclass
+from functools import cached_property
 from typing import TYPE_CHECKING, Any
 
 from ..types import StepRef, WorkflowPrompt
@@ -50,8 +51,26 @@ class ExecutionPlan:
             return self.at
         return self.workflow.graph.entry_step if self.workflow else None
 
+    @cached_property
+    def _reach(self) -> frozenset[str]:
+        """A resumed turn's start steps and every step reachable from them along the graph's edges."""
+        graph = self.workflow.graph if self.workflow else None
+        seen, todo = set(self.start), list(self.start)
+        while graph and todo:
+            node = graph.step(todo.pop())
+            for edge in node.next if node else ():
+                if edge.to not in seen:
+                    seen.add(edge.to)
+                    todo.append(edge.to)
+        return frozenset(seen)
+
+    def in_reach(self, step: str) -> bool:
+        """Whether a call in `step` moves where the turn is: always for a fresh turn; for a resumed one, unless the step
+        is before its floor, neither a start step nor reachable from one (a loop back the graph has still counts)."""
+        return not self.start or step in self._reach
+
     def step_for(self, tool: str, reached: str | None) -> str | None:
-        """Return the step a call to `tool` serves, given `reached`, the step of the turn's most recent stepped call.
+        """Return the step a call to `tool` serves, given `reached`, where the turn is (`step_reached`).
 
         Of the steps listing `tool`, the first at or after `reached`; else the last before it; with nothing
         reached, the first. So a tool listed by the current step and an earlier one stays in the current step
