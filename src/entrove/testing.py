@@ -72,6 +72,7 @@ from .types import (
     ResolvedLinks,
     StoredActivity,
     WorkflowPrompt,
+    check_postable_status,
 )
 
 _FINAL = {ActivityStatus.DONE, ActivityStatus.HANDED_OVER, ActivityStatus.NO_ACTION}
@@ -175,7 +176,7 @@ class _Recorder:
         """Store one item as the API would; only `status`, `mode` and `occurredAt` are kept."""
         external_id = item.get("externalId")
         try:
-            status = ActivityStatus(item.get("status"))
+            status = ActivityStatus(check_postable_status(item.get("status")))
         except ValueError:
             error = ItemError(code="invalid_field", field="status", message="Unknown status")
             return ActivityResult(index=index, external_id=external_id, result="rejected", error=error)
