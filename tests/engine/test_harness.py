@@ -301,7 +301,8 @@ def test_a_run_stopped_from_the_platform_is_recorded_as_cancelled(flow, deps, pr
         entrove.cancel("t:1")
         if hook == "renew":
             await handle.renew()  # before the write, ahead of the next beat
-        while handle._stop is None:  # the heartbeat finds the stop meanwhile
+        deadline = time.monotonic() + 5  # a regression fails the test instead of hanging it
+        while handle._stop is None and time.monotonic() < deadline:  # the heartbeat finds the stop meanwhile
             await asyncio.sleep(0.001)
         deps.calls.append("written")
 

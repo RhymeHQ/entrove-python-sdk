@@ -444,7 +444,8 @@ def test_sync_heartbeat_flags_a_stop_that_renew_raises_without_a_request():
     with pytest.raises(ClaimCancelled):
         with fake.claim("t1", lease_seconds=60, heartbeat=0.001) as handle:
             fake.cancel("t1")
-            while handle._stop is None:  # sync code can't be interrupted: the heartbeat thread only sets the flag
+            deadline = time.monotonic() + 5  # a regression fails the test instead of hanging it
+            while handle._stop is None and time.monotonic() < deadline:  # the heartbeat thread only sets the flag
                 time.sleep(0.001)
             claims = len(fake.claims)
             handle.renew()
