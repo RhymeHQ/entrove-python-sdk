@@ -215,13 +215,14 @@ def _turn(handle, fake, block):
         fake.stop_agent()  # the platform cancels the in-flight run
         with pytest.raises(ClaimCancelled):
             handle.renew()
-    elif block == "renew-agent-stopped":  # should a renew be refused outright, it stops the turn as a cancel
-        fake.error = AgentStopped("stopped", status_code=409, code="agent_stopped")
-        with pytest.raises(ClaimCancelled) as exc:
+    elif block.startswith("renew-agent-stopped"):  # the lease ran out, so the stop left the run pending
+        fake.clock = lambda: T0 + timedelta(seconds=300)
+        fake.stop_agent()
+        with pytest.raises(ClaimCancelled) as exc:  # the renew is refused: the turn stops as for a cancel
             handle.renew()
-        assert isinstance(exc.value.__cause__, AgentStopped)
-        with pytest.raises(ClaimCancelled):  # not seen cancelled, so finish() posts nothing either
-            handle.finish({"status": "done"})
+        assert (exc.value.result, type(exc.value.__cause__)) == ("agent_stopped", AgentStopped)
+        if block.endswith("finish"):  # the activity is still the claim's: a committed turn is recorded
+            assert handle.finish({"status": "done"}).result == "updated"
     elif block == "finish-raises":
         fake.error = InternalServerError("boom", status_code=500)
         with pytest.raises(InternalServerError):
@@ -266,7 +267,8 @@ def _turn(handle, fake, block):
         (None, 0, "claimed", "renew-cancelled", ["failed"], False, "cancelled"),
         (None, 0, "claimed", "finish-cancelled", ["done"], False, "cancelled"),
         (None, 0, "claimed", "agent-stopped-mid-turn", ["failed"], False, "cancelled"),
-        (None, 0, "claimed", "renew-agent-stopped", [], False, "pending"),  # not seen cancelled: post nothing
+        (None, 0, "claimed", "renew-agent-stopped", ["failed"], False, "failed"),  # plain failed, not acknowledged
+        (None, 0, "claimed", "renew-agent-stopped-then-finish", ["done"], False, "done"),
     ],
     ids=[
         "new",
@@ -288,6 +290,7 @@ def _turn(handle, fake, block):
         "finish-cancelled-is-written-then-lost",
         "agent-stopped-mid-turn",
         "renew-agent-stopped",
+        "renew-agent-stopped-then-finish",
     ],
 )
 def test_fake_claim_exit_marks_raised_turns_failed_and_releases_unfinished_ones(
@@ -454,7 +457,7 @@ async def _beats(fake, n):
     ("stop", "outcomes", "stored"),
     [
         ("cancel", ["ClaimCancelled", "done"], "cancelled"),
-        ("agent-stopped", ["ClaimCancelled", "done"], "pending"),  # a refused beat stops the turn, posts nothing
+        ("agent-stopped", ["ClaimCancelled", "done"], "failed"),  # a refused beat stops the turn, not acknowledged
         ("takeover", ["ClaimLost", "done"], "pending"),
         ("renew-fails", ["done", "done"], "done"),
         ("release", ["released", "done"], "pending"),
@@ -536,7 +539,7 @@ def test_async_heartbeat_stops_only_the_turn_it_beats_for(stop, outcomes, stored
         "takeover",
     ):  # a stop is acknowledged by the exit's one post; a takeover gets none
         t1 = [(p["status"], p.get("metadata")) for p in fake.posted if p["externalId"] == "t1"]
-        assert t1 == ([] if stop != "cancel" else [("failed", {"cancelled": True})])
+        assert t1 == {"cancel": [("failed", {"cancelled": True})], "agent-stopped": [("failed", None)]}.get(stop, [])
     if stop == "release":  # handed back with no lease: another worker claims it at once
         assert asyncio.run(fake.claim_activity("t1", lease_seconds=60)).result == "claimed"
 
@@ -555,9 +558,9 @@ def test_sync_heartbeat_flags_a_stop_that_renew_raises_without_a_request(stop):
                 time.sleep(0.001)
             claims = len(fake.claims)
             handle.renew()
-    # No request for the renew; the exit's one post acknowledges a cancel, and nothing follows a refused beat.
-    acks = [{"cancelled": True}] if stop == "cancel" else []
-    assert len(fake.claims) == claims and [p["metadata"] for p in fake.posted] == acks
+    # No request for the renew; the exit's one post acknowledges a cancel, or is a plain `failed` after a refused beat.
+    acks = [{"cancelled": True}] if stop == "cancel" else [None]
+    assert len(fake.claims) == claims and [p.get("metadata") for p in fake.posted] == acks
 
 
 def test_fake_returns_a_scripted_result_once():

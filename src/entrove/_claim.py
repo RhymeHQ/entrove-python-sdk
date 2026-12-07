@@ -11,8 +11,9 @@ exit raises `ClaimCancelled` or `ClaimLost` in place of that `CancelledError`; t
 which `renew()` and the engine check.
 
 A stop that no `finish()` acknowledged is acknowledged at exit by one `failed` post with `metadata.cancelled`; a
-takeover posts nothing. A finish, a release or the exit's post first waits for a renewal already in flight, so none
-lands after it."""
+takeover posts nothing. After a refused renewal the activity is still this claim's (the platform left it `pending`), so
+`finish()` posts as usual and, if no finish reached the server, the exit posts its plain `failed`. A finish, a release
+or the exit's post first waits for a renewal already in flight, so none lands after it."""
 
 from __future__ import annotations
 
@@ -104,8 +105,9 @@ class _ClaimHandle:
         # `_lost` before `_stop`, the reverse of the heartbeat thread's writes: lost means the stop is already set.
         lost = self._lost
         if (stop := self._stop) is not None:
-            # A cancelled run's final post is still written: it is how the platform learns the run saw the stop.
-            if action == "finish" and _acknowledges(stop):
+            # A cancelled run's final post is still written: it is how the platform learns the run saw the stop. After
+            # a refused renewal the activity is still this claim's, so the turn's record is posted as usual.
+            if action == "finish" and isinstance(stop, ClaimCancelled):
                 return
             raise type(stop)(self.external_id, stop.result)
         if lost:
@@ -126,14 +128,14 @@ class _ClaimHandle:
         return claim
 
     def _refused(self, err: AgentStopped) -> NoReturn:
-        """A renewal refused because the agent is stopped from the platform: the run is over, as for a cancel.
+        """A renewal refused because the agent is stopped from the platform: the turn stops, as for a cancel.
 
-        The server answers an in-flight run's renewal `finished` with the activity `cancelled`; this is the safe side.
-        The activity was not seen `cancelled`, so nothing more is posted for it: a `failed` acknowledgement or a final
-        post could land before the platform cancels it and end the run `failed` or `done` instead.
+        The platform answers so only for an activity it left `pending` (its lease had run out before the stop), and it
+        never cancels that one later. So the activity is still this claim's: `finish()` posts, and the exit posts a
+        plain `failed` if no finish reached the server, both under this claim's token (`not_held` if another worker
+        has claimed it since). Not `_lost`, which would post nothing and leave a committed turn to be run again.
         """
         self._stop = ClaimCancelled(self.external_id, _REFUSED)
-        self._lost = True
         raise self._stop from err
 
     def _release_args(self) -> dict[str, Any]:
@@ -185,7 +187,8 @@ class _ClaimHandle:
             # Stopped from the platform and not yet acknowledged: this post is the acknowledgement. The server keeps
             # `cancelled` and answers with a `cancelled` warning, which is expected. Not after a takeover (`ClaimLost`).
             return {**self._status_item("failed"), "metadata": {"cancelled": True}}
-        if self._held() and (raised or self._finish_failed):
+        # A refused renewal (the only stop that leaves the claim held) stopped the turn: not handed back, `failed`.
+        if self._held() and (raised or self._finish_failed or self._stop is not None):
             return self._status_item("failed")
         return None
 
@@ -196,7 +199,7 @@ class _ClaimHandle:
     def _beating(self) -> bool:
         # Once a finish or release is tried the heartbeat stops for good: a renewal racing a finish would read the
         # turn's own `done` as lost, and one landing after a release would claim the turn again.
-        return self._held() and not self._finish_failed and not self._release_tried
+        return self._held() and self._stop is None and not self._finish_failed and not self._release_tried
 
 
 class Claim(_ClaimHandle):
@@ -437,7 +440,8 @@ _REFUSED = "agent_stopped"  # `ClaimCancelled.result` for a renewal refused with
 
 
 def _acknowledges(stop: ClaimLost | None) -> bool:
-    """Whether a stop is acknowledged by a post: a cancel the server reported, not a takeover or a refused renewal."""
+    """Whether a stop is acknowledged by a `metadata.cancelled` post: a cancel the server reported, not a takeover or a
+    refused renewal (after which the exit posts its plain `failed`)."""
     return isinstance(stop, ClaimCancelled) and stop.result != _REFUSED
 
 

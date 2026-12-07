@@ -120,7 +120,9 @@ class ClaimCancelled(ClaimLost):
     otherwise it posts nothing more.
     `result` is the server's answer to the call that found it (`finished` from `renew()`, the post's result from
     `finish()`), or `agent_stopped` when a renewal was refused with `AgentStopped` (its `__cause__` where it was
-    raised); then nothing more is posted, not even the acknowledgement or a `finish()`.
+    raised). The platform refuses a renewal only for a run it left `pending` (its lease had run out before the stop),
+    so the activity is still this claim's: stop the turn, but `finish()` still posts (a turn whose writes were made is
+    recorded), and if no finish reached the server, leaving the block posts a plain `failed` (no acknowledgement).
     """
 
     def __init__(self, external_id: str, result: str) -> None:

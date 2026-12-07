@@ -284,12 +284,14 @@ def test_a_failure_is_recorded_without_its_message_and_raised(flow, deps, profil
 # writes return; the sync heartbeat can only flag it, so no writes start after it. Either way the turn is recorded
 # with metadata.cancelled (that post acknowledges the stop) and the claim's exit raises ClaimCancelled. So, too, when
 # the agent's own renew() before a write finds the stop first. A stop that lands inside record lets it finish, once,
-# as it was built.
+# as it was built. A beat refused because the stop left the run pending (its lease ran out) stops it the same way, and
+# the record is written: the run ends done, not re-run after resume.
 @pytest.mark.parametrize(
     ("hook", "status", "calls"),
     [
         ("enforce", "failed", []),
         ("commit", "done", ["enforce", "written"]),
+        ("commit-refused", "done", ["enforce", "written"]),
         ("sync", "failed", ["written"]),
         ("renew", "failed", ["enforce"]),
         ("record", "done", ["enforce", "commit", "written"]),
@@ -300,7 +302,11 @@ def test_a_run_stopped_from_the_platform_is_recorded_as_cancelled(flow, deps, pr
     handle: Any = None
 
     async def stop_here(deps, *args):
-        entrove.cancel("t:1")
+        if hook == "commit-refused":
+            entrove.clock = lambda: datetime.now(UTC) + timedelta(seconds=61)  # the lease ran out before the stop
+            entrove.stop_agent()
+        else:
+            entrove.cancel("t:1")
         if hook == "renew":
             await handle.renew()  # before the write, ahead of the next beat
         deadline = time.monotonic() + 5  # a regression fails the test instead of hanging it
@@ -315,7 +321,8 @@ def test_a_run_stopped_from_the_platform_is_recorded_as_cancelled(flow, deps, pr
         if hook != "sync":
             await posted
 
-    hooks = {"commit": stop_here} if hook in ("commit", "renew") else {} if hook == "record" else {"enforce": stop_here}
+    where = {"enforce": "enforce", "sync": "enforce", "record": None}.get(hook, "commit")
+    hooks = {where: stop_here} if where else {}
     profile = dataclasses.replace(profile, record=record, **hooks)
     model = scripted(OK)[0]
 
@@ -335,7 +342,8 @@ def test_a_run_stopped_from_the_platform_is_recorded_as_cancelled(flow, deps, pr
     # A record built before the stop landed has no mark: the stored status says it.
     marked = None if hook == "record" else {"cancelled": True}
     assert (posted["status"], posted.get("metadata"), posted["step"]) == (status, marked, {"key": "act"})
-    assert deps.calls == calls and entrove.activities["t:1"].status == "cancelled"
+    stored = "done" if hook == "commit-refused" else "cancelled"
+    assert deps.calls == calls and entrove.activities["t:1"].status == stored
 
 
 # A record failure is raised as it is; a failure to build the timing is logged, the turn recorded without it.
