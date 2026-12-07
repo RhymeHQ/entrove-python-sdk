@@ -104,6 +104,8 @@ class ClaimCancelled(ClaimLost):
     post came back with a `cancelled` warning (the post was written, and the activity stays `cancelled`).
 
     A `ClaimLost`, so code that stops on `ClaimLost` stops here too. Leaving the `claim()` block posts nothing more.
+    `result` is the server's answer to the call that found it (`finished` from `renew()`, the post's result from
+    `finish()`), not a cancel reason.
     """
 
     def __init__(self, external_id: str, result: str) -> None:

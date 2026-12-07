@@ -79,8 +79,13 @@ def test_fake_upserts_by_external_id_like_the_api(first, then, result, stored):
 
 def test_fake_get_activity_raises_not_found_and_rejected_items_are_not_stored():
     fake = FakeEntrove()
-    batch = fake.post_activities([{"externalId": "t1", "status": "finished"}, {"status": "done"}])
-    assert [r.result for r in batch.results] == ["rejected", "rejected"] and batch.counts.rejected == 2
+    items = [
+        {"externalId": "t1", "status": "finished"},
+        {"status": "done"},
+        {"externalId": "t1", "status": "cancelled"},
+    ]
+    batch = fake.post_activities(items)  # `cancelled` is set only by Entrove, never posted
+    assert [r.result for r in batch.results] == ["rejected"] * 3 and batch.counts.rejected == 3
     with pytest.raises(NotFoundError) as exc:
         fake.get_activity("t1")
     assert exc.value.code == "activity_not_found"
@@ -182,7 +187,7 @@ def test_fake_release_ends_only_the_live_holders_lease(status, age, token, resul
 
 
 def _cancel(fake, external_id="t1"):
-    """Stop the run from the platform, as Entrove does: the activity becomes `cancelled` and its lease is cleared."""
+    """Stop the run from the platform, as Entrove does: the activity becomes `cancelled` (its lease no longer counts)."""
     fake.activities[external_id] = fake.activities[external_id].model_copy(update={"status": ActivityStatus.CANCELLED})
 
 

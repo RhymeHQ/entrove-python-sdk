@@ -249,7 +249,7 @@ class ToolRegistry[DepsT: EngineDeps]:
         """
         self._check_new(_ACTION_NAME.validate_python(name))
         self.final_actions[name] = output
-        self.statuses[name] = sdk.ActivityStatus(status)
+        self.statuses[name] = sdk.ActivityStatus(sdk.check_postable_status(status))
 
     def _check_new(self, name: str) -> None:
         if name in self._toolset.tools or name in self.final_actions:

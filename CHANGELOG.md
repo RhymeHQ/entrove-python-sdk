@@ -2,7 +2,7 @@
 
 ## 0.3.1 (unreleased)
 
-- New activity status `cancelled` (`ActivityStatus.CANCELLED`), which Entrove sets when a run is stopped from the platform; an agent never posts it. `StoredActivity`, `get_activity` and `claim_activity` now parse it: 0.3.0 and earlier raise on a cancelled activity, so upgrade before the platform can cancel runs. A claim on a cancelled activity comes back `finished` (tell it from a done turn by `activity.status`), and a release `finished`.
+- New activity status `cancelled` (`ActivityStatus.CANCELLED`), which Entrove sets when a run is stopped from the platform. An agent can't post it: `Activity(status="cancelled")` and `register_terminal(..., status="cancelled")` raise `ValueError`, and the fakes reject it as the API does. `StoredActivity`, `get_activity` and `claim_activity` now parse it: 0.3.0 and earlier raise on a cancelled activity, so upgrade before the platform can cancel runs. A claim on a cancelled activity comes back `finished` (tell it from a done turn by `activity.status`), and a release `finished`.
 - New `ClaimCancelled`, a `ClaimLost`: the claim handle's `renew()` raises it when the activity has been cancelled, and `finish()` when its post comes back with a `cancelled` warning (the post is written, and the activity stays `cancelled`). As after `ClaimLost`, leaving the `claim()` block then posts and releases nothing. A `claim()` that finds the activity already cancelled is simply not `ok`.
 - `FakeEntrove` and `AsyncFakeEntrove` treat a `cancelled` activity as the API does: a claim or release is `finished`, and a post is written without changing the status, with a `cancelled` warning.
 

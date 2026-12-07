@@ -42,6 +42,15 @@ def check_external_id(external_id: str) -> str:
     return external_id
 
 
+def check_postable_status(status: Any) -> Any:
+    """Refuse `cancelled`: only Entrove sets it, and the API rejects a post of it."""
+    if status == "cancelled":
+        raise ValueError(
+            "cancelled is set only by Entrove, when a run is stopped from the platform; it can't be posted"
+        )
+    return status
+
+
 ModelName = Annotated[str, Field(pattern=r"^[A-Za-z0-9][A-Za-z0-9._:/@-]{0,99}$")]
 Count = Annotated[int, Field(ge=0, le=INT32_MAX)]
 CallId = Annotated[str, Field(min_length=1, max_length=200)]
@@ -252,6 +261,7 @@ class Activity(_Request):
     # writes a post only under its token and answers `not_held` otherwise. `Claim.finish()` sends its own.
     claim_token: ClaimToken | None = None
 
+    _postable_status = field_validator("status")(check_postable_status)
     _reject_null = _not_null(
         "mode",
         "action",
