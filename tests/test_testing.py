@@ -335,7 +335,7 @@ def test_fake_claim_exit_marks_raised_turns_failed_and_releases_unfinished_ones(
         assert fake.claim_activity("t1", lease_seconds=300).result == "claimed"
 
 
-def test_fake_stopped_agent_refuses_every_claim_and_new_activity_until_resumed():
+def test_fake_stopped_agent_refuses_every_claim_and_new_pending_activity_until_resumed():
     fake = FakeEntrove()
     fake.post_activities([{"externalId": s, "status": s} for s in ("pending", "failed", "done")])
     fake.claim_activity("held", lease_seconds=300, claim_token="other")
