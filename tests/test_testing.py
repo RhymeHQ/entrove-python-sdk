@@ -5,7 +5,7 @@ from contextlib import nullcontext
 from datetime import UTC, datetime, timedelta
 
 import pytest
-from conftest import intent, workflow_prompt
+from conftest import intent, workflow_prompt, workflow_text
 
 from entrove import (
     Activity,
@@ -442,19 +442,43 @@ def test_fake_get_workflow_for_an_unknown_intent_raises_not_found():
     assert fake.workflow_requests == [{"intentId": "refund-request", "tools": []}]
 
 
+def test_fake_read_workflow_records_reads_and_returns_the_scripted_text():
+    wf = workflow_text()
+    fake = FakeEntrove(workflow_texts={"gift-card-not-received": wf})
+    assert fake.read_workflow("gift-card-not-received") is wf
+    assert fake.read_workflow("gift-card-not-received", version=2) is wf
+    with pytest.raises(NotFoundError) as exc:
+        fake.read_workflow("refund-request")
+    assert exc.value.code == "intent_not_found"
+    assert fake.workflow_reads == [
+        {"intentId": "gift-card-not-received"},
+        {"intentId": "gift-card-not-received", "version": 2},
+        {"intentId": "refund-request"},
+    ]
+    assert fake.workflow_requests == []
+
+
 @pytest.mark.parametrize(
     "call",
-    [lambda f: f.search_intents("Customer wants a refund"), lambda f: f.get_workflow("gift-card-not-received")],
-    ids=["search_intents", "get_workflow"],
+    [
+        lambda f: f.search_intents("Customer wants a refund"),
+        lambda f: f.get_workflow("gift-card-not-received"),
+        lambda f: f.read_workflow("gift-card-not-received"),
+    ],
+    ids=["search_intents", "get_workflow", "read_workflow"],
 )
 def test_fake_raises_a_scripted_error_once_on_intent_and_workflow_calls(call):
-    fake = FakeEntrove(intents=[intent()], workflows={"gift-card-not-received": workflow_prompt()})
+    fake = FakeEntrove(
+        intents=[intent()],
+        workflows={"gift-card-not-received": workflow_prompt()},
+        workflow_texts={"gift-card-not-received": workflow_text()},
+    )
     fake.error = InternalServerError("boom", status_code=500)
     with pytest.raises(InternalServerError):
         call(fake)
-    assert fake.intent_searches == [] and fake.workflow_requests == []
+    assert fake.intent_searches == [] and fake.workflow_requests == [] and fake.workflow_reads == []
     call(fake)
-    assert len(fake.intent_searches) + len(fake.workflow_requests) == 1
+    assert len(fake.intent_searches) + len(fake.workflow_requests) + len(fake.workflow_reads) == 1
 
 
 @pytest.mark.parametrize(
@@ -470,27 +494,45 @@ def test_fake_raises_a_scripted_error_once_on_intent_and_workflow_calls(call):
         lambda f: f.get_workflow(
             "gift-card-not-received", tools=[{"name": f"t{n}", "description": "", "parameters": {}} for n in range(129)]
         ),
+        lambda f: f.read_workflow(""),
+        lambda f: f.read_workflow("gift-card-not-received", version=0),
     ],
-    ids=["blank-summary", "limit-0", "empty-id", "version-0", "duplicate-tools", "too-many-tools"],
+    ids=[
+        "blank-summary",
+        "limit-0",
+        "empty-id",
+        "version-0",
+        "duplicate-tools",
+        "too-many-tools",
+        "read-empty-id",
+        "read-version-0",
+    ],
 )
 def test_fake_checks_intent_and_workflow_arguments_like_the_client(call):
-    fake = FakeEntrove(workflows={"gift-card-not-received": workflow_prompt()})
+    fake = FakeEntrove(
+        workflows={"gift-card-not-received": workflow_prompt()},
+        workflow_texts={"gift-card-not-received": workflow_text()},
+    )
     with pytest.raises(ValueError):
         call(fake)
-    assert fake.intent_searches == [] and fake.workflow_requests == []
+    assert fake.intent_searches == [] and fake.workflow_requests == [] and fake.workflow_reads == []
 
 
 def test_async_fake_intents_and_workflows():
-    wf = workflow_prompt()
-    fake = AsyncFakeEntrove(intents=[intent()], workflows={"gift-card-not-received": wf})
+    wf, text = workflow_prompt(), workflow_text()
+    fake = AsyncFakeEntrove(
+        intents=[intent()], workflows={"gift-card-not-received": wf}, workflow_texts={"gift-card-not-received": text}
+    )
 
     async def run() -> None:
         assert (await fake.search_intents("Customer wants a refund")).intents == [intent()]
         assert await fake.get_workflow("gift-card-not-received") is wf
+        assert await fake.read_workflow("gift-card-not-received") is text
 
     asyncio.run(run())
     assert fake.intent_searches == [{"summary": "Customer wants a refund"}]
     assert fake.workflow_requests == [{"intentId": "gift-card-not-received", "tools": []}]
+    assert fake.workflow_reads == [{"intentId": "gift-card-not-received"}]
 
 
 def test_fakes_work_as_context_managers_like_the_clients():

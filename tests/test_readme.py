@@ -15,7 +15,7 @@ from types import SimpleNamespace
 from typing import Any
 
 import pytest
-from conftest import intent, workflow_prompt
+from conftest import intent, workflow_prompt, workflow_text
 from pydantic_ai.models.test import TestModel
 
 import entrove
@@ -60,7 +60,9 @@ def reader_names(client: FakeEntrove) -> dict[str, Any]:
 
 @pytest.mark.parametrize(("source", "line"), blocks())
 def test_readme_example(source: str, line: int, monkeypatch: pytest.MonkeyPatch):
-    client = FakeEntrove(intents=[intent()], workflows={intent().id: workflow_prompt()})
+    client = FakeEntrove(
+        intents=[intent()], workflows={intent().id: workflow_prompt()}, workflow_texts={intent().id: workflow_text()}
+    )
     monkeypatch.setattr(entrove, "Entrove", lambda **_: client)
     monkeypatch.setattr(entrove, "AsyncEntrove", lambda **_: AsyncFakeEntrove())
     # Leading newlines make tracebacks point at the README's own line numbers.

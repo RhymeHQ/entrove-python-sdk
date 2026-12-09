@@ -288,7 +288,7 @@ client.post_all(activities, max_items=client.me().limits.max_items)
 
 ## Intents and workflows
 
-`search_intents` finds the intents that fit a request, and `get_workflow` returns an intent's published workflow as a prompt for your model. Both need a key with the `workflows:read` scope (`client.me().key.scopes` lists the key's scopes); without it they raise `PermissionDeniedError`.
+`search_intents` finds the intents that fit a request, and `get_workflow` returns an intent's published workflow as a prompt for your model (`read_workflow` returns it as text alone, [below](#reading-a-workflow-as-text)). All three need a key with the `workflows:read` scope (`client.me().key.scopes` lists the key's scopes); without it they raise `PermissionDeniedError`.
 
 ```python
 from pydantic import TypeAdapter
@@ -333,6 +333,20 @@ client.post_activity(
 - **The activity** names the exact workflow version that ran (`wf.workflow_ref()`) and, as `step`, the step the turn ended on, by a `key` from `wf.graph.steps`.
 - **Caching** is up to you: the SDK keeps none. `wf.workflow.version_id` identifies the version, so you may cache the prompt by intent and version id while your tools stay the same. Each intent from `search_intents` carries the `version` of its published workflow (`intent.workflow.version`), to tell when it changes. An intent with no published workflow has `workflow=None`: you can still classify into it, then hand over.
 
+### Reading a workflow as text
+
+`read_workflow` returns an intent's published workflow as Markdown alone, for an agent that brings its own tools: no tool mapping and no graph. The server calls no model, so the client's own `timeout` applies.
+
+- **`wf.prompt`** is the workflow's own part: its name and description, its rules, the facts to find, the knowledge about those facts and its systems, then its steps. No step names a tool; a review step still says to stop and escalate.
+- **`wf.agent_prompt`** is the agent's part: its rules and knowledge for every workflow, or `""` when it has none. It is the same for every workflow, so put it in your prompt once, not once per workflow.
+- **The version** is pinned with `version=`, as for `get_workflow`, and `wf.workflow_ref()` links the activity to it.
+
+```python
+intent = classify(client.search_intents("The customer bought a gift card and it never arrived").intents)
+wf = client.read_workflow(intent.id)
+system_prompt = f"{wf.agent_prompt}\n{wf.prompt}" if wf.agent_prompt else wf.prompt
+```
+
 ### Summary language
 
 Write the summary in the language of the agent's documents and workflows, which for now is always English. Entrove searches it as given and never translates it: your agent already reads the customer's language, so have it write the summary in English. For example, for a ticket in German:
@@ -346,7 +360,7 @@ A summary in another language still matches intents on meaning, but misses the f
 
 ### Workflow errors
 
-`get_workflow` raises these; branch on `.code`:
+`get_workflow` and `read_workflow` raise these; branch on `.code`:
 
 | `.code` | Exception | Meaning | What the agent should do |
 |---|---|---|---|
@@ -354,6 +368,8 @@ A summary in another language still matches intents on meaning, but misses the f
 | `workflow_not_found` | `NotFoundError` (404) | The intent has no workflow yet | Hand over |
 | `workflow_not_published` | `ConflictError` (409) | The workflow isn't published | Hand over |
 | `workflow_version_not_found` | `NotFoundError` (404) | The pinned `version=` is unknown, a draft or retired | Leave out `version=` to get the published version |
+| `invalid_query` | `BadRequestError` (400) | The pinned `version=` is beyond the server's range | Leave out `version=` |
+| `not_found` | `NotFoundError` (404) | The instance doesn't serve `read_workflow` yet | Wait for the instance to be updated (`get_workflow` is not a drop-in: it maps tools with a model) |
 
 ## Running workflows with `entrove.engine`
 
@@ -565,7 +581,7 @@ API, network and configuration errors raise a subclass of `entrove.EntroveError`
 
 | Exception | When |
 |---|---|
-| `BadRequestError` (400) | Invalid body, e.g. not 1 to 100 activities; see `.details` |
+| `BadRequestError` (400) | Invalid body, e.g. not 1 to 100 activities, or query (`invalid_query`); see `.details` |
 | `AuthenticationError` (401) | Missing, unknown or revoked key |
 | `PermissionDeniedError` (403) | The key lacks the scope |
 | `NotFoundError` (404) | `activity_not_found`, or an unknown intent, workflow or version; see [Workflow errors](#workflow-errors) |
@@ -577,7 +593,7 @@ API, network and configuration errors raise a subclass of `entrove.EntroveError`
 
 Every `APIStatusError` carries `.status_code`, `.code` and `.request_id`. Quote the request id when reporting a problem.
 
-The client retries connection errors, timeouts, 5xx responses and `rate_limited` up to `max_retries` times (default 2). It honours `Retry-After` up to 60 seconds and backs off with jitter otherwise. It never retries `quota_exceeded` or other 4xx errors. Retrying is safe: activities upsert by `external_id`, a retried claim reuses its claim token, a retried release can only end the same lease (after a lost response it may come back `not_held`), and `get_activity`, `search_intents` and `get_workflow` change nothing.
+The client retries connection errors, timeouts, 5xx responses and `rate_limited` up to `max_retries` times (default 2). It honours `Retry-After` up to 60 seconds and backs off with jitter otherwise. It never retries `quota_exceeded` or other 4xx errors. Retrying is safe: activities upsert by `external_id`, a retried claim reuses its claim token, a retried release can only end the same lease (after a lost response it may come back `not_held`), and `get_activity`, `search_intents`, `get_workflow` and `read_workflow` change nothing.
 
 ```python
 from entrove import Entrove
@@ -617,6 +633,8 @@ my_agent.run(entrove=fake)
 assert fake.workflow_requests[-1]["intentId"] == gift_card.id
 assert [t["name"] for t in fake.workflow_requests[-1]["tools"]] == ["get_order"]  # in API field names
 ```
+
+For `read_workflow`, pass `workflow_texts=`: it returns the `WorkflowText` scripted for that intent id as given, whatever the `version=`, raises `NotFoundError` (`intent_not_found`) for any other id, and `fake.workflow_reads` records each read (`{"intentId": ...}`, plus `"version"` when given).
 
 `claim()`, `claim_activity()`, `release_claim()` and posts follow the API's lease rule against `fake.activities`, with time from `fake.clock`: a winning claim stores its token and a lease of its own `lease_seconds`, another token is `held` until that lease runs out, a post neither sets nor renews a lease, a post without the live lease's token is `not_held`, and an activity posted as `pending` or released has no lease and is claimable at once. `fake.claims` and `fake.releases` record each claim and release sent, and `fake.posted` shows a claim's final or `failed` posts. To test that your agent skips a turn another worker holds, claim it under that worker's token first; to test a takeover, claim it with the clock set back:
 

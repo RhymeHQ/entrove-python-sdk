@@ -63,6 +63,7 @@ from .types import (
     WorkflowSlot,
     WorkflowStep,
     WorkflowSystem,
+    WorkflowText,
     WorkflowVersion,
 )
 
@@ -133,5 +134,6 @@ __all__ = [
     "WorkflowSlot",
     "WorkflowStep",
     "WorkflowSystem",
+    "WorkflowText",
     "WorkflowVersion",
 ]

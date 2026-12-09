@@ -15,7 +15,8 @@ against the same store and `clock`:
 
 A claim that creates an activity keeps its `request`. Nothing else is modelled: no other field is stored or merged
 (so a takeover of a `failed` activity has no per-run fields to reset), `search_intents` returns all of `intents`, and
-`get_workflow` returns the `workflows` entry as is (it doesn't map tools).
+`get_workflow` returns the `workflows` entry as is (it doesn't map tools). `read_workflow` returns the `workflow_texts`
+entry as is.
 """
 
 from __future__ import annotations
@@ -38,6 +39,7 @@ from ._base_client import (
     intent_search_body,
     only_result,
     release_request,
+    workflow_read_path,
     workflow_request,
 )
 from ._claim import AsyncClaim, Claim, aclaim_context, claim_context
@@ -65,6 +67,7 @@ from .types import (
     ResolvedLinks,
     StoredActivity,
     WorkflowPrompt,
+    WorkflowText,
 )
 
 _FINAL = {ActivityStatus.DONE, ActivityStatus.HANDED_OVER, ActivityStatus.NO_ACTION}
@@ -80,6 +83,7 @@ class _Recorder:
         me: Me | None = None,
         intents: Iterable[Intent] = (),
         workflows: Mapping[str, WorkflowPrompt] | None = None,
+        workflow_texts: Mapping[str, WorkflowText] | None = None,
         clock: Callable[[], datetime] = lambda: datetime.now(UTC),
     ) -> None:
         # One entry per `post_activities` / `post_activity` call: the activities as JSON, in API (camelCase) names.
@@ -93,6 +97,10 @@ class _Recorder:
         self.intents = list(intents)
         # What `get_workflow` returns, by intent id; an id not here raises `NotFoundError` (`intent_not_found`).
         self.workflows = dict(workflows or {})
+        # One entry per `read_workflow` call: the intent id (`intentId`), and `version` when given.
+        self.workflow_reads: list[dict[str, Any]] = []
+        # What `read_workflow` returns, by intent id, whatever the version; an id not here raises `NotFoundError`.
+        self.workflow_texts = dict(workflow_texts or {})
         # One entry per `claim_activity` call: the external id (`externalId`) and the body as sent, in API names.
         self.claims: list[dict[str, Any]] = []
         # One entry per `release_claim` call: the external id (`externalId`) and the body as sent, in API names.
@@ -299,6 +307,19 @@ class _Recorder:
             )
         return workflow
 
+    def _read_workflow(self, intent_id: str, version: int | None) -> WorkflowText:
+        self._raise_pending_error()
+        workflow_read_path(intent_id, version)
+        self.workflow_reads.append(
+            {"intentId": intent_id} if version is None else {"intentId": intent_id, "version": version}
+        )
+        text = self.workflow_texts.get(intent_id)
+        if text is None:
+            raise NotFoundError(
+                "Intent not found", status_code=404, code="intent_not_found", request_id=self._request_id()
+            )
+        return text
+
     def _request_id(self) -> str:
         return f"req_fake_{next(self._request_ids)}"
 
@@ -309,11 +330,11 @@ class _Recorder:
 
 
 class FakeEntrove(_Recorder):
-    """Recording `Entrove`: see `batches`, `posted`, `claims`, `releases`, `me_calls`, `intent_searches` and
-    `workflow_requests`.
+    """Recording `Entrove`: see `batches`, `posted`, `claims`, `releases`, `me_calls`, `intent_searches`,
+    `workflow_requests` and `workflow_reads`.
 
-    Seed `activities`, script responses with `intents` and `workflows`, and the next call with `error`, `result` or
-    `intent_search_result`.
+    Seed `activities`, script responses with `intents`, `workflows` and `workflow_texts`, and the next call with
+    `error`, `result` or `intent_search_result`.
     """
 
     def __enter__(self) -> FakeEntrove:
@@ -379,13 +400,16 @@ class FakeEntrove(_Recorder):
     ) -> WorkflowPrompt:
         return self._get_workflow(intent_id, tools, version)
 
+    def read_workflow(self, intent_id: str, *, version: int | None = None) -> WorkflowText:
+        return self._read_workflow(intent_id, version)
+
 
 class AsyncFakeEntrove(_Recorder):
-    """Recording `AsyncEntrove`: see `batches`, `posted`, `claims`, `releases`, `me_calls`, `intent_searches` and
-    `workflow_requests`.
+    """Recording `AsyncEntrove`: see `batches`, `posted`, `claims`, `releases`, `me_calls`, `intent_searches`,
+    `workflow_requests` and `workflow_reads`.
 
-    Seed `activities`, script responses with `intents` and `workflows`, and the next call with `error`, `result` or
-    `intent_search_result`.
+    Seed `activities`, script responses with `intents`, `workflows` and `workflow_texts`, and the next call with
+    `error`, `result` or `intent_search_result`.
     """
 
     async def __aenter__(self) -> AsyncFakeEntrove:
@@ -450,3 +474,6 @@ class AsyncFakeEntrove(_Recorder):
         timeout: float = WORKFLOW_TIMEOUT,
     ) -> WorkflowPrompt:
         return self._get_workflow(intent_id, tools, version)
+
+    async def read_workflow(self, intent_id: str, *, version: int | None = None) -> WorkflowText:
+        return self._read_workflow(intent_id, version)

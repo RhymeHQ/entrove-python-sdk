@@ -2,7 +2,7 @@ from __future__ import annotations
 
 import asyncio
 
-from conftest import API_KEY, BASE_URL, intent, workflow_prompt
+from conftest import API_KEY, BASE_URL, intent, workflow_prompt, workflow_text
 
 from entrove import AsyncEntrove, AsyncEntroveClient, Entrove, EntroveClient
 from entrove.testing import AsyncFakeEntrove, FakeEntrove
@@ -38,6 +38,14 @@ async def _async_choose(client: AsyncEntroveClient) -> list[str]:
     return (await client.get_workflow(chosen.id, tools=[], timeout=30.0)).tools
 
 
+def _read(client: EntroveClient) -> str:
+    return client.read_workflow("gift-card-not-received", version=3).agent_prompt
+
+
+async def _async_read(client: AsyncEntroveClient) -> str:
+    return (await client.read_workflow("gift-card-not-received", version=3)).agent_prompt
+
+
 def test_fake_usable_where_client_expected():
     assert _report(FakeEntrove()) == "done"
 
@@ -52,3 +60,9 @@ def test_fakes_serve_intents_and_workflows_where_client_expected():
     intents, workflows = [intent()], {"gift-card-not-received": workflow_prompt()}
     assert _choose(FakeEntrove(intents=intents, workflows=workflows)) == ["get_order"]
     assert asyncio.run(_async_choose(AsyncFakeEntrove(intents=intents, workflows=workflows))) == ["get_order"]
+
+
+def test_fakes_serve_workflow_texts_where_client_expected():
+    texts = {"gift-card-not-received": workflow_text()}
+    assert _read(FakeEntrove(workflow_texts=texts)).startswith("## Rules")
+    assert asyncio.run(_async_read(AsyncFakeEntrove(workflow_texts=texts))).startswith("## Rules")
