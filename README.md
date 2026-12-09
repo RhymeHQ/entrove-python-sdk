@@ -368,7 +368,7 @@ A summary in another language still matches intents on meaning, but misses the f
 | `workflow_not_found` | `NotFoundError` (404) | The intent has no workflow yet | Hand over |
 | `workflow_not_published` | `ConflictError` (409) | The workflow isn't published | Hand over |
 | `workflow_version_not_found` | `NotFoundError` (404) | The pinned `version=` is unknown, a draft or retired | Leave out `version=` to get the published version |
-| `invalid_query` | `BadRequestError` (400) | The pinned `version=` is beyond the server's range | Leave out `version=` |
+| `invalid_query` | `BadRequestError` (400) | `read_workflow`'s pinned `version=` is beyond the server's range | Leave out `version=` |
 | `not_found` | `NotFoundError` (404) | The instance doesn't serve `read_workflow` yet | Wait for the instance to be updated (`get_workflow` is not a drop-in: it maps tools with a model) |
 
 ## Running workflows with `entrove.engine`
