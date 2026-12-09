@@ -331,14 +331,14 @@ client.post_activity(
 - **The first `get_workflow`** for a new workflow version or tool list can take up to about a minute: the server maps the tools with an LLM, then caches the mapping. So it has its own `timeout=`, 90 seconds by default, instead of the client's. A mapping that takes longer than a minute answers 503 `tool_mapping_unavailable`, but keeps going and is saved, so the automatic [retry](#errors-and-retries) gets it from the cache.
 - **The version** served is the published one. Pass `version=` to pin an earlier one, for example to go back after a bad publish: a superseded version is still served (`wf.workflow.status == "superseded"`). Drafts are never served.
 - **The activity** names the exact workflow version that ran (`wf.workflow_ref()`) and, as `step`, the step the turn ended on, by a `key` from `wf.graph.steps`.
-- **Caching** is up to you: the SDK keeps none. `wf.workflow.version_id` identifies the version, so you may cache the prompt by intent and version id while your tools stay the same. Each intent from `search_intents` carries the `version` of its published workflow (`intent.workflow.version`), to tell when it changes. An intent with no published workflow has `workflow=None`: you can still classify into it, then hand over.
+- **Caching** is up to you: the SDK keeps none. `wf.workflow.version_id` identifies the version, so you may cache the prompt by intent and version id while your tools stay the same, but the prompt also carries the agent's current rules and knowledge, which change without a new version: refresh a cached prompt from time to time. Each intent from `search_intents` carries the `version` of its published workflow (`intent.workflow.version`), to tell when it changes. An intent with no published workflow has `workflow=None`: you can still classify into it, then hand over.
 
 ### Reading a workflow as text
 
 `read_workflow` returns an intent's published workflow as Markdown alone, for an agent that brings its own tools: no tool mapping and no graph. The server calls no model, so the client's own `timeout` applies.
 
 - **`wf.prompt`** is the workflow's own part: its name and description, its rules, the facts to find, the knowledge about those facts and its systems, then its steps. No step names a tool; a review step still says to stop and escalate.
-- **`wf.agent_prompt`** is the agent's part: its rules and knowledge for every workflow, or `""` when it has none. It is the same for every workflow, so put it in your prompt once, not once per workflow.
+- **`wf.agent_prompt`** is the agent's part: its rules and knowledge for every workflow, or `""` when it has none. It is the same for every workflow, so put it in your prompt once, not once per workflow. Both parts carry the agent's current rules and knowledge, which change without a new workflow version, so don't cache them by `version_id` alone.
 - **The version** is pinned with `version=`, as for `get_workflow`, and `wf.workflow_ref()` links the activity to it.
 
 ```python
