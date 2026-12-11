@@ -9,7 +9,7 @@ from typing import Any
 import httpx2
 import pytest
 
-from entrove import AsyncEntrove, Entrove, Intent, WorkflowPrompt
+from entrove import AsyncEntrove, Entrove, Intent, WorkflowPrompt, WorkflowText
 
 BASE_URL = "https://api.example.test/api/agent/v1"
 API_KEY = "rhyme_ak1_00000000_secret"
@@ -151,6 +151,25 @@ def workflow_body() -> dict[str, Any]:
 def workflow_prompt() -> WorkflowPrompt:
     """The scripted workflow for the fakes: find the order, then hand over to a human at `escalate`."""
     return WorkflowPrompt.model_validate(workflow_body())
+
+
+def workflow_text_body(
+    agent_prompt: str = "## Rules for every workflow\n- GUARDRAIL: Never share another customer's order details.\n",
+) -> dict[str, Any]:
+    head = {k: workflow_body()[k] for k in ("intent", "workflow")}
+    return {
+        "requestId": "req_t",
+        **head,
+        "prompt": "# Gift card not received (v3)\n",
+        "agentPrompt": agent_prompt,
+        "promptFormat": "markdown",
+        "promptVersion": "v3",
+    }
+
+
+def workflow_text() -> WorkflowText:
+    """The scripted workflow text for the fakes."""
+    return WorkflowText.model_validate(workflow_text_body())
 
 
 @pytest.fixture

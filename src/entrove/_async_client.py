@@ -28,6 +28,7 @@ from ._base_client import (
     release_request,
     status_error,
     transport_error,
+    workflow_read_path,
     workflow_request,
 )
 from ._claim import AsyncClaim, aclaim_context
@@ -45,6 +46,7 @@ from .types import (
     PostAllResult,
     StoredActivity,
     WorkflowPrompt,
+    WorkflowText,
 )
 
 
@@ -94,6 +96,8 @@ class AsyncEntroveClient(Protocol):
         version: int | None = None,
         timeout: float = WORKFLOW_TIMEOUT,
     ) -> WorkflowPrompt: ...
+
+    async def read_workflow(self, intent_id: str, *, version: int | None = None) -> WorkflowText: ...
 
 
 class AsyncEntrove(BaseClient):
@@ -224,6 +228,14 @@ class AsyncEntrove(BaseClient):
         """The workflow prompt, graph and tools (`workflows:read`); the first call per version and tool list is slow."""
         path, body = workflow_request(intent_id, tools, version)
         return parse_body(WorkflowPrompt, await self._request("POST", path, body, timeout=timeout), "POST", path)
+
+    async def read_workflow(self, intent_id: str, *, version: int | None = None) -> WorkflowText:
+        """The workflow as Markdown (`workflows:read`): its own `prompt` and the agent-wide `agent_prompt`.
+
+        Never maps tools, so it calls no model and the client's own `timeout` applies.
+        """
+        path = workflow_read_path(intent_id, version)
+        return parse_body(WorkflowText, await self._request("GET", path), "GET", path)
 
     async def _request(self, method: str, path: str, body: Any = None, *, timeout: float | None = None) -> Any:
         timeout = self.timeout if timeout is None else timeout

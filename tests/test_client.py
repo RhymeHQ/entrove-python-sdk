@@ -8,7 +8,7 @@ from typing import Any
 
 import httpx2
 import pytest
-from conftest import API_KEY, BASE_URL, batch_body, respond, workflow_body
+from conftest import API_KEY, BASE_URL, batch_body, respond, workflow_body, workflow_text_body
 
 from entrove import (
     Activity,
@@ -662,3 +662,72 @@ def test_get_workflow_retries_tool_mapping_unavailable_with_the_same_body(make_c
     assert len(transport.calls) == 2
     assert transport.body(0) == transport.body(1)
     assert [t["name"] for t in transport.body(1)["tools"]] == ["get_order", "send_reply"]
+
+
+def test_read_workflow(make_client):
+    client, transport = make_client(respond(200, workflow_text_body()), timeout=3.0)
+    wf = client.read_workflow("gift-card-not-received")
+
+    call = transport.calls[0]
+    assert call.method == "GET" and call.content == b""
+    assert str(call.url) == f"{BASE_URL}/intents/gift-card-not-received/workflow"
+    assert call.headers["Authorization"] == f"Bearer {API_KEY}"
+    # The client's own timeout: there is no model call to wait on.
+    assert call.extensions["timeout"]["read"] == 3.0
+    assert wf.prompt == "# Gift card not received (v3)\n"
+    assert wf.agent_prompt.startswith("## Rules for every workflow\n")
+    assert (wf.prompt_format, wf.prompt_version) == ("markdown", "v3")
+    assert wf.workflow_ref() == WorkflowRef(key="gift-card-not-received", version=3)
+
+
+def test_read_workflow_pins_a_version_encodes_the_id_and_accepts_an_empty_agent_prompt(make_client):
+    client, transport = make_client(respond(200, workflow_text_body(agent_prompt="")))
+    assert client.read_workflow("billing/refund request", version=2).agent_prompt == ""
+    assert str(transport.calls[0].url) == f"{BASE_URL}/intents/billing%2Frefund%20request/workflow?version=2"
+
+
+@pytest.mark.parametrize(
+    "call",
+    [
+        lambda c: c.read_workflow(""),
+        lambda c: c.read_workflow("i", version=0),
+        lambda c: c.read_workflow("i", version=-1),
+    ],
+    ids=["empty-id", "version-0", "version-negative"],
+)
+def test_read_workflow_rejects_bad_arguments_without_a_request(make_client, call):
+    client, transport = make_client()
+    with pytest.raises(ValueError):
+        call(client)
+    assert transport.calls == []
+
+
+@pytest.mark.parametrize(
+    ("status", "code", "error"),
+    [
+        (400, "invalid_query", BadRequestError),
+        (403, "forbidden", PermissionDeniedError),
+        (404, "intent_not_found", NotFoundError),
+        (404, "workflow_not_found", NotFoundError),
+        (404, "workflow_version_not_found", NotFoundError),
+        (409, "workflow_not_published", ConflictError),
+        # An instance that doesn't serve the route yet.
+        (404, "not_found", NotFoundError),
+    ],
+)
+def test_read_workflow_errors(make_client, sleeps, status, code, error):
+    client, transport = make_client(respond(status, {"error": "nope", "code": code, "requestId": "req_e"}))
+    with pytest.raises(error) as exc:
+        client.read_workflow("i")
+    assert exc.value.code == code
+    assert len(transport.calls) == 1
+    assert sleeps == []
+
+
+def test_read_workflow_retries_a_server_error(make_client, sleeps):
+    client, transport = make_client(
+        respond(500, {"error": "boom", "code": "internal_error"}), respond(200, workflow_text_body())
+    )
+    assert client.read_workflow("i", version=3).workflow.version == 3
+    assert len(transport.calls) == 2 and len(sleeps) == 1
+    assert str(transport.calls[1].url) == f"{BASE_URL}/intents/i/workflow?version=3"

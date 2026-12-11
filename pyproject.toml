@@ -1,6 +1,6 @@
 [project]
 name = "entrove-sdk"
-version = "0.3.0"
+version = "0.3.1"
 description = "Python client for the Entrove Agent API"
 readme = "README.md"
 license = "Apache-2.0"

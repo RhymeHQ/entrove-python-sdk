@@ -123,6 +123,12 @@ def workflow_request(intent_id: str, tools: Iterable[ToolInput], version: int | 
     return f"/intents/{quote(intent_id, safe='')}/workflow", body
 
 
+def workflow_read_path(intent_id: str, version: int | None) -> str:
+    """The path for `GET /intents/{intentId}/workflow`, checking the id and version as `workflow_request` does."""
+    path, _ = workflow_request(intent_id, (), version)
+    return path if version is None else f"{path}?version={version}"
+
+
 def _env(name: str) -> str:
     """`ENTROVE_<name>`, else the pre-rename `RHYME_<name>` with a `DeprecationWarning`, else empty."""
     value = os.environ.get(f"ENTROVE_{name}", "")

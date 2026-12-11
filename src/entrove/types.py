@@ -481,7 +481,7 @@ class IntentWorkflow(_Response):
 
 
 class WorkflowVersion(_Response):
-    """The workflow version `get_workflow` served.
+    """The workflow version `get_workflow` or `read_workflow` served.
 
     `status` is `"published"`, or `"superseded"` when an earlier version was pinned with `version=`.
     """
@@ -611,6 +611,22 @@ class WorkflowPrompt(_Response):
     tools: list[str]
     graph: WorkflowGraph
     warnings: list[ItemWarning]
+
+    def workflow_ref(self) -> WorkflowRef:
+        """The `WorkflowRef` for this turn's `Activity`, linking it to the exact version that ran."""
+        return WorkflowRef(key=self.workflow.key, version=self.workflow.version)
+
+
+class WorkflowText(_Response):
+    """An intent's published workflow as Markdown with no tools: its own `prompt` and the agent-wide `agent_prompt`."""
+
+    request_id: str
+    intent: IntentRef
+    workflow: WorkflowVersion
+    prompt: str
+    agent_prompt: str  # "" when the agent has no approved rules and no agent-wide knowledge
+    prompt_format: str
+    prompt_version: str
 
     def workflow_ref(self) -> WorkflowRef:
         """The `WorkflowRef` for this turn's `Activity`, linking it to the exact version that ran."""
